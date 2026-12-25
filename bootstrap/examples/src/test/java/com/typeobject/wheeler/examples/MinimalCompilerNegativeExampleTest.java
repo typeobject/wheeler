@@ -1,17 +1,41 @@
 package com.typeobject.wheeler.examples;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.core.vm.VmTrap;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /** Fail-closed corpus for malformed bounded compiler inputs. */
 class MinimalCompilerNegativeExampleTest {
   private static final int MAX_RESULT_ENTRY_STATEMENTS = 64;
+
+  @Test
+  void rewindsScannerHeaderAndBodyErrorsWithoutWritingAnArtifact() throws Exception {
+    Program compiler = CompilerSources.minimalCompilerProgram();
+
+    for (String source : List.of(
+        "/* unterminated",
+        "module broken.; classical class Example { entry void main() {} }",
+        "classical class Example { entry void main() { assert(1 = 1); } }")) {
+      var machine = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), 512);
+      var initial = machine.snapshot();
+
+      assertThrows(VmTrap.class, machine::run, source);
+      assertArrayEquals(new byte[512], machine.hostOutput());
+      assertEquals(0, machine.global("verification"));
+
+      while (machine.historySize() > 0) {
+        machine.rewindOne();
+      }
+      assertEquals(initial, machine.snapshot());
+    }
+  }
 
   @Test
   void rejectsMalformedOrUnresolvedSourcesWithoutPublishingOutput() throws Exception {

@@ -1,4 +1,4 @@
-//! Lowers one validated bounded source into canonical Wheeler bytecode.
+//! Compiles one source in the bootstrap profile to canonical Wheeler bytecode.
 
 module wheeler.compiler.compiler_core;
 
@@ -68,204 +68,17 @@ import wheeler.lexer.scanner;
 
 classical class CompilerCore {
   private const long COMPILER_PARSE_ARENA_BYTES = 99360;
+  private const long NO_INVERSE = 4294967295;
 
-  /// Carries the exact bounds of one verified compiler artifact.
+  /// The caller needs the final byte count and the start of the code section.
   public record CoreCompilation(long length, long codeStart) {}
 
-  private MinimalProgram requireMinimalProgram(
-    borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    borrow mut words statementStarts,
-    borrow mut words moduleRange
-  ) {
-    ScanResult scanned = scan(source, tokenKinds, tokenStarts, tokenLengths);
-    match (scanned) {
-      case ScanResult.Error(ScanDiagnostic scanDiagnostic) {
-        assert(0 == 1);
-        SourceRange scanName = new SourceRange(scanDiagnostic.offset, 0);
-        SourceRange scanGlobal = new SourceRange(scanDiagnostic.offset, 0);
-        return new MinimalProgram(
-          scanName,
-          scanGlobal,
-          0,
-          0,
-          0,
-          emptyStatementOpcodes(),
-          emptyStatementOperands(),
-          emptyStatementOperands(),
-          emptyHelperCallIdentities(),
-          emptyHelperCallIdentities(),
-          0,
-          0,
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          emptyHelperBody(),
-          scanGlobal,
-          0,
-          0,
-          0,
-          false
-        );
-      }
-      case ScanResult.Value(long count) {
-        long semanticCount = compactCompilerTokens(tokenKinds, tokenStarts, tokenLengths, count);
-        long bodyStart = moduleBodyStart(
-          source,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          moduleRange,
-          semanticCount
-        );
-        if (bodyStart < 0) {
-          assert(0 == 1);
-        }
-
-        semanticCount = discardLeadingTokens(
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          bodyStart,
-          semanticCount
-        );
-        MinimalProgramResult parsed = parseMinimalProgram(
-          source,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          statementStarts,
-          semanticCount
-        );
-        match (parsed) {
-          case MinimalProgramResult.Error(long parseOffset) {
-            assert(0 == 1);
-            SourceRange parseName = new SourceRange(parseOffset, 0);
-            SourceRange parseGlobal = new SourceRange(parseOffset, 0);
-            return new MinimalProgram(
-              parseName,
-              parseGlobal,
-              0,
-              0,
-              0,
-              emptyStatementOpcodes(),
-              emptyStatementOperands(),
-              emptyStatementOperands(),
-              emptyHelperCallIdentities(),
-              emptyHelperCallIdentities(),
-              0,
-              0,
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              emptyHelperBody(),
-              parseGlobal,
-              0,
-              0,
-              0,
-              false
-            );
-          }
-          case MinimalProgramResult.Value(MinimalProgram program) {
-            return program;
-          }
-        }
-      }
-    }
-  }
-
-  private long boundedHelperLocalCount(HelperBody body) {
-    long count = body.parameterCount;
-    long statement = 0;
-    while (statement < body.statementCount) limit MAX_MINIMAL_STATEMENTS {
-      count += statementLocalCount(body.opcodes[statement]);
-      statement += 1;
-    }
-
-    return count;
-  }
-
-  private long boundedHelperForwardLength(HelperBody body) {
-    long length = 8;
-    long statement = 0;
-    while (statement < body.statementCount) limit MAX_MINIMAL_STATEMENTS {
-      length += statementCodeLength(body.opcodes[statement]);
-      statement += 1;
-    }
-
-    if (HELPER_REVERSIBLE < body.kind) {
-      length -= 8;
-    }
-
-    return length;
-  }
-
-  private long helperResultTypeCount(HelperBody body) {
-    if (body.kind == HELPER_VOID) {
-      return 0;
-    }
-
-    return 1;
-  }
-
-  private long boundedHelperTypeOffset(MinimalProgram program, long index) {
-    long offset = 0;
-    long helper = 0;
-    while (helper < index) limit MAX_SCALAR_HELPERS {
-      HelperBody body = helperAt(program, helper);
-      offset += boundedHelperLocalCount(body) + helperResultTypeCount(body);
-      helper += 1;
-    }
-
-    return offset;
-  }
-
-  /// Compiles one bounded bootstrap source into caller-owned artifact storage.
+  /// Compile a single source with no imported helpers.
   public CoreCompilation compileMinimalCore(borrow utf8 source, borrow mut bytes output) {
     return compileMinimalCoreWithHelperOwners(source, output, noHelperOwners());
   }
 
-  /// Compiles one flattened source with one canonical imported helper owner.
+  /// All imported helpers in this source come from the same module.
   public CoreCompilation compileMinimalCoreWithHelperOwner(
     borrow utf8 source,
     borrow mut bytes output,
@@ -277,232 +90,301 @@ classical class CompilerCore {
     return compileMinimalCoreWithHelperOwners(source, output, oneHelperOwner(owner));
   }
 
-  /// Compiles one flattened source with validated canonical imported helper owners.
+  /// Resolve helper names against their original modules after flattening.
   public CoreCompilation compileMinimalCoreWithHelperOwners(
     borrow utf8 source,
     borrow mut bytes output,
     HelperOwners owners
   ) {
     assert(helperOwnerRangesValid(owners, bufferLength(source)));
-    return compileMinimalCoreOwned(source, output, owners);
-  }
 
-  private CoreCompilation compileMinimalCoreOwned(
-    borrow utf8 source,
-    borrow mut bytes output,
-    HelperOwners owners
-  ) {
     region arena = new region(/* bytes= */ COMPILER_PARSE_ARENA_BYTES, /* allocations= */ 5);
-    words tokenKinds = allocate(arena, MAX_COMPILER_TOKENS);
-    words tokenStarts = allocate(arena, MAX_COMPILER_TOKENS);
-    words tokenLengths = allocate(arena, MAX_COMPILER_TOKENS);
+    words kinds = allocate(arena, MAX_COMPILER_TOKENS);
+    words starts = allocate(arena, MAX_COMPILER_TOKENS);
+    words lengths = allocate(arena, MAX_COMPILER_TOKENS);
     words statementStarts = allocate(arena, MAX_PROGRAM_RESOLUTION_STARTS);
     words moduleRange = allocate(arena, 2);
-    MinimalProgram program = requireMinimalProgram(
+
+    MinimalProgramResult parsed = parseSource(
       source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
+      kinds,
+      starts,
+      lengths,
       statementStarts,
       moduleRange
     );
     SourceRange moduleName = new SourceRange(moduleRange[0], moduleRange[1]);
-    StringTablePlan strings = planStringTable(source, program, moduleName);
-    LibraryStringPlan libraryStrings = planLibraryStrings(source, program, moduleName, owners);
-    boolean useLibraryStrings = 1 < program.helperCount;
-    if (0 < owners.ownerCount) {
-      useLibraryStrings = true;
-    }
 
-    if (useLibraryStrings) {
-      if (libraryStrings.valid == 0) {
-        assert(0 == 1);
+    // The parser records byte ranges in the source. Once we have the module
+    // name, the writer can use those ranges without keeping any token columns.
+    drop(moduleRange);
+    drop(statementStarts);
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+    drop(arena);
+
+    match (parsed) {
+      case MinimalProgramResult.Error(long offset) {
+        assert(false);
+        return new CoreCompilation(0, 0);
       }
-    } else {
-      if (strings.valid == 0) {
-        assert(0 == 1);
+      case MinimalProgramResult.Value(MinimalProgram program) {
+        return emitProgram(source, output, owners, moduleName, program);
+      }
+    }
+  }
+
+  // The parser expects the class at token zero. Move the tokens past the
+  // module header, keeping their byte offsets relative to the original source.
+  private MinimalProgramResult parseSource(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words statementStarts,
+    borrow mut words moduleRange
+  ) {
+    ScanResult scanned = scan(source, kinds, starts, lengths);
+    match (scanned) {
+      case ScanResult.Error(ScanDiagnostic diagnostic) {
+        return new MinimalProgramResult.Error(diagnostic.offset);
+      }
+      case ScanResult.Value(long count) {
+        long tokens = compactCompilerTokens(kinds, starts, lengths, count);
+        long body = moduleBodyStart(source, kinds, starts, lengths, moduleRange, tokens);
+        if (body < 0) {
+          return new MinimalProgramResult.Error(0);
+        }
+
+        long remaining = discardLeadingTokens(kinds, starts, lengths, body, tokens);
+        return parseMinimalProgram(source, kinds, starts, lengths, statementStarts, remaining);
+      }
+    }
+  }
+
+  // A result type precedes the locals in the type table. It occupies one
+  // word there even when the function returns through a pair of local slots.
+  private record HelperLayout(
+    long locals,
+    long forwardLength,
+    long inverseLength,
+    long flags,
+    long resultTypes
+  ) {}
+
+  private long resultSlotLength(long opcode) {
+    if (returnLocalBinaryStatement(opcode)) {
+      return RESULT_SLOT_BINARY_BODY_LENGTH;
+    }
+
+    if (returnLocalPairStatement(opcode)) {
+      return RESULT_SLOT_BINARY_BODY_LENGTH;
+    }
+
+    if (resolvedLocalLongBinary(opcode)) {
+      return RESULT_SLOT_BINARY_BODY_LENGTH;
+    }
+
+    if (resolvedLocalLongPair(opcode)) {
+      return RESULT_SLOT_BINARY_BODY_LENGTH;
+    }
+
+    return RESULT_SLOT_BODY_LENGTH;
+  }
+
+  private HelperLayout measureHelper(HelperBody body) {
+    // Each reversible helper has a second body of the same size. A void
+    // helper updates state directly. A value helper fills a tag and payload.
+    if (body.kind == HELPER_REVERSIBLE) {
+      long updateLength = 8 + body.statementCount * 24;
+      return new HelperLayout(0, updateLength, updateLength, HELPER_REVERSIBLE, 0);
+    }
+
+    if (resultSlotHelper(body.kind)) {
+      long slotLength = resultSlotLength(body.opcodes[body.resultStatement]);
+      long slotLocals = body.parameterCount + RESULT_SLOT_LOCAL_COUNT;
+      return new HelperLayout(
+        slotLocals,
+        slotLength,
+        slotLength,
+        RESULT_SLOT_FUNCTION_FLAGS,
+        1
+      );
+    }
+
+    long locals = body.parameterCount;
+    long length = 0;
+    long statement = 0;
+    while (statement < body.statementCount) limit MAX_MINIMAL_STATEMENTS {
+      long opcode = body.opcodes[statement];
+      locals += statementLocalCount(opcode);
+      length += statementCodeLength(opcode);
+      statement += 1;
+    }
+
+    // A value return already has an opcode in the statement sequence.
+    // Only a void helper needs a trailing return instruction.
+    if (body.kind == HELPER_VOID) {
+      return new HelperLayout(locals, length + 8, 0, 0, 0);
+    }
+
+    return new HelperLayout(locals, length, 0, 4, 1);
+  }
+
+  private record FunctionLayout(
+    long entryLocals,
+    long entryLength,
+    long functionsLength,
+    long codeLength,
+    boolean resultSlot
+  ) {}
+
+  private FunctionLayout measureFunctions(MinimalProgram program) {
+    HelperBody first = helperAt(program, 0);
+    boolean resultSlot = resultSlotHelper(first.kind);
+
+    // Every entry ends with HALT. A reversible call has a matching inverse
+    // call. Result-slot calls already appear in the statement sequence.
+    long entryLength = 8;
+    if (resultSlot == false) {
+      entryLength += program.helperCallCount * 16;
+      if (first.kind == HELPER_REVERSIBLE) {
+        entryLength += program.helperCallCount * 16;
       }
     }
 
-    long nameIndex = strings.nameIndex;
-    long globalIndex = strings.globalIndex;
-    long helperIndex = strings.helperIndex;
-    long proofIndex = strings.proofIndex;
-    long mainIndex = strings.mainIndex;
-    long stringsLength = strings.encodedLength;
-    if (useLibraryStrings) {
-      nameIndex = libraryStrings.nameIndex;
-      globalIndex = libraryStrings.globalIndex;
-      helperIndex = libraryStrings.helperIndices[0];
-      mainIndex = libraryStrings.entryIndex;
-      proofIndex = libraryStrings.proofIndex;
-      stringsLength = libraryStrings.encodedLength;
-    }
-
-    long arrayTypeCount = programArrayTypeCount(program);
-    long typesLength = 16 + program.globalCount * 16 + arrayTypeCount * 12;
-
-    long sectionCount = 6 + program.proofCount;
-    long manifestOffset = align8(40 + sectionCount * 32);
-    long stringsOffset = align8(manifestOffset + 24);
-    long typesOffset = align8(stringsOffset + stringsLength);
-    long variantsOffset = align8(typesOffset + typesLength);
-    long functionsOffset = align8(variantsOffset + 4);
-    boolean resultSlotProgram = resultSlotHelper(helperAt(program, 0).kind);
-    long localCount = 0;
-    long codeLength = 8;
-    long statementIndex = 0;
-    while (statementIndex < program.statementCount) limit MAX_MINIMAL_STATEMENTS {
-      long statementOpcode = program.statementOpcodes[statementIndex];
-      if (resultSlotProgram) {
-        localCount += resultSlotEntryLocalCount(statementOpcode);
-        codeLength += resultSlotEntryCodeLength(statementOpcode);
+    long entryLocals = 0;
+    long statement = 0;
+    while (statement < program.statementCount) limit MAX_MINIMAL_STATEMENTS {
+      long opcode = program.statementOpcodes[statement];
+      if (resultSlot) {
+        entryLocals += resultSlotEntryLocalCount(opcode);
+        entryLength += resultSlotEntryCodeLength(opcode);
       } else {
-        localCount += statementLocalCount(statementOpcode);
-        codeLength += statementCodeLength(statementOpcode);
+        entryLocals += statementLocalCount(opcode);
+        entryLength += statementCodeLength(opcode);
       }
 
-      statementIndex += 1;
+      statement += 1;
     }
 
-    long entryLocalCount = localCount;
-    long entryStatementLength = codeLength - 8;
-    long functionsLength = 44 + localCount * 4;
-    long helperParameterCount = helperAt(program, 0).parameterCount;
-    long helperLocalCount = helperParameterCount;
-    long helperLocalBase = helperParameterCount;
-    long helperForwardLength = 8;
-    long helperStatementIndex = 0;
-    while (helperStatementIndex
-      < helperAt(program, 0).statementCount) limit MAX_MINIMAL_STATEMENTS {
-      long helperOpcode = helperAt(program, 0).opcodes[helperStatementIndex];
-      helperLocalCount += statementLocalCount(helperOpcode);
-      helperForwardLength += statementCodeLength(helperOpcode);
-      helperStatementIndex += 1;
+    long types = entryLocals;
+    long codeLength = entryLength;
+    long helper = 0;
+    while (helper < program.helperCount) limit MAX_SCALAR_HELPERS {
+      HelperLayout layout = measureHelper(helperAt(program, helper));
+      types += layout.locals + layout.resultTypes;
+      codeLength += layout.forwardLength + layout.inverseLength;
+      helper += 1;
     }
 
-    if (HELPER_REVERSIBLE < helperAt(program, 0).kind) {
-      if (resultSlotProgram) {} else {
-        helperForwardLength -= 8;
-      }
-    }
+    // The function count precedes one descriptor per helper and the entry.
+    // The type table follows all the descriptors in the same order.
+    long functionsLength = 4 + (program.helperCount + 1) * 40 + types * 4;
+    return new FunctionLayout(
+      entryLocals,
+      entryLength,
+      functionsLength,
+      codeLength,
+      resultSlot
+    );
+  }
 
-    long helperInverseLength = 0;
-    long helperInverseOffset = 4294967295;
-    long entryForwardLength = 8 + program.helperCallCount * 16 + entryStatementLength;
-    if (helperAt(program, 0).kind == HELPER_REVERSIBLE) {
-      helperLocalCount = 0;
-      helperForwardLength = 8 + helperAt(program, 0).statementCount * 24;
-      helperInverseLength = helperForwardLength;
-      helperInverseOffset = helperForwardLength;
-      entryForwardLength = 8 + program.helperCallCount * 32 + entryStatementLength;
-    }
+  private record Sections(
+    long count,
+    long manifest,
+    long strings,
+    long types,
+    long typesLength,
+    long variants,
+    long functions,
+    long code,
+    long proof,
+    long fileLength
+  ) {}
 
-    if (resultSlotProgram) {
-      helperLocalCount = helperParameterCount + RESULT_SLOT_LOCAL_COUNT;
-      helperForwardLength = RESULT_SLOT_BODY_LENGTH;
-      long helperResultOpcode = helperAt(program, 0).opcodes[helperAt(program, 0).resultStatement];
-      if (returnLocalBinaryStatement(helperResultOpcode)) {
-        helperForwardLength = RESULT_SLOT_BINARY_BODY_LENGTH;
-      }
+  // The directory records unpadded lengths. Round up only when finding
+  // the start of the next section or the end of the file.
+  private Sections planSections(
+    MinimalProgram program,
+    long stringsLength,
+    long arrayTypeCount,
+    FunctionLayout layout
+  ) {
+    long count = 6 + program.proofCount;
+    long manifest = align8(40 + count * 32);
+    long strings = align8(manifest + 24);
+    long types = align8(strings + stringsLength);
+    long typesLength = 16 + program.globalCount * 16 + arrayTypeCount * 12;
+    long variants = align8(types + typesLength);
+    long functions = align8(variants + 4);
+    long code = align8(functions + layout.functionsLength);
+    long proof = align8(code + layout.codeLength);
 
-      if (returnLocalPairStatement(helperResultOpcode)) {
-        helperForwardLength = RESULT_SLOT_BINARY_BODY_LENGTH;
-      }
-
-      if (resolvedLocalLongBinary(helperResultOpcode)) {
-        helperForwardLength = RESULT_SLOT_BINARY_BODY_LENGTH;
-      }
-
-      if (resolvedLocalLongPair(helperResultOpcode)) {
-        helperForwardLength = RESULT_SLOT_BINARY_BODY_LENGTH;
-      }
-
-      helperInverseLength = helperForwardLength;
-      helperInverseOffset = helperForwardLength;
-      entryForwardLength = 8 + entryStatementLength;
-    }
-
-    long entryTypeOffset = helperLocalCount;
-    if (program.helperCount == 1) {
-      localCount = helperLocalCount;
-      functionsLength = 84 + helperLocalCount * 4 + entryLocalCount * 4;
-      if (HELPER_REVERSIBLE < helperAt(program, 0).kind) {
-        functionsLength += 4;
-        entryTypeOffset += 1;
-      }
-
-      codeLength = helperForwardLength + helperInverseLength + entryForwardLength;
-    }
-
-    if (1 < program.helperCount) {
-      codeLength = entryForwardLength;
-      entryTypeOffset = 0;
-      long helper = 0;
-      while (helper < program.helperCount) limit MAX_SCALAR_HELPERS {
-        HelperBody body = helperAt(program, helper);
-        entryTypeOffset += boundedHelperLocalCount(body) + helperResultTypeCount(body);
-        codeLength += boundedHelperForwardLength(body);
-        helper += 1;
-      }
-
-      functionsLength = 4 + (program.helperCount + 1) * 40;
-      functionsLength += (entryTypeOffset + entryLocalCount) * 4;
-    }
-
-    long codeOffset = align8(functionsOffset + functionsLength);
-    long proofOffset = align8(codeOffset + codeLength);
-    long fileLength = align8(codeOffset + codeLength);
+    long fileLength = proof;
     if (program.proofCount == 1) {
-      fileLength = align8(proofOffset + 28);
+      fileLength = align8(proof + 28);
     }
 
-    assert(fileLength < bufferLength(output) + 1);
+    return new Sections(
+      count,
+      manifest,
+      strings,
+      types,
+      typesLength,
+      variants,
+      functions,
+      code,
+      proof,
+      fileLength
+    );
+  }
 
+  private void writeHeader(
+    borrow mut bytes output,
+    Sections sections,
+    long stringsLength,
+    FunctionLayout layout
+  ) {
     writeAscii(output, 0, "WHEELBC");
     long cursor = 8;
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 1, ENCODING_WIDTH_U16);
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U16);
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
-    cursor = writeUnsignedLittleEndian(output, cursor, fileLength, ENCODING_WIDTH_U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, sectionCount, ENCODING_WIDTH_U32);
+    cursor = writeUnsignedLittleEndian(output, cursor, sections.fileLength, ENCODING_WIDTH_U64);
+    cursor = writeUnsignedLittleEndian(output, cursor, sections.count, ENCODING_WIDTH_U32);
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 32, ENCODING_WIDTH_U32);
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 40, ENCODING_WIDTH_U64);
 
-    cursor = writeDirectoryEntry(output, cursor, 1, manifestOffset, 24);
-    cursor = writeDirectoryEntry(output, cursor, 2, stringsOffset, stringsLength);
-    cursor = writeDirectoryEntry(output, cursor, 3, typesOffset, typesLength);
-    cursor = writeDirectoryEntry(output, cursor, 4, variantsOffset, 4);
-    cursor = writeDirectoryEntry(output, cursor, 5, functionsOffset, functionsLength);
-    cursor = writeDirectoryEntry(output, cursor, 6, codeOffset, codeLength);
-    if (program.proofCount == 1) {
-      cursor = writeDirectoryEntry(output, cursor, 10, proofOffset, 28);
+    cursor = writeDirectoryEntry(output, cursor, 1, sections.manifest, 24);
+    cursor = writeDirectoryEntry(output, cursor, 2, sections.strings, stringsLength);
+    cursor = writeDirectoryEntry(output, cursor, 3, sections.types, sections.typesLength);
+    cursor = writeDirectoryEntry(output, cursor, 4, sections.variants, 4);
+    cursor = writeDirectoryEntry(output, cursor, 5, sections.functions, layout.functionsLength);
+    cursor = writeDirectoryEntry(output, cursor, 6, sections.code, layout.codeLength);
+    if (sections.count == 7) {
+      cursor = writeDirectoryEntry(output, cursor, 10, sections.proof, 28);
     }
 
-    cursor = align8(cursor);
+    assert(align8(cursor) == sections.manifest);
+  }
 
-    cursor = writeUnsignedLittleEndian(output, cursor, nameIndex, ENCODING_WIDTH_U32);
-    cursor = writeUnsignedLittleEndian(output, cursor, program.helperCount, ENCODING_WIDTH_U32);
+  private long writeManifest(borrow mut bytes output, long cursor, long name, long entry) {
+    cursor = writeUnsignedLittleEndian(output, cursor, name, ENCODING_WIDTH_U32);
+    cursor = writeUnsignedLittleEndian(output, cursor, entry, ENCODING_WIDTH_U32);
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 4000000, ENCODING_WIDTH_U32);
     cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 4000000, ENCODING_WIDTH_U64);
+    return writeUnsignedLittleEndian(output, cursor, /* value= */ 4000000, ENCODING_WIDTH_U64);
+  }
 
-    if (useLibraryStrings) {
-      cursor = writeLibraryStrings(
-        output,
-        cursor,
-        source,
-        program,
-        moduleName,
-        owners,
-        libraryStrings
-      );
-    } else {
-      cursor = writeStringTable(output, cursor, source, program, moduleName, strings);
-    }
-
-    cursor = align8(cursor);
-
+  private long writeTypes(
+    borrow mut bytes output,
+    long cursor,
+    MinimalProgram program,
+    long globalIndex,
+    long arrayTypeCount
+  ) {
     cursor = writeUnsignedLittleEndian(output, cursor, program.globalCount, ENCODING_WIDTH_U32);
     if (program.globalCount == 1) {
       cursor = writeUnsignedLittleEndian(output, cursor, globalIndex, ENCODING_WIDTH_U32);
@@ -533,223 +415,222 @@ classical class CompilerCore {
       /* variantCount= */ 0,
       ENCODING_WIDTH_U32
     );
-    cursor = align8(cursor);
+    return align8(cursor);
+  }
 
+  // Code offsets count bytes. Type offsets count words. Advance both as
+  // we write each helper so the entry starts just after the last helper.
+  private long writeDescriptors(
+    borrow mut bytes output,
+    long cursor,
+    MinimalProgram program,
+    FunctionLayout layout,
+    StringTablePlan names,
+    LibraryStringPlan library
+  ) {
     cursor = writeUnsignedLittleEndian(
       output,
       cursor,
       1 + program.helperCount,
       ENCODING_WIDTH_U32
     );
-    if (1 < program.helperCount) {
-      long helperCodeOffset = 0;
-      long descriptorHelper = 0;
-      while (descriptorHelper < program.helperCount) limit MAX_SCALAR_HELPERS {
-        HelperBody descriptorBody = helperAt(program, descriptorHelper);
-        long descriptorFlags = 4;
-        if (descriptorBody.kind == HELPER_VOID) {
-          descriptorFlags = 0;
-        }
 
-        cursor = writeFunctionDescriptor(
-          output,
-          cursor,
-          descriptorHelper,
-          libraryStrings.helperIndices[descriptorHelper],
-          helperCodeOffset,
-          boundedHelperForwardLength(descriptorBody),
-          descriptorFlags,
-          4294967295,
-          0,
-          descriptorBody.parameterCount,
-          boundedHelperLocalCount(descriptorBody),
-          boundedHelperTypeOffset(program, descriptorHelper)
-        );
-        helperCodeOffset += boundedHelperForwardLength(descriptorBody);
-        descriptorHelper += 1;
+    long code = 0;
+    long types = 0;
+    long index = 0;
+    while (index < program.helperCount) limit MAX_SCALAR_HELPERS {
+      HelperBody body = helperAt(program, index);
+      HelperLayout helper = measureHelper(body);
+      long name = names.helperIndex;
+      if (1 < program.helperCount) {
+        name = library.helperIndices[index];
+      }
+
+      long inverse = NO_INVERSE;
+      if (0 < helper.inverseLength) {
+        inverse = code + helper.forwardLength;
       }
 
       cursor = writeFunctionDescriptor(
         output,
         cursor,
-        program.helperCount,
-        mainIndex,
-        helperCodeOffset,
-        entryForwardLength,
-        0,
-        4294967295,
-        0,
-        0,
-        entryLocalCount,
-        entryTypeOffset
+        index,
+        name,
+        code,
+        helper.forwardLength,
+        helper.flags,
+        inverse,
+        helper.inverseLength,
+        body.parameterCount,
+        helper.locals,
+        types
       );
-      long typedHelper = 0;
-      while (typedHelper < program.helperCount) limit MAX_SCALAR_HELPERS {
-        HelperBody typedBody = helperAt(program, typedHelper);
-        if (typedBody.kind == HELPER_VOID) {} else {
-          if (booleanResultHelper(typedBody.kind)) {
-            cursor = writeBooleanLocalType(output, cursor);
-          } else {
-            if (utf8ResultHelper(typedBody.kind)) {
-              cursor = writeLocalType(output, cursor, TYPE_UTF8);
-            } else {
-              cursor = writeSignedLocalType(output, cursor);
-            }
-          }
-        }
-
-        long parameterType = 0;
-        while (parameterType < typedBody.parameterCount) limit MAX_SCALAR_HELPER_PARAMETERS {
-          cursor = writeLocalType(
-            output,
-            cursor,
-            canonicalProgramType(program, typedBody.parameterTypes[parameterType])
-          );
-          parameterType += 1;
-        }
-
-        cursor = writeHelperSequenceLocalTypes(output, cursor, program, typedBody);
-        typedHelper += 1;
-      }
-
-      cursor = writeSequenceLocalTypes(output, cursor, program);
-    } else {
-      if (program.helperCount == 1) {
-        long helperFlags = helperAt(program, 0).kind;
-        if (HELPER_REVERSIBLE < helperAt(program, 0).kind) {
-          helperFlags = 4;
-        }
-
-        if (resultSlotProgram) {
-          helperFlags = RESULT_SLOT_FUNCTION_FLAGS;
-        }
-
-        cursor = writeFunctionDescriptor(
-          output,
-          cursor,
-          0,
-          helperIndex,
-          0,
-          helperForwardLength,
-          helperFlags,
-          helperInverseOffset,
-          helperInverseLength,
-          helperParameterCount,
-          helperLocalCount,
-          0
-        );
-        cursor = writeFunctionDescriptor(
-          output,
-          cursor,
-          1,
-          mainIndex,
-          helperForwardLength + helperInverseLength,
-          entryForwardLength,
-          0,
-          4294967295,
-          0,
-          0,
-          entryLocalCount,
-          entryTypeOffset
-        );
-        if (HELPER_REVERSIBLE < helperAt(program, 0).kind) {
-          if (booleanResultHelper(helperAt(program, 0).kind)) {
-            cursor = writeBooleanLocalType(output, cursor);
-          } else {
-            if (utf8ResultHelper(helperAt(program, 0).kind)) {
-              cursor = writeLocalType(output, cursor, TYPE_UTF8);
-            } else {
-              cursor = writeSignedLocalType(output, cursor);
-            }
-          }
-        }
-
-        long helperParameterIndex = 0;
-        while (helperParameterIndex < helperParameterCount) limit MAX_SCALAR_HELPER_PARAMETERS {
-          cursor = writeLocalType(
-            output,
-            cursor,
-            canonicalProgramType(
-              program,
-              helperAt(program, 0).parameterTypes[helperParameterIndex]
-            )
-          );
-          helperParameterIndex += 1;
-        }
-
-        if (helperAt(program, 0).kind == HELPER_REVERSIBLE) {} else {
-          if (resultSlotProgram) {
-            cursor = writeBooleanLocalType(output, cursor);
-            cursor = writeSignedLocalType(output, cursor);
-          } else {
-            cursor = writeHelperSequenceLocalTypes(
-              output,
-              cursor,
-              program,
-              helperAt(program, 0)
-            );
-          }
-        }
-
-        if (resultSlotProgram) {
-          long resultEntryType = 0;
-          while (resultEntryType < program.statementCount) limit MAX_MINIMAL_STATEMENTS {
-            cursor = writeResultSlotEntryLocalTypes(
-              output,
-              cursor,
-              program.statementOpcodes[resultEntryType]
-            );
-            resultEntryType += 1;
-          }
-        } else {
-          cursor = writeSequenceLocalTypes(output, cursor, program);
-        }
-      } else {
-        cursor = writeFunctionDescriptor(
-          output,
-          cursor,
-          0,
-          mainIndex,
-          0,
-          codeLength,
-          0,
-          4294967295,
-          0,
-          0,
-          localCount,
-          0
-        );
-        cursor = writeSequenceLocalTypes(output, cursor, program);
-      }
+      code += helper.forwardLength + helper.inverseLength;
+      types += helper.locals + helper.resultTypes;
+      index += 1;
     }
 
-    cursor = align8(cursor);
-
-    cursor = writeProgramCode(output, cursor, program, helperLocalBase, resultSlotProgram);
-
-    cursor = writeInstructionHeader(output, cursor, OPCODE_HALT, INSTRUCTION_FORM_NULLARY);
-    if (program.proofCount == 1) {
-      cursor = align8(cursor);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 1, ENCODING_WIDTH_U32);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
-      cursor = writeUnsignedLittleEndian(output, cursor, proofIndex, ENCODING_WIDTH_U32);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 1, ENCODING_WIDTH_U32);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
-      cursor = writeSignedLittleEndian(output, cursor, /* value= */ -1, ENCODING_WIDTH_U64);
-      cursor = align8(cursor);
-    }
-
-    long finalCursor = cursor;
-    long verification = verifyArtifact(output, finalCursor);
-    assert(verification == 1);
-
-    drop(moduleRange);
-    drop(statementStarts);
-    drop(tokenLengths);
-    drop(tokenStarts);
-    drop(tokenKinds);
-    drop(arena);
-    return new CoreCompilation(finalCursor, codeOffset);
+    return writeFunctionDescriptor(
+      output,
+      cursor,
+      program.helperCount,
+      names.mainIndex,
+      code,
+      layout.entryLength,
+      0,
+      NO_INVERSE,
+      0,
+      0,
+      layout.entryLocals,
+      types
+    );
   }
 
+  private long writeHelperTypes(
+    borrow mut bytes output,
+    long cursor,
+    MinimalProgram program,
+    HelperBody body
+  ) {
+    if (HELPER_REVERSIBLE < body.kind) {
+      if (booleanResultHelper(body.kind)) {
+        cursor = writeBooleanLocalType(output, cursor);
+      } else {
+        if (utf8ResultHelper(body.kind)) {
+          cursor = writeLocalType(output, cursor, TYPE_UTF8);
+        } else {
+          cursor = writeSignedLocalType(output, cursor);
+        }
+      }
+    }
+
+    long parameter = 0;
+    while (parameter < body.parameterCount) limit MAX_SCALAR_HELPER_PARAMETERS {
+      cursor = writeLocalType(
+        output,
+        cursor,
+        canonicalProgramType(program, body.parameterTypes[parameter])
+      );
+      parameter += 1;
+    }
+
+    if (body.kind == HELPER_REVERSIBLE) {
+      return cursor;
+    }
+
+    if (resultSlotHelper(body.kind)) {
+      cursor = writeBooleanLocalType(output, cursor);
+      return writeSignedLocalType(output, cursor);
+    }
+
+    return writeHelperSequenceLocalTypes(output, cursor, program, body);
+  }
+
+  private long writeFunctionTypes(
+    borrow mut bytes output,
+    long cursor,
+    MinimalProgram program,
+    boolean resultSlot
+  ) {
+    long helper = 0;
+    while (helper < program.helperCount) limit MAX_SCALAR_HELPERS {
+      cursor = writeHelperTypes(output, cursor, program, helperAt(program, helper));
+      helper += 1;
+    }
+
+    if (resultSlot == false) {
+      return writeSequenceLocalTypes(output, cursor, program);
+    }
+
+    long statement = 0;
+    while (statement < program.statementCount) limit MAX_MINIMAL_STATEMENTS {
+      cursor = writeResultSlotEntryLocalTypes(
+        output,
+        cursor,
+        program.statementOpcodes[statement]
+      );
+      statement += 1;
+    }
+
+    return cursor;
+  }
+
+  private long writeProof(borrow mut bytes output, long cursor, long proofIndex) {
+    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 1, ENCODING_WIDTH_U32);
+    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
+    cursor = writeUnsignedLittleEndian(output, cursor, proofIndex, ENCODING_WIDTH_U32);
+    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 1, ENCODING_WIDTH_U32);
+    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
+    cursor = writeSignedLittleEndian(output, cursor, /* value= */ -1, ENCODING_WIDTH_U64);
+    return align8(cursor);
+  }
+
+  private CoreCompilation emitProgram(
+    borrow utf8 source,
+    borrow mut bytes output,
+    HelperOwners owners,
+    SourceRange moduleName,
+    MinimalProgram program
+  ) {
+    // Imported helpers need qualified names even when there is only one.
+    // Give both string writers the same view of the indices used elsewhere.
+    boolean useLibrary = 1 < program.helperCount;
+    if (0 < owners.ownerCount) {
+      useLibrary = true;
+    }
+
+    LibraryStringPlan library = planLibraryStrings(source, program, moduleName, owners);
+    StringTablePlan names = planStringTable(source, program, moduleName);
+    if (useLibrary) {
+      names = new StringTablePlan(
+        library.nameIndex,
+        library.globalIndex,
+        library.helperIndices[0],
+        library.proofIndex,
+        library.entryIndex,
+        library.stringCount,
+        library.encodedLength,
+        library.valid
+      );
+    }
+
+    assert(names.valid == 1);
+    FunctionLayout layout = measureFunctions(program);
+    long arrayTypes = programArrayTypeCount(program);
+    Sections sections = planSections(program, names.encodedLength, arrayTypes, layout);
+    assert(sections.fileLength < bufferLength(output) + 1);
+
+    writeHeader(output, sections, names.encodedLength, layout);
+    long cursor = writeManifest(output, sections.manifest, names.nameIndex, program.helperCount);
+    if (useLibrary) {
+      cursor = writeLibraryStrings(
+        output,
+        cursor,
+        source,
+        program,
+        moduleName,
+        owners,
+        library
+      );
+    } else {
+      cursor = writeStringTable(output, cursor, source, program, moduleName, names);
+    }
+
+    cursor = writeTypes(output, align8(cursor), program, names.globalIndex, arrayTypes);
+    cursor = writeDescriptors(output, cursor, program, layout, names, library);
+    cursor = writeFunctionTypes(output, cursor, program, layout.resultSlot);
+    cursor = align8(cursor);
+    assert(cursor == sections.code);
+
+    long localBase = helperAt(program, 0).parameterCount;
+    cursor = writeProgramCode(output, cursor, program, localBase, layout.resultSlot);
+    cursor = writeInstructionHeader(output, cursor, OPCODE_HALT, INSTRUCTION_FORM_NULLARY);
+    if (program.proofCount == 1) {
+      cursor = writeProof(output, align8(cursor), names.proofIndex);
+    }
+
+    assert(cursor == sections.fileLength);
+    assert(verifyArtifact(output, cursor) == 1);
+    return new CoreCompilation(cursor, sections.code);
+  }
 }

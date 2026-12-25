@@ -97,7 +97,7 @@ from 288 locals to 217. The native compiler allows 256.
 ## Remaining work
 
 The runner still calls `compileMinimal` in `TestSourceCompilation.w`. The
-mixed-member test reaches `requireMinimalProgram` and stops there. Keep its
+minimal parser rejects the mixed-member test before code generation. Keep its
 record, variant, enum, helper named `entry`, global, constant, and `steps(entry, 8)`
 claim together. The test constructs a variant and then stores the helper result.
 

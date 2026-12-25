@@ -13,6 +13,7 @@ import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -40,6 +41,25 @@ final class NativeCompilerHelperTableExampleTest {
         decoded.functions().getFirst().name());
     assertEquals(10, decoded.functions().size());
     assertEquals("$library", decoded.functions().getLast().name());
+  }
+
+  @Test
+  void placesHelperCodeAndTypesInDeclarationOrder() throws Exception {
+    // A void helper has a return instruction and no result type. Put it
+    // between two value helpers so either offset error shows up in next().
+    String source = twoHelperSource("""
+          public boolean ready(long value) { return value == 7; }
+          public void check() {}
+          public long next(long value) { return value + 1; }
+        """);
+    Program expected = new WheelerCompiler().compileLibraryModuleFiles(
+        Map.of("Mixed.w", source), "examples.two_helpers");
+    byte[] artifact = new BytecodeWriter().write(expected);
+
+    Program compiler = CompilerSources.minimalCompilerProgram();
+    var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), artifact.length);
+    writer.run();
+    assertArrayEquals(artifact, writer.hostOutput());
   }
 
   @Test
