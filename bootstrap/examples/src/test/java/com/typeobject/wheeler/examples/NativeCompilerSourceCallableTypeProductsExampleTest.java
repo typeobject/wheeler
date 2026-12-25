@@ -15,7 +15,7 @@ final class NativeCompilerSourceCallableTypeProductsExampleTest {
   @Test
   void resolvesPrimitiveRecordAndVariantSignatureTypes() throws Exception {
     VirtualMachine machine = VirtualMachine.withBinaryInput(
-        program(/* duplicate= */ false), "PairChoicevoid".getBytes(StandardCharsets.US_ASCII), 1);
+        program(/* duplicate= */ false, ""), "PairChoicevoid".getBytes(StandardCharsets.US_ASCII), 1);
 
     machine.run();
 
@@ -28,7 +28,7 @@ final class NativeCompilerSourceCallableTypeProductsExampleTest {
   @Test
   void rejectsDuplicateNominalNamesBeforeTypePublication() throws Exception {
     VirtualMachine machine = VirtualMachine.withBinaryInput(
-        program(/* duplicate= */ true), "PairChoicevoid".getBytes(StandardCharsets.US_ASCII), 1);
+        program(/* duplicate= */ true, ""), "PairChoicevoid".getBytes(StandardCharsets.US_ASCII), 1);
 
     machine.run();
 
@@ -37,7 +37,37 @@ final class NativeCompilerSourceCallableTypeProductsExampleTest {
     assertEquals(91, machine.global("firstParameter"));
   }
 
-  private static Program program(boolean duplicate) throws Exception {
+  @Test
+  void rejectsInvalidRangesWithoutChangingEitherTypeTable() throws Exception {
+    // A bad start used to overflow the subtraction that checked the end of
+    // the range. Try it again after the first result has already resolved.
+    for (String change : new String[] {
+        "set(firstParameters, 1, -9223372036854775808);",
+        "set(parameterCounts, 1, 9223372036854775807);",
+        "set(resultStarts, 1, -9223372036854775808);",
+        "set(resultLengths, 1, 5);",
+        "set(parameterStarts, 0, 9223372036854775807);",
+        "set(parameterLengths, 0, 0);",
+        "set(parameterModes, 0, 3);",
+        "set(parameterStarts, 0, 10); set(parameterLengths, 0, 4);"}) {
+      var machine = VirtualMachine.withBinaryInput(
+          program(false, change), "PairChoicevoid".getBytes(StandardCharsets.US_ASCII), 1);
+      var initial = machine.snapshot();
+
+      machine.run();
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(91, machine.global("firstResult"), change);
+      assertEquals(92, machine.global("secondResult"), change);
+      assertEquals(91, machine.global("firstParameter"), change);
+
+      while (machine.historySize() > 0) {
+        machine.rewindOne();
+      }
+      assertEquals(initial, machine.snapshot(), change);
+    }
+  }
+
+  private static Program program(boolean duplicate, String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.source_callable_type_products"));
@@ -80,8 +110,12 @@ final class NativeCompilerSourceCallableTypeProductsExampleTest {
             set(parameterCounts, 1, 0);
             set(parameterStarts, 0, 4);
             set(parameterLengths, 0, 6);
+
             set(resultTypes, 0, 91);
+            set(resultTypes, 1, 92);
             set(parameterTypes, 0, 91);
+            %s
+
             SourceCallableTypeProductPlan plan = materializeSourceCallableTypes(
               input,
               /* aggregateCount= */ %d,
@@ -122,6 +156,7 @@ final class NativeCompilerSourceCallableTypeProductsExampleTest {
             duplicate ? 1 : 4,
             duplicate ? 0 : 4,
             duplicate ? 4 : 6,
+            change,
             2));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.source_callable_type_products");

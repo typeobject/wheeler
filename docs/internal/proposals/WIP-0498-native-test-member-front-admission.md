@@ -60,6 +60,23 @@ positions, lowercase references, and qualified private API exposure.
 `SourcePresenceTest` checks linked completion values through execution and
 rewind. These are stage-0 gates, not native compiler parity.
 
+## Type lookup
+
+The compiler and test runner need the same answer when a record and a variant
+share a name. `SourceNominalNames.w` scans the rows the caller can see and
+counts exact matches. Only one match gives the caller a usable row. The compiler
+then counts earlier declarations of the same kind to get the bytecode type ID.
+
+`Headers.w` lets a caller reuse the tokens from a single header scan to check
+each direct import. This keeps the cost of scanning a file independent of the
+number of names it refers to.
+
+`SourceCallableTypeProducts.w` checks the source range before reading a primitive
+or looking up a name. It checks the first parameter index before subtracting it
+from the count. This lets the compiler reject the smallest signed index without
+an arithmetic trap. Sharing result and parameter lookup cuts the main function
+from 288 locals to 217. The native compiler allows 256.
+
 ## Evidence
 
 - Reproduce both malformed tagged declarations against independent stage 0 and

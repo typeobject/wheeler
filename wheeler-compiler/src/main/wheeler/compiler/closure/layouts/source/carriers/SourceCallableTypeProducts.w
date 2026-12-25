@@ -3,6 +3,8 @@
 module wheeler.compiler.closure.source_callable_type_products;
 
 import wheeler.compiler.closure.callable_type_products;
+import wheeler.compiler.closure.source_nominal_names;
+import wheeler.compiler.type_codes;
 
 classical class SourceCallableTypeProducts {
   private const long AGGREGATE_ROWS = 832;
@@ -10,95 +12,73 @@ classical class SourceCallableTypeProducts {
   private const long MAX_CALLABLES = 4096;
   private const long MAX_PARAMETERS = 16384;
 
-  /// Reports source-independent callable and parameter type extents.
+  /// The caller can use both type tables once valid is true.
   public record SourceCallableTypeProductPlan(
     long callableCount,
     long parameterCount,
     boolean valid
   ) {}
 
-  private boolean sameRange(
-    borrow byteview source,
-    long leftStart,
-    long leftLength,
-    long rightStart,
-    long rightLength
-  ) {
-    if (leftLength != rightLength) {
-      return false;
-    }
-
-    long offset = 0;
-    while (offset < leftLength) limit 256 {
-      if (source[leftStart + offset] != source[rightStart + offset]) {
-        return false;
-      }
-
-      offset += 1;
-    }
-
-    return true;
-  }
-
-  private long localNominalType(
+  private long sourceCallableType(
     borrow byteview source,
     long start,
     long length,
     long aggregateCount,
     borrow mut words aggregateRows
   ) {
-    long selected = -1;
-    long matches = 0;
-    long recordOrdinal = 0;
-    long variantOrdinal = 0;
+    if (start < 0) {
+      return -1;
+    }
+
+    if (length < 1) {
+      return -1;
+    }
+
+    if (bufferLength(source) - start < length) {
+      return -1;
+    }
+
+    long primitive = sourcePrimitiveType(source, start, length);
+    if (-1 < primitive) {
+      return primitive;
+    }
+
+    SourceNominalSelection selected = sourceNominalNameSelection(
+      source,
+      start,
+      length,
+      aggregateRows,
+      MAX_AGGREGATES,
+      0,
+      aggregateCount,
+      256
+    );
+    if (selected.count != 1) {
+      return -1;
+    }
+
+    // Declarations share one table in source order. Bytecode numbers records
+    // and variants separately, so only earlier rows of this kind count.
+    long kind = aggregateRows[selected.row];
+    long ordinal = 0;
     long aggregate = 0;
-    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-      long kind = aggregateRows[aggregate];
-      if (kind == 1) {
-        if (
-          sameRange(
-            source,
-            start,
-            length,
-            aggregateRows[64 + aggregate],
-            aggregateRows[128 + aggregate]
-          )
-        ) {
-          selected = 268435456 + recordOrdinal;
-          matches += 1;
-        }
-
-        recordOrdinal += 1;
-      }
-
-      if (kind == 4) {
-        if (
-          sameRange(
-            source,
-            start,
-            length,
-            aggregateRows[64 + aggregate],
-            aggregateRows[128 + aggregate]
-          )
-        ) {
-          selected = 536870912 + variantOrdinal;
-          matches += 1;
-        }
-
-        variantOrdinal += 1;
+    while (aggregate < selected.row) limit MAX_AGGREGATES {
+      if (aggregateRows[aggregate] == kind) {
+        ordinal += 1;
       }
 
       aggregate += 1;
     }
 
-    if (matches != 1) {
-      return -1;
+    if (kind == 1) {
+      return TYPE_RECORD + ordinal;
     }
 
-    return selected;
+    return TYPE_VARIANT + ordinal;
   }
 
-  /// Publishes all callable types only after every primitive or nominal range resolves.
+  /// Resolve each signature as a unit. A bad parameter in the last function
+  /// must leave even the first result in the caller's table untouched.
   public SourceCallableTypeProductPlan materializeSourceCallableTypes(
     borrow byteview source,
     long aggregateCount,
@@ -135,114 +115,85 @@ classical class SourceCallableTypeProducts {
     region staging = new region(/* bytes= */ 163840, /* allocations= */ 2);
     words stagedResults = allocate(staging, MAX_CALLABLES);
     words stagedParameters = allocate(staging, MAX_PARAMETERS);
+
     boolean valid = true;
     long callable = 0;
     while (callable < callableCount) limit MAX_CALLABLES {
-      long start = resultTypeStarts[callable];
-      long length = resultTypeLengths[callable];
       long firstParameter = firstParameters[callable];
       long ownedParameters = parameterCounts[callable];
-      if (start < 0) {
-        valid = false;
-      }
-
-      if (length < 1) {
-        valid = false;
-      }
-
-      if (bufferLength(source) < start) {
-        valid = false;
-      } else {
-        if (bufferLength(source) - start < length) {
-          valid = false;
-        }
-      }
-
       if (firstParameter < 0) {
         valid = false;
-      }
-
-      if (parameterCount < firstParameter) {
-        valid = false;
+        break;
       }
 
       if (ownedParameters < 0) {
         valid = false;
+        break;
       }
 
       if (parameterCount - firstParameter < ownedParameters) {
         valid = false;
+        break;
       }
 
-      long type = -1;
-      if (valid) {
-        type = sourcePrimitiveType(source, start, length);
-        if (type < 0) {
-          type = localNominalType(source, start, length, aggregateCount, aggregateRows);
-        }
-      }
-
+      long type = sourceCallableType(
+        source,
+        resultTypeStarts[callable],
+        resultTypeLengths[callable],
+        aggregateCount,
+        aggregateRows
+      );
       if (type < 0) {
         valid = false;
-      } else {
-        set(stagedResults, callable, type);
+        break;
       }
 
+      set(stagedResults, callable, type);
       callable += 1;
     }
 
+    // Type zero means void. A function may return it. Every parameter needs
+    // a value, so the parameter pass accepts only positive type IDs.
     long parameter = 0;
     while (parameter < parameterCount) limit MAX_PARAMETERS {
-      long parameterStart = parameterTypeStarts[parameter];
-      long parameterLength = parameterTypeLengths[parameter];
-      long parameterMode = parameterModes[parameter];
-      if (parameterStart < 0) {
+      if (valid == false) {
+        break;
+      }
+
+      long mode = parameterModes[parameter];
+      if (mode < 0) {
         valid = false;
+        break;
       }
 
-      if (parameterLength < 1) {
+      if (2 < mode) {
         valid = false;
+        break;
       }
 
-      if (bufferLength(source) < parameterStart) {
-        valid = false;
-      } else {
-        if (bufferLength(source) - parameterStart < parameterLength) {
-          valid = false;
-        }
-      }
-
-      if (parameterMode < 0) {
-        valid = false;
-      }
-
-      if (2 < parameterMode) {
-        valid = false;
-      }
-
-      long parameterType = -1;
-      if (valid) {
-        parameterType = sourcePrimitiveType(source, parameterStart, parameterLength);
-        if (parameterType < 0) {
-          parameterType = localNominalType(
-            source,
-            parameterStart,
-            parameterLength,
-            aggregateCount,
-            aggregateRows
-          );
-        }
-      }
-
+      long parameterType = sourceCallableType(
+        source,
+        parameterTypeStarts[parameter],
+        parameterTypeLengths[parameter],
+        aggregateCount,
+        aggregateRows
+      );
       if (parameterType < 1) {
         valid = false;
-      } else {
-        set(stagedParameters, parameter, parameterType);
+        break;
       }
 
+      set(stagedParameters, parameter, parameterType);
       parameter += 1;
     }
 
+    // Construct the report before the first copy so an allocation failure
+    // cannot leave the caller with half a set of signatures.
+    SourceCallableTypeProductPlan plan = new SourceCallableTypeProductPlan(
+      callableCount,
+      parameterCount,
+      valid
+    );
     if (valid) {
       callable = 0;
       while (callable < callableCount) limit MAX_CALLABLES {
@@ -260,6 +211,6 @@ classical class SourceCallableTypeProducts {
     drop(stagedParameters);
     drop(stagedResults);
     drop(staging);
-    return new SourceCallableTypeProductPlan(callableCount, parameterCount, valid);
+    return plan;
   }
 }
