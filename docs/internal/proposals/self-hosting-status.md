@@ -259,8 +259,10 @@ the Boolean and long-word artifacts and complete short-word and range-classifier
 bodies after two imported calls resolve.
 
 [WIP-0498](WIP-0498-native-test-member-front-admission.md) checks declarations
-and type names before discovery can report an empty suite. Generating the
-selected entry still needs the same declaration checks.
+and type names before discovery can report an empty suite. The runner uses one
+set of member ranges to measure and write each selected entry. The scalar case
+runs through the native runner. The case that constructs a variant still stops
+in `requireMinimalProgram`.
 
 [WIP-0499](WIP-0499-native-global-call-assignments.md) adds signed call assignments
 into the bounded helper compiler's existing class-state slot. Exact local-name

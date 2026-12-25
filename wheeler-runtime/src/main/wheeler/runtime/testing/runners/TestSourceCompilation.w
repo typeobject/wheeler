@@ -3,15 +3,16 @@
 module wheeler.runtime.testing.runners.test_source_compilation;
 
 import wheeler.compiler.driver;
+import wheeler.runtime.testing.runners.test_entry_projection;
 import wheeler.runtime.testing.runners.test_source_lowering;
 import wheeler.runtime.testing.runners.test_source_plan;
 
 classical class TestSourceCompilation {
-  // One scalar parameter insertion may add at most 280 bytes to its source and plan.
-  private const long LOWERING_ARENA_BYTES = 74288;
   private const long MAX_COMPILED_SOURCES = 8;
+  // One scalar parameter insertion may add at most 280 bytes to its source and plan.
   private const long MAX_LOWERED_PLAN_BYTES = 41240;
   private const long MAX_LOWERED_SOURCE_BYTES = 33048;
+  private const long LOWERING_ARENA_BYTES = MAX_LOWERED_SOURCE_BYTES + MAX_LOWERED_PLAN_BYTES;
   private const long TEST_ARTIFACT_BYTES = 32768;
 
   private long copyRange(
@@ -105,61 +106,46 @@ classical class TestSourceCompilation {
     assert(validCompilableSourcePlan(input, start, length));
     assert(rootOrdinal < validatedSourceCount(input, start, length));
     assert(bufferLength(artifact) == TEST_ARTIFACT_BYTES);
-    long sourceLength = validatedSourceLength(input, start, length, rootOrdinal);
-    long sourceStart = validatedSourceStart(input, start, length, rootOrdinal);
-    long loweredSourceLength = parameterlessEntrySourceLength(
+
+    // The header determines both the size and the contents of the new entry.
+    // Keep its ranges long enough to write it, then reuse that space for the plan.
+    region lowering = new region(/* bytes= */ LOWERING_ARENA_BYTES, /* allocations= */ 3);
+    words ranges = allocate(lowering, ENTRY_PROJECTION_ROWS);
+    EntryProjection projection = materializeTestEntryProjection(
       input,
       start,
       length,
       rootOrdinal,
       selectedName,
       selectedNameStart,
-      selectedNameLength
+      selectedNameLength,
+      ranges
     );
-    if (1 < caseKind) {
-      loweredSourceLength = parameterizedEntrySourceLength(
-        input,
-        start,
-        length,
-        rootOrdinal,
-        selectedName,
-        selectedNameStart,
-        selectedNameLength,
-        caseKind,
-        caseValue
-      );
-    }
 
+    long sourceLength = validatedSourceLength(input, start, length, rootOrdinal);
+    long sourceStart = validatedSourceStart(input, start, length, rootOrdinal);
+    long loweredSourceLength = selectedEntrySourceLength(
+      sourceLength,
+      projection,
+      caseKind,
+      caseValue
+    );
     assert(loweredSourceLength < MAX_LOWERED_SOURCE_BYTES + 1);
     long loweredPlanLength = length + loweredSourceLength - sourceLength;
     assert(loweredPlanLength < MAX_LOWERED_PLAN_BYTES + 1);
-    region lowering = new region(/* bytes= */ LOWERING_ARENA_BYTES, /* allocations= */ 2);
+
     bytes entryBytes = allocateBytes(lowering, loweredSourceLength);
-    if (caseKind == 1) {
-      copyParameterlessEntrySource(
-        input,
-        start,
-        length,
-        rootOrdinal,
-        selectedName,
-        selectedNameStart,
-        selectedNameLength,
-        entryBytes
-      );
-    } else {
-      copyParameterizedEntrySource(
-        input,
-        start,
-        length,
-        rootOrdinal,
-        selectedName,
-        selectedNameStart,
-        selectedNameLength,
-        caseKind,
-        caseValue,
-        entryBytes
-      );
-    }
+    copySelectedEntrySource(
+      input,
+      sourceStart,
+      sourceLength,
+      projection,
+      ranges,
+      caseKind,
+      caseValue,
+      entryBytes
+    );
+    drop(ranges);
 
     bytes plan = allocateBytes(lowering, loweredPlanLength);
     long sourceLengthOffset = sourceStart - 4;

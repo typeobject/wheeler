@@ -5,12 +5,19 @@
 | Status | Implemented |
 | Owners | Wheeler runtime and testing maintainers |
 | Created | 2026-08-21 |
-| Updated | 2026-09-04 |
+| Updated | 2026-09-05 |
 | Area | Self-hosting, native testing, bounded execution |
 | Depends on | WIP-0258 |
 | Supersedes | Rejection of canonical `limits(...)` metadata |
 | Superseded by | None |
 | Follow-up | WIP-0260 native test tag selection |
+
+## Scope
+
+The limits and archive identities below describe this milestone.
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) replaces the separate
+lowering APIs with `selectedEntrySourceLength` and `copySelectedEntrySource`.
+Shared member coordinates now delimit the complete metadata header and body.
 
 ## Summary
 

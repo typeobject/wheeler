@@ -5,12 +5,19 @@
 | Status | Implemented |
 | Owners | Wheeler compiler, runtime, and testing maintainers |
 | Created | 2026-08-21 |
-| Updated | 2026-09-04 |
+| Updated | 2026-09-05 |
 | Area | Self-hosting, native testing, source compilation |
 | Depends on | WIP-0248, WIP-0254 |
 | Supersedes | One-declaration native test compilation |
 | Superseded by | None |
 | Follow-up | WIP-0257 native parameter-row compilation |
+
+## Scope
+
+The APIs, limits, and archive identities below describe this milestone.
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) replaces the lowering
+walker with shared member coordinates. `TestSourceLowering.w` now exposes
+`selectedEntrySourceLength` and `copySelectedEntrySource` for every case kind.
 
 ## Summary
 

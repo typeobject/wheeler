@@ -31,6 +31,10 @@ The runner stages the names, row values, kinds, and step limits together. It
 copies them to the caller once all selected cases match. An invalid declaration
 stops the run before the empty-suite fallback can select a program entry.
 
+`TestEntryProjection.w` finds the selected header and the ranges of its peers.
+The runner uses the same ranges to measure and write the entry. Only the
+selected header changes size. Each byte of a peer or old entry becomes a space.
+
 ## Stage-0 admission
 
 `compilePackageTests` links the parsed module set before selecting tests. An
@@ -83,15 +87,21 @@ from 288 locals to 217. The native compiler allows 256.
 - [x] Stage-0 type binding and void value rejection precede empty test selection.
 - [x] The runner checks member syntax and types before tag selection.
 - [x] Discovery uses the compiler's member parser.
-- [ ] Generate the selected entry from the same member ranges.
+- [x] Generate the selected entry from the same member ranges.
 - [x] Both misspellings stop the run before the caller receives a report.
 - [x] Invalid first and later members leave the descriptor tables untouched.
 - [ ] Run the selected mixed-member test with all its declarations intact.
-- [ ] Complete publication, boundary, and rewind evidence passes.
+- [x] Check all caller cells on rejection, rewind, and run all 255 cases.
 - [ ] Docs, examples, package identities, and locks agree.
 
 ## Remaining work
 
-The runner still searches for the words `test` and `entry` when it writes a
-selected test as `main`. A helper or a type can use either name. Use the member
-parser to protect those declarations and the selected body during lowering.
+The runner still calls `compileMinimal` in `TestSourceCompilation.w`. The
+mixed-member test reaches `requireMinimalProgram` and stops there. Keep its
+record, variant, enum, helper named `entry`, global, constant, and `steps(entry, 8)`
+claim together. The test constructs a variant and then stores the helper result.
+
+[WIP-0516](source/aggregate/WIP-0516-counted-aggregate-primitive-compilation.md)
+tracks how the compiler maps those operations back to the original source.
+Verify the step claim on the final instructions. Compare the full artifact and
+report with stage 0, then check execution, rewind, and replay.

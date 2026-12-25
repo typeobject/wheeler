@@ -5,12 +5,19 @@
 | Status | Implemented |
 | Owners | Wheeler compiler, runtime, and testing maintainers |
 | Created | 2026-08-21 |
-| Updated | 2026-09-04 |
+| Updated | 2026-09-05 |
 | Area | Self-hosting, native testing, source compilation |
 | Depends on | WIP-0249, WIP-0255, WIP-0256 |
 | Supersedes | Transported artifacts for bounded scalar parameter rows |
 | Superseded by | None |
 | Follow-up | Native test metadata compilation |
+
+## Scope
+
+The APIs, limits, and archive identities below describe this milestone.
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) removes the separate
+parameter-row lowering path. `TestSourceLowering.w` now measures and writes
+all case kinds through shared member coordinates.
 
 ## Summary
 

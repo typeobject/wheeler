@@ -5,11 +5,17 @@
 | Status | Implemented |
 | Owners | Wheeler compiler and runtime maintainers |
 | Created | 2026-08-21 |
-| Updated | 2026-08-21 |
+| Updated | 2026-12-25 |
 | Area | Self-hosting, native testing, compiler structure |
 | Depends on | WIP-0249, WIP-0255 |
 | Supersedes | Test lowering inside discovery authority |
 | Superseded by | None |
+
+## Scope
+
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) splits the work
+below. `TestEntryProjection.w` finds the declarations. `TestSourceLowering.w`
+uses their byte ranges to measure and write the new entry.
 
 ## Summary
 

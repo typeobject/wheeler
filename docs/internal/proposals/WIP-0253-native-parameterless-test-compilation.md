@@ -5,12 +5,19 @@
 | Status | Implemented |
 | Owners | Wheeler compiler, runtime, and testing maintainers |
 | Created | 2026-08-21 |
-| Updated | 2026-09-04 |
+| Updated | 2026-09-05 |
 | Area | Self-hosting, native testing, source compilation |
 | Depends on | WIP-0237, WIP-0247, WIP-0252 |
 | Supersedes | Transported artifacts for one parameterless root test |
 | Superseded by | None |
 | Follow-up | WIP-0254 native imported test compilation |
+
+## Scope
+
+The APIs, limits, and archive identities below describe the initial milestone.
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) replaces its lowering
+paths with `TestEntryProjection.w` and the shared `selectedEntrySourceLength`
+and `copySelectedEntrySource` operations in `TestSourceLowering.w`.
 
 ## Summary
 
