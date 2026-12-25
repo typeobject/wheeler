@@ -19,7 +19,11 @@ reviews, and replies.
 
 ## Code
 
-- Keep changes simple, easy to understand, easy to test, and easy to maintain.
+- Aim for simple, elegant code. Choose names and control flow that make the
+  logic easy to follow, test, and maintain.
+- Write comments in a literate style. Guide the reader through the reasoning.
+  Explain why a step matters, what it assumes, and how it fits with the next
+  step. Let the code describe routine operations.
 - In every block you change, put a blank line between paragraphs of code.
   Keep related statements together. Start a new paragraph when the job changes.
 - Test the behavior you change. For a bug fix, add a test that reproduces the
