@@ -268,6 +268,107 @@ classical class ModuleHeaders {
     return -1;
   }
 
+  /// A source can refer to types from several modules. Scan its header once
+  /// with moduleBodyStart, then reuse those tokens for each candidate import.
+  /// The candidate name comes from its own call to moduleBodyStart.
+  public HeaderDependency indexedModuleDependency(
+    borrow utf8 dependentSource,
+    borrow mut words dependentKinds,
+    borrow mut words dependentStarts,
+    borrow mut words dependentLengths,
+    long dependentBody,
+    borrow utf8 candidateSource,
+    long candidateStart,
+    long candidateLength
+  ) {
+    if (dependentBody < 1) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (bufferLength(dependentKinds) < dependentBody) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (bufferLength(dependentStarts) < dependentBody) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (bufferLength(dependentLengths) < dependentBody) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (candidateStart < 0) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (candidateLength < 1) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (MAX_QUALIFIED_NAME_BYTES < candidateLength) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    if (bufferLength(candidateSource) - candidateLength < candidateStart) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    long moduleEnd = qualifiedNameEnd(
+      dependentSource,
+      dependentKinds,
+      dependentStarts,
+      dependentLengths,
+      1,
+      dependentBody
+    );
+    if (moduleEnd < 0) {
+      return new HeaderDependency(0, -1, false, false);
+    }
+
+    long cursor = moduleEnd + 1;
+    long importCount = 0;
+    long selected = -1;
+    while (cursor < dependentBody) limit MAX_MODULE_IMPORTS {
+      if (
+        sourceTokenCode(dependentSource, dependentStarts, dependentLengths, cursor) != TOKEN_IMPORT
+      ) {
+        return new HeaderDependency(importCount, -1, false, false);
+      }
+
+      long end = qualifiedNameEnd(
+        dependentSource,
+        dependentKinds,
+        dependentStarts,
+        dependentLengths,
+        cursor + 1,
+        dependentBody
+      );
+      if (end < 0) {
+        return new HeaderDependency(importCount, -1, false, false);
+      }
+
+      long start = dependentStarts[cursor + 1];
+      long length = dependentStarts[end] - start;
+      if (
+        compareCrossSourceRanges(
+          candidateSource,
+          candidateStart,
+          candidateLength,
+          dependentSource,
+          start,
+          length
+        ) == 0
+      ) {
+        selected = importCount;
+      }
+
+      importCount += 1;
+      cursor = end + 1;
+    }
+
+    return new HeaderDependency(importCount, selected, -1 < selected, true);
+  }
+
   /// Checks whether one validated module directly imports another exact module name.
   public HeaderDependency moduleDependency(
     borrow utf8 candidateSource,
@@ -323,55 +424,18 @@ classical class ModuleHeaders {
       valid = 0 < dependentBody;
     }
 
-    long importCount = 0;
-    long candidateImportRank = -1;
-    boolean importsCandidate = false;
+    HeaderDependency dependency = new HeaderDependency(0, -1, false, false);
     if (valid) {
-      long moduleEnd = qualifiedNameEnd(
+      dependency = indexedModuleDependency(
         dependentSource,
         dependentKinds,
         dependentStarts,
         dependentLengths,
-        1,
-        dependentCount
+        dependentBody,
+        candidateSource,
+        candidateRange[0],
+        candidateRange[1]
       );
-      long cursor = moduleEnd + 1;
-      while (cursor < dependentBody) limit MAX_MODULE_IMPORTS {
-        if (
-          sourceTokenCode(dependentSource, dependentStarts, dependentLengths, cursor)
-            == TOKEN_IMPORT
-        ) {
-          long importEnd = qualifiedNameEnd(
-            dependentSource,
-            dependentKinds,
-            dependentStarts,
-            dependentLengths,
-            cursor + 1,
-            dependentCount
-          );
-          long importStart = dependentStarts[cursor + 1];
-          long importLength = dependentStarts[importEnd] - importStart;
-          if (
-            compareCrossSourceRanges(
-              candidateSource,
-              candidateRange[0],
-              candidateRange[1],
-              dependentSource,
-              importStart,
-              importLength
-            ) == 0
-          ) {
-            candidateImportRank = importCount;
-            importsCandidate = true;
-          }
-
-          importCount += 1;
-          cursor = importEnd + 1;
-        } else {
-          valid = false;
-          cursor = dependentBody;
-        }
-      }
     }
 
     drop(dependentRange);
@@ -383,6 +447,6 @@ classical class ModuleHeaders {
     drop(candidateStarts);
     drop(candidateKinds);
     drop(arena);
-    return new HeaderDependency(importCount, candidateImportRank, importsCandidate, valid);
+    return dependency;
   }
 }
