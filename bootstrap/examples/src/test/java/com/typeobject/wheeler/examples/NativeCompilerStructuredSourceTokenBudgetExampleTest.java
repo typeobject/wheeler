@@ -1,5 +1,6 @@
 package com.typeobject.wheeler.examples;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
@@ -12,12 +13,29 @@ import org.junit.jupiter.api.Test;
 final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   @Test
   void keepsTheStructuredCompilerWithinTheNativeTokenArena() throws Exception {
-    checkOwner("StructuredSourceModuleCompiler.w");
+    checkOwner("compiler/closure/products/source/StructuredSourceModuleCompiler.w");
   }
 
   @Test
   void keepsTheAggregateCompilerWithinTheNativeTokenArena() throws Exception {
-    checkOwner("AggregateCompiledCallableBodies.w");
+    checkOwner("compiler/closure/products/source/AggregateCompiledCallableBodies.w");
+  }
+
+  @Test
+  void keepsTheBootstrapCoreWithinTheScannerAndFrameLimits() throws Exception {
+    checkOwner("compiler/Core.w");
+
+    // The scanner sees the whole file. The interpreter needs room for the
+    // largest function, including the temporaries the compiler adds to it.
+    var core = CompilerSources.minimalCompilerProgram().functions().stream()
+        .filter(function -> function.name().startsWith("wheeler.compiler.compiler_core::"))
+        .toList();
+    assertFalse(core.isEmpty());
+
+    for (var function : core) {
+      assertTrue(function.localCount() <= 256,
+          () -> function.name() + " needs " + function.localCount() + " locals");
+    }
   }
 
   private static void checkOwner(String owner) throws Exception {
@@ -48,12 +66,14 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         }
         """);
     var program = new WheelerCompiler().compileModuleFiles(sources, "example.structured_source_tokens");
-    byte[] input = CompilerSources.read(
-        "compiler/closure/products/source/" + owner).getBytes(StandardCharsets.UTF_8);
+
+    byte[] input = CompilerSources.read(owner).getBytes(StandardCharsets.UTF_8);
     int sourceBytes = 32_768;
     assertTrue(input.length <= sourceBytes, owner + " exceeds its native source window");
+
     var machine = new VirtualMachine(program, input);
     CompilerMachineRunner.runWithoutRewindHistory(machine);
+
     // The native scanner enforces capacity before discarding comments.
     assertTrue(0 < machine.global("count"), owner + " exceeds its native token arena");
   }

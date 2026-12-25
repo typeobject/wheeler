@@ -352,6 +352,12 @@ profile. Its limits are not the retained source-product limits.
 - Narrow reversible signed helpers emit exact result-slot calls, forward and
   inverse bodies, and proofs. This does not provide general inverse lowering.
 
+`Core.w` drops the token tables as soon as the parser has saved the source
+ranges. It measures each helper before writing the section directory. The
+same calculation drives the function descriptors. Code offsets count bytes
+and type offsets count words. A helper with a result adds one type word before
+its locals. Each function in `Core.w` fits the interpreter's 256-local frame.
+
 `frontend/helpers` owns table parsing and resolution. `HelperBody.parameterCount`
 and its type column drive descriptors and code generation. Helper-kind encodings
 do not recover arity. Focused call, return, intrinsic, and mutation owners keep

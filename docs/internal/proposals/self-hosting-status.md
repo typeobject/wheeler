@@ -261,8 +261,14 @@ bodies after two imported calls resolve.
 [WIP-0498](WIP-0498-native-test-member-front-admission.md) checks declarations
 and type names before discovery can report an empty suite. The runner uses one
 set of member ranges to measure and write each selected entry. The scalar case
-runs through the native runner. The case that constructs a variant still stops
-in `requireMinimalProgram`.
+runs through the native runner. The minimal parser still rejects the case that
+constructs a variant.
+
+`Core.w` used 274 locals to parse the source and 1,353 to plan and write the
+artifact. The parser now returns its error directly. The writer measures each
+helper with the same rules it uses to write the descriptors. All 16 functions
+in this module now fit the 256-local frame. The largest uses 245 locals. This
+measures stage-0 output. Compiling the physical module in Wheeler remains open.
 
 [WIP-0499](WIP-0499-native-global-call-assignments.md) adds signed call assignments
 into the bounded helper compiler's existing class-state slot. Exact local-name
