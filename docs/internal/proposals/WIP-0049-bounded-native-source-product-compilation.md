@@ -221,7 +221,7 @@ rather than clearing or copying full capacities. The
 
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces token hashes with exact
 word codes across compiler and native test-source consumers. The shared
-vocabulary has 58 spellings. Sentinel-prefixed ASCII lanes retain length and
+vocabulary now has 72 spellings. Sentinel-prefixed ASCII lanes keep length and
 order without collisions. Unknown words return zero, and the thirteen-byte word
 bound does not shorten identifiers or source leases.
 
@@ -236,10 +236,10 @@ Closure classification reuses one token arena across all source leases. The
 caller columns. First and later header failures leave every caller owner cell
 unchanged. The scanner, live-byte budget, and lifetime buffer limit do not grow.
 
-[WIP-0498](WIP-0498-native-test-member-front-admission.md) remains open. Automatic
-discovery can still ignore a malformed member front and publish a zero-test
-report. Exact word classification and explicit-descriptor rejection do not close
-that grammar boundary.
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) checks member syntax
+and type names before automatic discovery can report an empty suite. Compiling
+a selected test that constructs a variant still needs the full type and code
+paths in the test runner.
 
 ### Source classical claims
 

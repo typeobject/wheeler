@@ -5,7 +5,7 @@
 | Status | Draft |
 | Owners | Wheeler compiler and testing maintainers |
 | Created | 2026-09-05 |
-| Updated | 2026-09-05 |
+| Updated | 2026-12-25 |
 | Area | Native source admission, test discovery |
 | Depends on | WIP-0051, WIP-0497 |
 | Supersedes | None |
@@ -13,34 +13,23 @@
 
 ## Boundary
 
-[WIP-0497](WIP-0497-exact-source-word-admission.md) removes hash aliases from word
-classification. Automatic test discovery still treats an unknown declaration
-front as irrelevant text. Replacing `test` with `tetU`, or `void` with `vojE`, in
-two tagged declarations makes stage 0 reject the source. The native runner
-instead emits a successful 39-byte report with zero selected tests. An unrelated
-entry in the same class does not make those declarations valid.
-
-Explicit test descriptors detect the missing declarations. That check does not
-establish source admission for automatic discovery. The scanner validates token
-ranges, not class-member grammar.
+Replacing `test` with `tetU` or `void` with `vojE` in two tagged declarations
+used to produce a successful 39-byte report with zero selected tests.
+[WIP-0497](WIP-0497-exact-source-word-admission.md) fixed the scanner's word
+comparison. Discovery still skipped the malformed declarations because it
+looked for a test keyword anywhere in the class.
 
 ## Change
 
-Walk class-member fronts before automatic descriptor construction. Dispatch
-admitted state, constant, nominal, proof, and callable fronts through their
-owning source products. Track declaration and body boundaries rather than
-searching every token for the word `test`. An unknown modifier or malformed
-return-type/name sequence must not disappear as a non-test declaration.
+`TestSourceTests.w` walks the class one declaration at a time. The compiler
+finds the end of each member. The runner checks result, parameter, and field
+types before filtering by tag. A local type can refer to itself or to a later
+declaration. A bare name picks the local type first, then a unique public type
+from a direct import. A public signature can only use public types.
 
-Keep identifier spelling separate from keyword policy. A word unknown to the
-fixed vocabulary may still name a declared type or function. Reuse bound names
-and existing type/signature products rather than adding a keyword blacklist or a
-second nominal resolver.
-
-Complete front admission precedes caller-visible descriptors, reports, artifacts,
-and identities. Private staging may survive a rejected later front. Caller
-publication must not change. Preserve the existing source, token, case, and
-package-plan bounds.
+The runner stages the names, row values, kinds, and step limits together. It
+copies them to the caller once all selected cases match. An invalid declaration
+stops the run before the empty-suite fallback can select a program entry.
 
 ## Stage-0 admission
 
@@ -92,16 +81,17 @@ from 288 locals to 217. The native compiler allows 256.
 ## Acceptance
 
 - [x] Stage-0 type binding and void value rejection precede empty test selection.
-- [ ] Member-front ownership and rejection precedence are explicit.
-- [ ] Native discovery consumes admitted fronts rather than raw keyword searches.
-- [ ] Both alias regressions reject before any caller publication.
-- [ ] Valid mixed members and empty selections retain their behavior.
+- [x] The runner checks member syntax and types before tag selection.
+- [x] Discovery uses the compiler's member parser.
+- [ ] Generate the selected entry from the same member ranges.
+- [x] Both misspellings stop the run before the caller receives a report.
+- [x] Invalid first and later members leave the descriptor tables untouched.
+- [ ] Run the selected mixed-member test with all its declarations intact.
 - [ ] Complete publication, boundary, and rewind evidence passes.
 - [ ] Docs, examples, package identities, and locks agree.
 
 ## Remaining work
 
-This record does not validate every method body or complete the frontend.
-[WIP-0051](WIP-0051-native-aggregate-frontend-products.md) still owns complete
-source-derived frontend products. Full lowering, diagnostic parity, the compiler
-fixed point, recovery, and Java-free operation remain open.
+The runner still searches for the words `test` and `entry` when it writes a
+selected test as `main`. A helper or a type can use either name. Use the member
+parser to protect those declarations and the selected body during lowering.

@@ -323,6 +323,7 @@ classical class TestRunner {
         staging
       )
     );
+
     bytes constructedNames = allocateBytes(staging, MAX_CASES * 255);
     words constructedNameLengths = allocate(staging, MAX_CASES);
     words caseKinds = allocate(staging, MAX_CASES);
@@ -349,6 +350,10 @@ classical class TestRunner {
       caseValues,
       caseStepLimits
     );
+
+    // An empty suite can still run the program entry. Check the declarations
+    // first so a misspelled test never reaches that fallback.
+    assert(discovery.admitted);
     if (0 < discovery.count) {
       assert(discovery.matched);
     } else {

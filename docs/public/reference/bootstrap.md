@@ -238,8 +238,12 @@ spaces. The exact set is `U+0009..U+000D`, `U+001C..U+0020`, `U+1680`,
 Line comments end at carriage return or line feed. ASCII classification does not
 enter the Unicode whitespace helper. Test discovery indexes recognized names
 before selection instead of reclassifying earlier token prefixes for every name.
-These changes do not complete class-member validation. Automatic test discovery
-can still ignore malformed member fronts, a separate open frontend boundary.
+
+The test runner checks class declarations and resolves type names before it
+filters tests by tag. A misspelled declaration such as `tetU void run() {}`
+stops the run. A valid class with no matching tests can return an empty report.
+The runner still uses the minimal compiler to execute a selected test. Tests
+that construct variants fall outside that compiler's current profile.
 
 Source aggregate products now admit `enum Flag { case Ready; }` as a nonempty,
 payload-free variant. Enum tags follow lexical case order. Ordinary variants keep
