@@ -281,9 +281,11 @@ bound does not shorten identifiers or source leases. Constant-prefix admission
 rejects unindexed fields before declaration-name publication and consumes every
 leading state declaration.
 
-Automatic test discovery still lacks complete member-front admission. Unknown
-fronts can disappear into a zero-test report. WIP-0498 owns that gap. Exact word
-classification does not validate a class body.
+The test runner uses `SourceMemberFronts.w` to find each declaration and skip
+its body. `SourceNominalNames.w` resolves record and variant names for both the
+runner and the compiler. Discovery checks types before filtering tests by tag.
+[WIP-0498](../docs/internal/proposals/WIP-0498-native-test-member-front-admission.md)
+tracks the remaining work to compile a selected test that constructs a variant.
 
 `compiler/packages/manifest/words/PackageManifestWords.w` classifies fixed words by exact
 length and two base-128 ASCII lanes. Token policy projects scanner ranges into

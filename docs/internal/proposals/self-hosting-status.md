@@ -251,17 +251,16 @@ compiler's seven-argument profile. Generated inverses still reject calls with
 arguments. That lowering boundary remains in WIP-0049.
 
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces source-keyword hashes
-with exact codes for 59 words, including `enum`. This includes Boolean literals, primitive types,
+with exact codes. The 72 words include `enum`, Boolean literals, primitive types,
 intrinsics, and test metadata. Two length-bearing ASCII lanes admit the fixed
 vocabulary without limiting identifier length. Declaration tests reject all six
 reproduced keyword aliases before publishing names. One physical pass compares
 the Boolean and long-word artifacts and complete short-word and range-classifier
 bodies after two imported calls resolve.
 
-[WIP-0498](WIP-0498-native-test-member-front-admission.md) owns a separate frontend
-gap. Automatic discovery still ignores some malformed member fronts and can
-publish a successful zero-test report. Explicit descriptors detect the missing
-cases, but they do not validate the source grammar.
+[WIP-0498](WIP-0498-native-test-member-front-admission.md) checks declarations
+and type names before discovery can report an empty suite. Generating the
+selected entry still needs the same declaration checks.
 
 [WIP-0499](WIP-0499-native-global-call-assignments.md) adds signed call assignments
 into the bounded helper compiler's existing class-state slot. Exact local-name

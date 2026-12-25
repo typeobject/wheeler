@@ -66,6 +66,14 @@ final class NativeTestRunnerProgram {
           source + ".w",
           RuntimeSources.read("runtime/testing/runners/package/" + source + ".w"));
     }
+
+    for (String source : List.of(
+        "TestSourceNominalIndex", "TestSourceTypeBindings", "TestSourceTypeReferences")) {
+      modules.put(
+          source + ".w",
+          RuntimeSources.read("runtime/testing/runners/binding/" + source + ".w"));
+    }
+
     for (String source : List.of("TestSourceMetadata", "TestTagSelection")) {
       modules.put(
           source + ".w",
