@@ -74,6 +74,9 @@ final class NativeTestRunnerProgram {
           RuntimeSources.read("runtime/testing/runners/binding/" + source + ".w"));
     }
 
+    modules.put("TestEntryProjection.w",
+        RuntimeSources.read("runtime/testing/runners/lowering/TestEntryProjection.w"));
+
     for (String source : List.of("TestSourceMetadata", "TestTagSelection")) {
       modules.put(
           source + ".w",
