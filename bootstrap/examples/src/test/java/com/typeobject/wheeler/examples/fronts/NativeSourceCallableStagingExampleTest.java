@@ -461,11 +461,12 @@ final class NativeSourceCallableStagingExampleTest {
             INITIALIZE
             set(parameterTotal, 0, PARAMETER);
             phase = 1;
-            result = stageSourceCallableProducts(source, START, 3, FIRST,
+            SourceCallableStage staged = stageSourceCallableProducts(source, START, 3, FIRST,
               kinds, starts, lengths, moduleRange, owners, visibilities, nameStarts, nameLengths,
               signatureStarts, signatureLengths, bodyStarts, bodyLengths, counts, firstParameters,
               resultStarts, resultLengths, effects, slotWidths, typeStarts, typeLengths, modes,
               parameterTotal);
+            result = staged.count;
             phase = 2;
             DROP
             drop(arena);

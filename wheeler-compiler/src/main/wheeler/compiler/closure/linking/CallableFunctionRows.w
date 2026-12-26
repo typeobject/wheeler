@@ -21,7 +21,8 @@ classical class CallableFunctionRows {
     return hash % HASH_SLOTS;
   }
 
-  private boolean sameIdentity(
+  /// Compares a pair of callable or relocation rows by all 32 identity bytes.
+  public boolean sameCallableIdentity(
     borrow byteview left,
     long leftIdentity,
     borrow byteview right,
@@ -70,7 +71,9 @@ classical class CallableFunctionRows {
       long probes = 0;
       while (hashSlots[slot] != 0) limit HASH_SLOTS {
         long existing = hashFunctions[slot];
-        assert(!sameIdentity(functionIdentities, existing, functionIdentities, function));
+        assert(
+          !sameCallableIdentity(functionIdentities, existing, functionIdentities, function)
+        );
         slot = (slot + 1) % HASH_SLOTS;
         probes += 1;
         assert(probes < HASH_SLOTS);
@@ -91,7 +94,12 @@ classical class CallableFunctionRows {
       while (hashSlots[selectedSlot] != 0) limit HASH_SLOTS {
         long selectedFunction = hashFunctions[selectedSlot];
         if (
-          sameIdentity(callableIdentities, callable, functionIdentities, selectedFunction)
+          sameCallableIdentity(
+            callableIdentities,
+            callable,
+            functionIdentities,
+            selectedFunction
+          )
         ) {
           assert(found == false);
           set(stagedRows, callable, selectedFunction);
@@ -148,7 +156,7 @@ classical class CallableFunctionRows {
       while (hashSlots[slot] != 0) limit HASH_SLOTS {
         long function = hashFunctions[slot];
         if (
-          sameIdentity(relocationIdentities, relocation, functionIdentities, function)
+          sameCallableIdentity(relocationIdentities, relocation, functionIdentities, function)
         ) {
           assert(found == false);
           set(stagedTargets, relocation, function);

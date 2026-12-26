@@ -126,6 +126,23 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsExecutableLinkingWithinTheScannerAndFrameLimits() throws Exception {
+    String closure = "compiler/closure/";
+    checkFrames(
+        closure + "inputs/CallableInputs.w",
+        closure + "inputs/ExecutableCompiler.w",
+        closure + "bodies/CountedFunctionProducts.w",
+        closure + "linking/CallableFunctionRows.w",
+        closure + "linking/LinkedFunctionSection.w",
+        closure + "linking/LinkedInstructionCode.w",
+        closure + "linking/executable/ExecutableProducts.w",
+        closure + "linking/source/SourceCallRelocationLinkProducts.w",
+        closure + "products/source/aggregate/AggregatePrimitiveCompiler.w",
+        closure + "products/source/fronts/SourceCallableFrontProducts.w",
+        closure + "products/source/imports/ImportedStructuredArchiveModuleCompiler.w");
+  }
+
+  @Test
   void keepsDeclarationIntakeWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames(
         "compiler/closure/inputs/DeclarationInputs.w",

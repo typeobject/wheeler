@@ -1,4 +1,4 @@
-//! Resolves source-call identities onto retained closure instruction products.
+//! Resolves source-call identities onto the local prefix of a compiled module.
 
 module wheeler.compiler.closure.source_call_relocation_link_products;
 
@@ -9,8 +9,9 @@ import wheeler.compiler.opcodes;
 
 classical class SourceCallRelocationLinkProducts {
   private const long MAX_RELOCATIONS = 256;
+  private const long LOCAL_INSTRUCTIONS = 4096;
 
-  /// Reports the retained local prefix and every resolved source relocation.
+  /// Counts the local bodies, their instructions and the suffix we omit.
   public record SourceCallRelocationLinkPlan(
     long functionCount,
     long instructionCount,
@@ -38,15 +39,8 @@ classical class SourceCallRelocationLinkProducts {
     return -1;
   }
 
-  private boolean callOpcode(long opcode) {
-    if (opcode == OPCODE_CALL) {
-      return true;
-    }
-
-    if (opcode == OPCODE_UNCALL) {
-      return true;
-    }
-
+  /// These instructions all carry a function ID in their first operand.
+  public boolean isLinkedCall(long opcode) {
     if (opcode == OPCODE_CALL_VALUE) {
       return true;
     }
@@ -55,14 +49,77 @@ classical class SourceCallRelocationLinkProducts {
       return true;
     }
 
-    if (opcode == OPCODE_CALL_RESULT_SLOT) {
-      return true;
-    }
-
-    return opcode == OPCODE_UNCALL_RESULT_SLOT;
+    return -1 < inverseCallOpcode(opcode);
   }
 
-  /// Excludes suffixes and maps each stable identity into a fresh zero target table.
+  // Each relocation names a forward ordinal within its caller. Reversible
+  // bodies reverse every instruction except the final return. Require the
+  // corresponding inverse opcode before assigning either direction.
+  private void bindCall(
+    long count,
+    borrow mut words instructions,
+    long owner,
+    long ordinal,
+    long target,
+    borrow mut words staged
+  ) {
+    long forward = 0;
+    long inverse = 0;
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit LOCAL_INSTRUCTIONS {
+      if (instructions[row] == owner) {
+        if (instructions[LOCAL_INSTRUCTIONS + row] == 0) {
+          if (forward == ordinal) {
+            selected = row;
+          }
+
+          forward += 1;
+        } else {
+          inverse += 1;
+        }
+      }
+
+      row += 1;
+    }
+
+    assert(-1 < selected);
+    long opcode = instructions[12288 + selected];
+    assert(isLinkedCall(opcode));
+    assert(staged[selected] == 0);
+    set(staged, selected, target + 1);
+
+    long expected = inverseCallOpcode(opcode);
+    if (-1 < expected) {
+      assert(forward == inverse);
+      assert(ordinal < forward - 1);
+      long wanted = forward - ordinal - 2;
+      long found = -1;
+      row = 0;
+      while (row < count) limit LOCAL_INSTRUCTIONS {
+        if (instructions[row] == owner) {
+          if (instructions[LOCAL_INSTRUCTIONS + row] == 1) {
+            if (wanted == 0) {
+              found = row;
+            }
+
+            wanted -= 1;
+          }
+        }
+
+        row += 1;
+      }
+
+      assert(-1 < found);
+      assert(instructions[12288 + found] == expected);
+      assert(staged[found] == 0);
+      set(staged, found, target + 1);
+    }
+  }
+
+  /// A module map uses zero for local calls and one plus the linked ID for
+  /// imports. The closure emitter consumes final IDs directly. Both use the
+  /// same source coordinates and stable identity checks.
   public SourceCallRelocationLinkPlan materializeSourceCallRelocationLinkProducts(
     long localFunctionCount,
     long compiledFunctionCount,
@@ -76,24 +133,28 @@ classical class SourceCallRelocationLinkProducts {
     borrow byteview functionIdentities,
     borrow mut words hashSlots,
     borrow mut words hashFunctions,
-    borrow mut words resolvedInstructionTargets
+    borrow mut words resolvedInstructionTargets,
+    boolean moduleMap
   ) {
     assert(-1 < relocationCount);
     assert(relocationCount < MAX_RELOCATIONS + 1);
     assert(bufferLength(relocationRows) == 768);
     assert(bufferLength(relocationOwners) == MAX_RELOCATIONS);
-    assert(bufferLength(resolvedInstructionTargets) == MAX_CLOSURE_INSTRUCTIONS);
-    RetainedFunctionProduct retained = retainLocalFunctionProduct(
+    if (moduleMap) {
+      assert(bufferLength(resolvedInstructionTargets) == LOCAL_INSTRUCTIONS);
+    } else {
+      assert(bufferLength(resolvedInstructionTargets) == MAX_CLOSURE_INSTRUCTIONS);
+    }
+
+    RetainedFunctionProduct prefix = retainLocalFunctionProduct(
       localFunctionCount,
       compiledFunctionCount,
       compiledInstructionCount,
       instructionRows
     );
-    region staging = new region(/* bytes= */ 1576960, /* allocations= */ 3);
-    words identityTargets = allocate(staging, /* length= */ 65536);
-    words stagedTargets = allocate(staging, MAX_CLOSURE_INSTRUCTIONS);
-    words stagedTargetRows = allocate(staging, /* length= */ 512);
-    long stagedTargetCount = 0;
+    region staging = new region(/* bytes= */ 557056, /* allocations= */ 2);
+    words identities = allocate(staging, /* length= */ 65536);
+    words staged = allocate(staging, LOCAL_INSTRUCTIONS);
     resolveImportedIdentityFunctionTargets(
       relocationCount,
       relocationIdentities,
@@ -101,118 +162,58 @@ classical class SourceCallRelocationLinkProducts {
       functionIdentities,
       hashSlots,
       hashFunctions,
-      identityTargets
+      identities
     );
+
     long relocation = 0;
     while (relocation < relocationCount) limit MAX_RELOCATIONS {
       long owner = relocationOwners[relocation];
-      long ownerInstruction = relocationRows[relocation];
       assert(-1 < owner);
       assert(owner < localFunctionCount);
-      assert(-1 < ownerInstruction);
-      long selected = -1;
-      long ownerOrdinal = 0;
-      long instruction = 0;
-      while (instruction < retained.instructionCount) limit 4096 {
-        if (instructionRows[instruction] == owner) {
-          if (instructionRows[4096 + instruction] == 0) {
-            if (ownerOrdinal == ownerInstruction) {
-              assert(selected == -1);
-              selected = instruction;
-            }
-
-            ownerOrdinal += 1;
-          }
-        }
-
-        instruction += 1;
-      }
-
-      assert(-1 < selected);
-      assert(callOpcode(instructionRows[12288 + selected]));
-      long prior = 0;
-      while (prior < relocation) limit MAX_RELOCATIONS {
-        long priorOwner = relocationOwners[prior];
-        long priorInstruction = relocationRows[prior];
-        if (priorOwner == owner) {
-          assert(priorInstruction != ownerInstruction);
-        }
-
-        prior += 1;
-      }
-
-      set(stagedTargets, selected, identityTargets[relocation]);
-      set(stagedTargetRows, stagedTargetCount, selected);
-      stagedTargetCount += 1;
-      long inverseOpcode = inverseCallOpcode(instructionRows[12288 + selected]);
-      if (-1 < inverseOpcode) {
-        long forwardCount = 0;
-        long inverseCount = 0;
-        long directionInstruction = 0;
-        while (directionInstruction < retained.instructionCount) limit 4096 {
-          if (instructionRows[directionInstruction] == owner) {
-            if (instructionRows[4096 + directionInstruction] == 0) {
-              forwardCount += 1;
-            } else {
-              inverseCount += 1;
-            }
-          }
-
-          directionInstruction += 1;
-        }
-
-        assert(forwardCount == inverseCount);
-        assert(ownerInstruction < forwardCount - 1);
-        long inverseOwnerInstruction = forwardCount - ownerInstruction - 2;
-        long inverseOrdinal = 0;
-        long inverseSelected = -1;
-        directionInstruction = 0;
-        while (directionInstruction < retained.instructionCount) limit 4096 {
-          if (instructionRows[directionInstruction] == owner) {
-            if (instructionRows[4096 + directionInstruction] == 1) {
-              if (inverseOrdinal == inverseOwnerInstruction) {
-                assert(inverseSelected == -1);
-                inverseSelected = directionInstruction;
-              }
-
-              inverseOrdinal += 1;
-            }
-          }
-
-          directionInstruction += 1;
-        }
-
-        assert(-1 < inverseSelected);
-        assert(instructionRows[12288 + inverseSelected] == inverseOpcode);
-        set(stagedTargets, inverseSelected, identityTargets[relocation]);
-        set(stagedTargetRows, stagedTargetCount, inverseSelected);
-        stagedTargetCount += 1;
-      }
-
+      bindCall(
+        prefix.instructionCount,
+        instructionRows,
+        owner,
+        relocationRows[relocation],
+        identities[relocation],
+        staged
+      );
       relocation += 1;
     }
 
-    long target = 0;
-    while (target < stagedTargetCount) limit 512 {
-      assert(resolvedInstructionTargets[stagedTargetRows[target]] == 0);
-      target += 1;
+    // The closure table may already hold local call targets. The module
+    // table is scratch, so replace its complete active prefix on each pass.
+    long row = 0;
+    if (moduleMap == false) {
+      while (row < prefix.instructionCount) limit LOCAL_INSTRUCTIONS {
+        if (0 < staged[row]) {
+          assert(resolvedInstructionTargets[row] == 0);
+        }
+
+        row += 1;
+      }
     }
 
-    target = 0;
-    while (target < stagedTargetCount) limit 512 {
-      long targetRow = stagedTargetRows[target];
-      set(resolvedInstructionTargets, targetRow, stagedTargets[targetRow]);
-      target += 1;
+    row = 0;
+    while (row < prefix.instructionCount) limit LOCAL_INSTRUCTIONS {
+      if (moduleMap) {
+        set(resolvedInstructionTargets, row, staged[row]);
+      } else {
+        if (0 < staged[row]) {
+          set(resolvedInstructionTargets, row, staged[row] - 1);
+        }
+      }
+
+      row += 1;
     }
 
-    drop(stagedTargetRows);
-    drop(stagedTargets);
-    drop(identityTargets);
+    drop(staged);
+    drop(identities);
     drop(staging);
     return new SourceCallRelocationLinkPlan(
-      retained.functionCount,
-      retained.instructionCount,
-      retained.excludedFunctionCount,
+      prefix.functionCount,
+      prefix.instructionCount,
+      prefix.excludedFunctionCount,
       relocationCount
     );
   }

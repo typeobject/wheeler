@@ -47,8 +47,10 @@ followed by a UTF-8 source selects single-source compilation. A positive
 length gives the package archive size in bytes. Append that archive and its
 canonical bootstrap module manifest in that order. The compiler checks the
 `compiler` tool target, source identities and graph before it emits a qualified
-root executable. This entry accepts local scalar constant dependencies. A
-second executable module or an external dependency still fails before output.
+root executable. This entry accepts local scalar constants and calls to local
+dependencies with primitive signatures and supported structured bodies. The
+root owns the entry, globals and claims. External dependencies and nominal
+layouts still need product linking.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.

@@ -14,7 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Builds bounded package fixtures for counted scalar module products. */
+/** Builds package fixtures for counted scalar and callable products. */
 final class NativeCompilerProductFixtures {
   private NativeCompilerProductFixtures() {}
 
@@ -56,6 +56,32 @@ final class NativeCompilerProductFixtures {
         "module ambiguity.root; import ambiguity.left; import ambiguity.right; "
             + "classical class Root { public const long ROOT = X; }"));
     return fixture("demo.ambiguity", "src/Root.w", "ambiguity.root", "src", sources);
+  }
+
+  static Fixture executableCalls(String helper, String entry) throws Exception {
+    Map<String, byte[]> sources = new LinkedHashMap<>();
+    sources.put("src/Leaf.w", bytes("module calls.leaf; classical class Leaf { " + helper + " }"));
+    sources.put("src/Root.w", bytes("module calls.root; import calls.leaf; classical class Root { "
+        + "state long outcome = 0; " + entry + " }"));
+    return fixture("demo.calls", "src/Root.w", "calls.root", "src", sources);
+  }
+
+  static Fixture executableCallChain(int depth) throws Exception {
+    Map<String, byte[]> sources = new LinkedHashMap<>();
+    for (int index = 0; index < depth; index++) {
+      String name = "calls.n%03d".formatted(index);
+      String imported = index == 0 ? "" : " import calls.n%03d;".formatted(index - 1);
+      String value = index == 0 ? "42" : "read%03d()".formatted(index - 1);
+      sources.put("src/N%03d.w".formatted(index), bytes(
+          "module %s;%s classical class N%03d { public long read%03d() { return %s; } }"
+              .formatted(name, imported, index, index, value)));
+    }
+
+    sources.put("src/Root.w", bytes((
+        "module calls.root; import calls.n%03d; classical class Root { "
+            + "state long outcome = 0; entry void main() { outcome = read%03d(); } }")
+                .formatted(depth - 1, depth - 1)));
+    return fixture("demo.chain", "src/Root.w", "calls.root", "src", sources);
   }
 
   static Fixture callableChain() throws Exception {

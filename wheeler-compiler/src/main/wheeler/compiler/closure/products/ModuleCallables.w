@@ -39,7 +39,8 @@ classical class CountedModuleCallables {
     long callableCount,
     long parameterCount,
     long peakActiveSources,
-    long finalGeneration
+    long finalGeneration,
+    boolean primitive
   ) {}
 
   private CountedModuleCallablePlan stageCallables(
@@ -99,6 +100,7 @@ classical class CountedModuleCallables {
     words tokenStarts = allocate(tokenArena, MAX_COMPILER_TOKENS);
     words tokenLengths = allocate(tokenArena, MAX_COMPILER_TOKENS);
 
+    boolean primitive = true;
     long callableCount = 0;
     long finalGeneration = 0;
     long position = 0;
@@ -135,7 +137,7 @@ classical class CountedModuleCallables {
       utf8 activeSource = freezeUtf8(activeBytes);
 
       set(scratchFirstCallables, module, callableCount);
-      long localCallables = stageSourceCallableProducts(
+      SourceCallableStage local = stageSourceCallableProducts(
         activeSource,
         sourceStart,
         module,
@@ -163,10 +165,20 @@ classical class CountedModuleCallables {
         scratchParameterModes,
         parameterTotal
       );
-      assert(-1 < localCallables);
-      callableCount += localCallables;
+      assert(-1 < local.count);
+      if (local.primitive == false) {
+        primitive = false;
+      }
+
+      if (local.rootOnly) {
+        if (module != plan.rootModule) {
+          primitive = false;
+        }
+      }
+
+      callableCount += local.count;
       assert(callableCount < MAX_CALLABLES + 1);
-      set(scratchCallableCounts, module, localCallables);
+      set(scratchCallableCounts, module, local.count);
       set(scratchImportedCounts, module, importedCount);
       set(processed, module, 1);
 
@@ -184,7 +196,8 @@ classical class CountedModuleCallables {
       callableCount,
       parameterTotal[0],
       /* peakActiveSources= */ 1,
-      finalGeneration
+      finalGeneration,
+      primitive
     );
 
     drop(tokenLengths);

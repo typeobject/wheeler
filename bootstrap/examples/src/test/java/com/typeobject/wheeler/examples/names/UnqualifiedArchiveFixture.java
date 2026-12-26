@@ -127,11 +127,12 @@ final class UnqualifiedArchiveFixture {
               setByte(selected, copied, input[SOURCE_START + copied]); copied += 1;
             }
             utf8 source = freezeUtf8(selected);
-            long callableCount = stageSourceCallableProducts(source, SOURCE_START, 0, 0,
+            SourceCallableStage staged = stageSourceCallableProducts(source, SOURCE_START, 0, 0,
               kinds, starts, lengths, moduleRange, owners, visibility, names, nameLengths,
               signatures, signatureLengths, bodies, bodyLengths, parameterCounts, firstParameters,
               resultStarts, resultLengths, effects, slots, parameterStarts, parameterLengths, modes,
               parameterTotal);
+            long callableCount = staged.count;
             assert(-1 < callableCount);
             CallableTypeProductPlan typed = materializePrimitiveCallableTypes(input, callableCount,
               parameterTotal[0], resultStarts, resultLengths, firstParameters, parameterCounts,
