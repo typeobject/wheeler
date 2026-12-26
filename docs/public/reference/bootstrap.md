@@ -83,8 +83,11 @@ source names. The compiler links record, variant and enum declarations even
 from a module with no functions. Fields can name local types, public types
 from direct imports and fixed scalar arrays. A local name hides bare imports.
 Use `module::Type` to select one of two imports that export the same name.
-Equal arrays share one descriptor across modules. Nominal signatures and
-locks with multiple dependencies remain open.
+Equal arrays share one descriptor across modules. The signature index uses
+the same lookup for parameters and results. A public signature cannot expose
+a private type. A byte view or slice cannot escape as a result. Compiling
+bodies with nominal signatures and using locks with multiple dependencies
+remain open.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.

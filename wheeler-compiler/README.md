@@ -108,17 +108,19 @@ function adds the module base. An imported call uses its resolved identity.
 The last module binds the executable entry. The serialized compiler links and
 runs a chain of 25 helpers and one `main` with byte-for-byte stage-0 evidence.
 
-`ModuleCallables.w` counts named types separately from functions. After the
-last call relocation, `ExecutableLayouts.w` reads each module with a nonzero
-type count, including a dependency with no functions. It binds local fields
-first. `ImportedNominalProducts.w` searches the public names of direct imports
-in one namespace for records, variants and enums. A qualified name selects
-its module before lookup. The linker gives each imported field the target
-row until all modules have final descriptor IDs. It then qualifies descriptor
-names. Fields and cases keep their local names.
-`AggregateDescriptorRows.w` gives equal scalar arrays one final ID across
-modules. `LinkedAggregateSections.w` checks the whole section before writing
-its first word.
+`ModuleCallables.w` counts named types separately from functions. Before body
+compilation, `ExecutableLayouts.w` reads each module that declares a type or
+uses one in a signature. This includes dependencies with no functions and
+callers that use only imported types. Fields and signatures search the same
+local declarations and direct public imports. A qualified name selects its
+module first. A public signature cannot expose a private type.
+
+`ExecutableTypes.w` merges array and slice references with fields in source
+order. `AggregateDescriptorRows.w` gives equal structural types one final ID
+across modules. The linker qualifies descriptor names after lookup. Fields
+and cases keep their local names. The index publishes callable availability
+only after every result and parameter has its final type. The body compiler
+still requires primitive signatures.
 
 `ArtifactDirectory.w` shares the format 1.0 header between the core and linked
 writers. Product readers check all directory rows before using a section. A
