@@ -50,7 +50,9 @@ canonical bootstrap module manifest in that order. The compiler checks the
 root executable. All package roots use the same structured compiler, including
 roots with no imports. It accepts scalar constants and calls to local
 dependencies with primitive signatures and supported structured bodies.
-A local constant hides a bare import. `module::name` still selects the import.
+A one-arm `if` can return a scalar value after a call or loop. Both exits skip
+the complete guarded return. A local constant hides a bare import.
+`module::name` still selects the import.
 The root owns the entry and globals. A dependency can declare ordinary functions,
 reversible helpers and claims together. The linker qualifies each dependency
 claim and binds its subject to the final function. Root claims keep their

@@ -62,6 +62,7 @@ final class NativeCompilerFrameTypeCompositionExampleTest {
   private static Program program(int width, String mutation, int loopCount) throws Exception {
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_source_composition"));
+    CoreSources.addBinaryClosure(sources);
     sources.put("FrameTypes.w", """
         module example.frame_types;
 

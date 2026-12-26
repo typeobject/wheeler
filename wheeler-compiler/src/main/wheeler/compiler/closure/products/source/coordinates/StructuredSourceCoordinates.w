@@ -7,6 +7,95 @@ import wheeler.compiler.closure.loop_body_layouts;
 classical class StructuredSourceCoordinates {
   private const long MAX_STATEMENTS = 4096;
 
+  /// The block pass groups siblings together. Frame planning and code
+  /// composition need the same order across blocks. Both callers pass
+  /// zeroed scratch for the callable ends and two one-based indexes.
+  public boolean scheduleSourceStatements(
+    long callableCount,
+    long statementCount,
+    borrow mut words statements,
+    long callCount,
+    borrow mut words callStatements,
+    borrow mut words ends,
+    borrow mut words work
+  ) {
+    long owner = 0;
+    long row = 0;
+    while (row < statementCount) limit MAX_STATEMENTS {
+      owner = statements[row];
+      if (owner < 0) {
+        return false;
+      }
+
+      if (callableCount - 1 < owner) {
+        return false;
+      }
+
+      set(ends, owner, ends[owner] + 1);
+      row += 1;
+    }
+
+    owner = 1;
+    while (owner < callableCount) limit 64 {
+      set(ends, owner, ends[owner - 1] + ends[owner]);
+      owner += 1;
+    }
+
+    // Plain statement tables number from one. Loop tables start at zero.
+    long first = 0;
+    if (bufferLength(statements) == 6 * MAX_STATEMENTS) {
+      first = 1;
+    }
+
+    row = 0;
+    while (row < statementCount) limit MAX_STATEMENTS {
+      owner = statements[row];
+      long start = 0;
+      if (0 < owner) {
+        start = ends[owner - 1];
+      }
+
+      long ordinal = statements[LOOP_STATEMENT_ORDINAL_ROW + row];
+      if (ordinal < first) {
+        return false;
+      }
+
+      if (ends[owner] - start + first - 1 < ordinal) {
+        return false;
+      }
+
+      long position = start + ordinal - first;
+      if (work[position] != 0) {
+        return false;
+      }
+
+      set(work, position, row + 1);
+      row += 1;
+    }
+
+    // Each statement can own at most one call transfer.
+    long call = 0;
+    while (call < callCount) limit 256 {
+      long statement = callStatements[call];
+      if (statement < 0) {
+        return false;
+      }
+
+      if (statementCount - 1 < statement) {
+        return false;
+      }
+
+      if (work[MAX_STATEMENTS + statement] != 0) {
+        return false;
+      }
+
+      set(work, MAX_STATEMENTS + statement, call + 1);
+      call += 1;
+    }
+
+    return true;
+  }
+
   /// Returns the sole call owned by a statement, or minus one.
   public long callAtStatement(long statement, long callCount, borrow mut words callStatements) {
     long selected = -1;

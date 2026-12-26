@@ -16,7 +16,6 @@ import wheeler.compiler.type_codes;
 
 classical class DirectConditionalReturnProducts {
   private const long JUMP_BYTES = ENCODING_INSTRUCTION_HEADER_BYTES + ENCODING_WIDTH_U64;
-  private const long MAX_INSTRUCTIONS = 32768;
 
   /// Reports one complete root conditional and its consumed child statement.
   public record DirectConditionalReturnProduct(
@@ -109,8 +108,7 @@ classical class DirectConditionalReturnProducts {
     borrow mut words types,
     long first,
     borrow mut bytes output,
-    long cursor,
-    long instructionStart
+    long cursor
   ) {
     if (resultType(condition) != TYPE_BOOLEAN) {
       return invalid(7);
@@ -134,18 +132,9 @@ classical class DirectConditionalReturnProducts {
       return invalid(27);
     }
 
-    if (instructionStart < 0) {
-      return invalid(28);
-    }
-
-    long instructions = width + 3;
-    if (MAX_INSTRUCTIONS - instructions - 1 < instructionStart) {
-      return invalid(29);
-    }
-
-    // Both branches target the next statement in this callable. Check
-    // both instruction runs and the jump before writing the predicate.
-    long target = instructionStart + instructions;
+    // Both exits name the instruction just past this window. Only the
+    // composer knows how many instructions precede it in the function.
+    long target = width + 3;
     long base = physical[parent];
     long childBase = physical[child];
     DirectScalarExtent test = measure(condition, cursor, OPCODE_JUMP_IF_ZERO, target, base);
@@ -177,7 +166,7 @@ classical class DirectConditionalReturnProducts {
       first
     );
     end = appendDirectScalarTypes(value, type, resultWidth, owner, childBase, types, end);
-    return new DirectConditionalReturnProduct(next, child, instructions, end, type, 0, true);
+    return new DirectConditionalReturnProduct(next, child, target, end, type, 0, true);
   }
 
   /// Resolve the predicate at the parent ordinal and the result at its
@@ -216,8 +205,7 @@ classical class DirectConditionalReturnProducts {
     borrow mut words typeRows,
     long typeCount,
     borrow mut bytes output,
-    long cursor,
-    long instructionStart
+    long cursor
   ) {
     assert(bufferLength(typeRows) == TYPE_ROWS);
     assert(-1 < typeCount);
@@ -328,8 +316,7 @@ classical class DirectConditionalReturnProducts {
       typeRows,
       typeCount,
       output,
-      cursor,
-      instructionStart
+      cursor
     );
   }
 }

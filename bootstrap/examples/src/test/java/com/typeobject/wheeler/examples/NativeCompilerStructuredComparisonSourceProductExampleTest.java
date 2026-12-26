@@ -55,6 +55,14 @@ final class NativeCompilerStructuredComparisonSourceProductExampleTest {
   }
 
   @Test
+  void placesBothGuardExitsAfterTheCompletedLoop() throws Exception {
+    assertArtifact(SOURCE.replace("    return length;\n", """
+            if (length == index) { return length + sourceStart; }
+            return length;
+        """));
+  }
+
+  @Test
   void emitsBinaryReturnProducts() throws Exception {
     assertArtifact(SOURCE.replace(
         "    return length;\n",

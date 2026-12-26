@@ -22,7 +22,7 @@ classical class DirectStatementPublication {
   /// Bounds source-local calls.
   public const long DIRECT_CALLS = 256;
   private const long TOKEN_COLUMNS = 3;
-  private const long FUNCTION_COLUMNS = 2;
+  private const long FUNCTION_COLUMNS = 1;
   private const long CALL_COLUMNS = 2;
   private const long WORD_BYTES = 8;
   private const long STAGING_WORDS = MAX_COMPILER_TOKENS * TOKEN_COLUMNS + DIRECT_ROWS + TYPE_ROWS
@@ -56,12 +56,11 @@ classical class DirectStatementPublication {
     long token,
     long word,
     long call,
-    long base,
-    long instructionStart
+    long base
   ) {}
 
-  /// A call contributes to the instruction prefix of its owner. Its code
-  /// and types belong to the later call pass, so it consumes no direct rows.
+  /// A call binds its result here. The call pass emits its code and types,
+  /// so a successful call consumes no direct rows.
   public record DirectStep(
     long next,
     long instructions,
