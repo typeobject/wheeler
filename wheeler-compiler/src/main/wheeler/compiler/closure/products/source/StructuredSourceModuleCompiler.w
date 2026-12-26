@@ -506,15 +506,11 @@ classical class StructuredSourceModuleCompiler {
     );
     assert(coordinatePlan.valid);
 
-    mapSourceCallValues(
+    mapSourceValues(
       loopPlan.statementCount,
       statements,
-      statementLocalRows,
       statementPhysicalStarts,
-      resolvedCallCount,
-      callStatements,
-      resolvedCalls,
-      callLocalWidths,
+      statementPhysicalWidths,
       valuePlan.valueCount,
       values,
       valuePhysicalStarts
@@ -525,7 +521,7 @@ classical class StructuredSourceModuleCompiler {
       statements,
       valuePlan.valueCount,
       values,
-      statementLocalRows,
+      valuePhysicalStarts,
       statementPhysicalStarts,
       bodyPlan.bodyCount,
       bodyRows,
@@ -557,42 +553,15 @@ classical class StructuredSourceModuleCompiler {
     );
     assert(resolvedPlan.failureLoop == -1);
     assert(resolvedPlan.valid);
-    long conditionLoop = 0;
-    while (conditionLoop < resolvedPlan.loopCount) limit MAX_LOOPS {
-      long conditionOwner = resolvedLoops[conditionLoop];
-      long condition = resolvedLoops[768 + conditionLoop];
-      if (resolvedConditions[256 + condition] == 1) {
-        long leftLocal = physicalValueLocal(
-          conditionOwner,
-          resolvedConditions[512 + condition],
-          loopPlan.statementCount,
-          statements,
-          statementLocalRows,
-          valuePlan.valueCount,
-          values,
-          statementPhysicalStarts
-        );
-        assert(-1 < leftLocal);
-        set(resolvedConditions, 512 + condition, leftLocal);
-      }
 
-      if (resolvedConditions[768 + condition] == 1) {
-        long rightLocal = physicalValueLocal(
-          conditionOwner,
-          resolvedConditions[1024 + condition],
-          loopPlan.statementCount,
-          statements,
-          statementLocalRows,
-          valuePlan.valueCount,
-          values,
-          statementPhysicalStarts
-        );
-        assert(-1 < rightLocal);
-        set(resolvedConditions, 1024 + condition, rightLocal);
-      }
-
-      conditionLoop += 1;
-    }
+    mapLoopConditions(
+      resolvedPlan.loopCount,
+      resolvedLoops,
+      resolvedConditions,
+      valuePlan.valueCount,
+      values,
+      valuePhysicalStarts
+    );
 
     long loop = 0;
     while (loop < resolvedPlan.loopCount) limit MAX_LOOPS {

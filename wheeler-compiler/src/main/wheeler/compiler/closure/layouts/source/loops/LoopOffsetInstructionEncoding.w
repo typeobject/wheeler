@@ -78,6 +78,29 @@ classical class LoopOffsetInstructionEncoding {
     return -1;
   }
 
+  /// The low bytes hold frame locals in evaluation order. A projection
+  /// has two locals. The copy form adds a second owner and its index.
+  /// A read with a constant offset still has only two local operands.
+  public long loopTupleScale(long opcode) {
+    if (opcode == BODY_UTF8_SCALAR) {
+      return PAIR;
+    }
+
+    if (opcode == BODY_UTF8_WIDTH) {
+      return PAIR;
+    }
+
+    if (-1 < readOpcode(opcode)) {
+      return PAIR;
+    }
+
+    if (-1 < storeOpcode(opcode)) {
+      return TRIPLE;
+    }
+
+    return copyScale(opcode);
+  }
+
   private LoopBodyInstructionExtent bufferExtent(
     long locals,
     long count,
@@ -98,7 +121,11 @@ classical class LoopOffsetInstructionEncoding {
   public LoopBodyInstructionExtent loopBufferExtent(long opcode, long operand) {
     if (-1 < operand) {
       if (opcode == BODY_WORDS_GET_OFFSET) {
-        return bufferExtent(5, 5, 136, operand / PAIR % 2);
+        if (operand / LITERAL_INDEX_OFFSET_SCALE < 65536) {
+          return bufferExtent(5, 5, 136, operand / PAIR % 2);
+        }
+
+        return new LoopBodyInstructionExtent(-1, 0, 0, false);
       }
 
       if (-1 < readOpcode(opcode)) {

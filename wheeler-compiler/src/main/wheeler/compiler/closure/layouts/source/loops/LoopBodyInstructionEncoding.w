@@ -257,13 +257,40 @@ classical class LoopBodyInstructionEncoding {
     return writeLoopBufferInstruction(output, cursor, base, opcode, operand);
   }
 
-  private boolean validOperand(long opcode, long kind, long operand) {
+  /// The low byte selects a local only for these instruction families.
+  /// In particular, a UTF-8 projection carries both locals in its operand.
+  public boolean loopOpcodeHasLocal(long opcode) {
+    if (resolvedLocalLongCopy(opcode)) {
+      return true;
+    }
+
+    if (-1 < mutation(opcode)) {
+      return true;
+    }
+
+    if (comparisonAssertion(opcode)) {
+      return true;
+    }
+
+    if (arithmeticBodyOpcode(opcode)) {
+      return true;
+    }
+
+    return projection(opcode) == OPCODE_LOCAL_EQ;
+  }
+
+  /// Validate the operand before either remapping or encoding the row.
+  public boolean validLoopOperand(long opcode, long kind, long operand) {
     if (kind == OPERAND_LOCAL) {
       if (operand < 0) {
         return false;
       }
 
       if (255 < operand) {
+        return false;
+      }
+
+      if (0 < loopTupleScale(opcode)) {
         return false;
       }
     } else {
@@ -341,7 +368,7 @@ classical class LoopBodyInstructionEncoding {
       return new LoopBodyInstructionExtent(-1, 0, 0, false);
     }
 
-    if (validOperand(opcode, kind, operand) == false) {
+    if (validLoopOperand(opcode, kind, operand) == false) {
       return new LoopBodyInstructionExtent(-1, 0, 0, false);
     }
 

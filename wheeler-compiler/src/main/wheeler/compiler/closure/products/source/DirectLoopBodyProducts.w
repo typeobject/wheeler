@@ -397,22 +397,12 @@ classical class DirectLoopBodyProducts {
                               localBase -= 2;
                             }
 
-                            long sourceType = loopBodyValueType(
-                              source,
-                              owner,
-                              sourceValue.local,
-                              valueCount,
-                              valueRows,
-                              semanticCount,
-                              tokenStarts,
-                              tokenLengths
-                            );
                             opcode = BODY_WORDS_GET;
-                            if (sourceType == TOKEN_BYTES) {
+                            if (read.sourceType == TOKEN_BYTES) {
                               opcode = BODY_BYTES_GET;
                             }
 
-                            if (sourceType == TOKEN_BYTEVIEW) {
+                            if (read.sourceType == TOKEN_BYTEVIEW) {
                               opcode = BODY_BYTEVIEW_GET;
                             }
 
