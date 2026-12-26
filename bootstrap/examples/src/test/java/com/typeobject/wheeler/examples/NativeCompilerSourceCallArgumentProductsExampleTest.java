@@ -59,6 +59,13 @@ final class NativeCompilerSourceCallArgumentProductsExampleTest {
   }
 
   @Test
+  void rejectsMalformedLiteralsWithoutPublishingEarlierArguments() throws Exception {
+    for (String bad : new String[] {"-", "1 2", "-9223372036854775809", "9223372036854775808"}) {
+      assertBinding(2, "false, -1, " + bad, 3, false);
+    }
+  }
+
+  @Test
   void rejectsOwnedStorageInsteadOfInventingABorrowMode() throws Exception {
     for (String storage : new String[] {"region", "longmap"}) {
       String[] definitions = PARAMETERS.clone();
@@ -221,10 +228,33 @@ final class NativeCompilerSourceCallArgumentProductsExampleTest {
             fill(argumentCounts);
             fill(arguments);
             fill(argumentValues);
+            region scope = new region(/* bytes= */ 64, /* allocations= */ 8);
+            words constants = allocate(scope, 1);
+            words owners = allocate(scope, 1);
+            words starts = allocate(scope, 1);
+            words lengths = allocate(scope, 1);
+            words types = allocate(scope, 1);
+            words numbers = allocate(scope, 1);
+            words resolved = allocate(scope, 1);
+            words globals = allocate(scope, 1);
+
             SourceCallArgumentPlan plan = materializeSourceCallArgumentProducts(
               input, 0, CALL_COUNT, calls, callStatements, 1, statements, ARITY, values,
+              output, constants, output, /* moduleOwner= */ 0, /* symbolCount= */ 0,
+              owners, starts, lengths, types, numbers, resolved,
+              output, /* globalCount= */ 0, /* globalStart= */ 0, globals,
               argumentStarts, argumentCounts, arguments, argumentValues
             );
+            drop(globals);
+            drop(resolved);
+            drop(numbers);
+            drop(types);
+            drop(lengths);
+            drop(starts);
+            drop(owners);
+            drop(constants);
+            drop(scope);
+
             if (plan.valid) {
               valid = 1;
             }

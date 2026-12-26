@@ -32,7 +32,9 @@ final class NativeCompilerCallStatementWindowExampleTest {
         "return ::remote(value);", "return dep.::remote(value);", "return dep alpha::remote(value);",
         "return dep:::remote(value);", "return + dep::remote(value);",
         "return remote(value) + value;", "return remote(value); extra;", "return remote(value);  ",
-        "return remote(value + value);", "return remote(1);", "return remote(value,);",
+        "return remote(value + value);", "return remote(-);", "return remote(value,);",
+        "return remote(9223372036854775808);", "return remote(-9223372036854775809);",
+        "return remote(product.values:VALUE);", "return remote(product.values::VALUE extra);",
         "return remote(value)", "return (remote(value));")) {
       check(statement, 1, 1, false);
     }
@@ -43,6 +45,16 @@ final class NativeCompilerCallStatementWindowExampleTest {
         "Alpha = remote(value) + value;", "Alpha = remote(value); extra;")) {
       check(statement, 2, 1, false);
     }
+  }
+
+  @Test
+  void countsArgumentsInsteadOfTokensForSignedLiterals() throws Exception {
+    check("return remote(1);", 1, 1, true);
+    check("return remote(product.values::VALUE, -2);", 1, 2, true);
+    check("long a = dep.alpha::remote(-9223372036854775808, value, true);", 3, 3, true);
+    check("remote(-1, -2);", 0, 1, false);
+    check("remote(-1, -2);", 0, 2, true);
+    check("remote(-1, -2);", 0, 3, false);
   }
 
   @Test

@@ -10,8 +10,6 @@ import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.examples.CompilerSources;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -55,7 +53,6 @@ final class NativeDirectReturnInstructionsExampleTest {
       for (long operand : instruction.operands()) bytes.putLong(operand);
     }
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.closure.direct_return_instructions"));
-    sources.put("Sha256.w", Files.readString(Path.of("../wheeler-core/src/main/wheeler/crypto/Sha256.w")));
     sources.put("Driver.w", """
         module example.return_slots;
         import wheeler.compiler.closure.direct_return_instructions;

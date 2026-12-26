@@ -86,12 +86,12 @@ final class NativeUnqualifiedArchiveSourceExampleTest {
   }
 
   @Test
-  void keepsUnjoinedLiteralCallArgumentsFailClosed() throws Exception {
-    reject(UnqualifiedArchiveFixture.fixture("""
+  void passesALiteralToAnUnqualifiedHelper() throws Exception {
+    check(UnqualifiedArchiveFixture.fixture("""
         state long observed = 0;
         entry void main() { observed = helper(7); assert(observed == 7); }
         long helper(long value) { return value; }
-        """, 1, List.of(), UnaryOperator.identity()), false, false);
+        """, 1, List.of(), UnaryOperator.identity()), false);
   }
 
   @Test

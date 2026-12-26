@@ -9,7 +9,11 @@ classical class SourceCallArgumentLayouts {
   public const long SOURCE_CALL_ARGUMENT_PHASES = EVALUATION_LOCALS + TRANSFER_LOCALS;
   /// Maximum source-call rows in one module product.
   public const long SOURCE_CALL_COUNT_LIMIT = 256;
-  /// Maximum ordered identifier arguments in one retained call.
+  /// A literal uses the operand column for its bits and has no value row.
+  public const long SOURCE_CALL_LITERAL = -1;
+  /// A state read carries the declaration ordinal, never its initial value.
+  public const long SOURCE_CALL_GLOBAL = -2;
+  /// Maximum ordered operands in one call.
   public const long SOURCE_CALL_ARITY_LIMIT = 64;
   /// Capacity of each argument column across all source calls.
   public const long SOURCE_CALL_ARGUMENT_LIMIT = SOURCE_CALL_COUNT_LIMIT * SOURCE_CALL_ARITY_LIMIT;

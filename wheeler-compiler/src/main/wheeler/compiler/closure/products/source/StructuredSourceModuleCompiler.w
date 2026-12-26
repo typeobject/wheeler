@@ -424,6 +424,21 @@ classical class StructuredSourceModuleCompiler {
       statements,
       valuePlan.valueCount,
       values,
+      constantNames,
+      constants,
+      symbolNames,
+      moduleOwner,
+      symbolCount,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      strings,
+      globalCount,
+      globalProductStart,
+      globals,
       callArgumentStarts,
       callArgumentCounts,
       callArguments,
@@ -490,40 +505,20 @@ classical class StructuredSourceModuleCompiler {
       statementPhysicalStarts
     );
     assert(coordinatePlan.valid);
-    long plannedValue = 0;
-    while (plannedValue < valuePlan.valueCount) limit 1024 {
-      long valueOwner = values[plannedValue];
-      long valueLocal = values[3072 + plannedValue];
-      long valueStart = physicalValueLocal(
-        valueOwner,
-        valueLocal,
-        loopPlan.statementCount,
-        statements,
-        statementLocalRows,
-        valuePlan.valueCount,
-        values,
-        statementPhysicalStarts
-      );
-      assert(-1 < valueStart);
-      long valueOrdinal = values[4096 + plannedValue];
-      if (0 < valueOrdinal) {
-        long valueStatement = statementAtOrdinal(
-          valueOwner,
-          valueOrdinal,
-          loopPlan.statementCount,
-          statements
-        );
-        assert(-1 < valueStatement);
-        long valueCall = callAtStatement(valueStatement, resolvedCallCount, callStatements);
-        if (-1 < valueCall) {
-          assert(resolvedCalls[256 + valueCall] != 0);
-          valueStart = statementPhysicalStarts[valueStatement] + callLocalWidths[valueCall] - 1;
-        }
-      }
 
-      set(valuePhysicalStarts, plannedValue, valueStart);
-      plannedValue += 1;
-    }
+    mapSourceCallValues(
+      loopPlan.statementCount,
+      statements,
+      statementLocalRows,
+      statementPhysicalStarts,
+      resolvedCallCount,
+      callStatements,
+      resolvedCalls,
+      callLocalWidths,
+      valuePlan.valueCount,
+      values,
+      valuePhysicalStarts
+    );
 
     PhysicalLoopBodyPlan physicalBodyPlan = materializePhysicalLoopBodyProducts(
       loopPlan.statementCount,

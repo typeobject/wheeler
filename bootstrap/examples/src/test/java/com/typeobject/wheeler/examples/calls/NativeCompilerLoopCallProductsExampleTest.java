@@ -50,6 +50,12 @@ final class NativeCompilerLoopCallProductsExampleTest {
     for (String mutation : new String[] {
         "set(arguments, ARGUMENT_TYPE_ROW + 1, 1);",
         "set(argumentValues, 1, 1024);",
+        "set(argumentValues, 1, -3);",
+        "set(argumentValues, 1, -2);",
+        "set(argumentValues, 0, -2); set(arguments, 0, 8);",
+        "set(argumentValues, 0, -2); set(arguments, 0, -1);",
+        "set(argumentValues, 1, -1); set(arguments, 1, 2);",
+        "set(argumentValues, 1, -1); set(argumentValues, ARGUMENT_TYPE_ROW + 1, 1);",
         "set(valueStarts, 1, 9223372036854775807); set(argumentValues, ARGUMENT_TYPE_ROW + 1, 1);",
         "set(valueStarts, 1, -9223372036854775807 - 1);",
         "set(argumentValues, ARGUMENT_TYPE_ROW + 1, 15);",

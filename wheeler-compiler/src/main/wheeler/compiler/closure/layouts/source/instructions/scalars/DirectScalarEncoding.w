@@ -3,9 +3,9 @@
 module wheeler.compiler.closure.direct_scalar_encoding;
 
 import wheeler.compiler.backend_scalar_encoding;
-import wheeler.compiler.closure.module_symbols;
 import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_reversible_result_relations;
+import wheeler.compiler.constant_product_schema;
 import wheeler.compiler.encoding_widths;
 import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.keyword_tokens;
@@ -153,7 +153,7 @@ classical class DirectScalarEncoding {
             valid = false;
           }
 
-          if (symbolTypes[symbol] == MODULE_SYMBOL_BOOLEAN) {
+          if (symbolTypes[symbol] == CONSTANT_BOOLEAN) {
             type = TOKEN_BOOLEAN;
             if (selected != 0) {
               if (selected != 1) {
@@ -161,7 +161,7 @@ classical class DirectScalarEncoding {
               }
             }
           } else {
-            if (symbolTypes[symbol] != MODULE_SYMBOL_SIGNED) {
+            if (symbolTypes[symbol] != CONSTANT_SIGNED) {
               valid = false;
             }
           }
@@ -246,57 +246,31 @@ classical class DirectScalarEncoding {
       return false;
     }
 
-    if (comparisonOperation(operation)) {
-      if (0 < reversibleCallableCount) {
-        return false;
-      }
-
-      if (leftType == TOKEN_BOOLEAN) {
-        if (operation != OPCODE_LOCAL_EQ) {
-          return false;
-        }
-
-        if (kind != RESULT_RELATION_BINARY_SOURCES) {
-          return false;
-        }
-
-        return rightType == TOKEN_BOOLEAN;
-      }
-
-      if (leftType != TOKEN_LONG) {
-        return false;
-      }
-
-      if (kind == RESULT_RELATION_BINARY) {
-        return true;
-      }
-
+    if (kind != RESULT_RELATION_BINARY) {
       if (kind != RESULT_RELATION_BINARY_SOURCES) {
         return false;
       }
-
-      return rightType == TOKEN_LONG;
-    }
-
-    if (0 < reversibleCallableCount) {
-      if (leftType == TOKEN_BOOLEAN) {
-        return false;
-      }
-    }
-
-    if (kind == RESULT_RELATION_BINARY) {
-      return leftType == TOKEN_LONG;
-    }
-
-    if (kind != RESULT_RELATION_BINARY_SOURCES) {
-      return false;
     }
 
     if (rightType != leftType) {
       return false;
     }
 
+    // Immediate and named operands follow the same type rules. Only
+    // signed arithmetic can fill a reversible binary result slot.
+    if (0 < reversibleCallableCount) {
+      if (comparisonOperation(operation)) {
+        return false;
+      }
+
+      return leftType == TOKEN_LONG;
+    }
+
     if (leftType == TOKEN_BOOLEAN) {
+      if (operation == OPCODE_LOCAL_EQ) {
+        return true;
+      }
+
       return operation == OPCODE_LOCAL_XOR;
     }
 
@@ -340,19 +314,8 @@ classical class DirectScalarEncoding {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
-    boolean operandTypesValid = leftType == TOKEN_LONG;
-    if (rightType != TOKEN_LONG) {
-      operandTypesValid = false;
-    }
-
-    if (operation == OPCODE_LOCAL_EQ) {
-      if (leftType == TOKEN_BOOLEAN) {
-        operandTypesValid = rightType == TOKEN_BOOLEAN;
-      }
-    }
-
-    if (operandTypesValid == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
+    if (directScalarTypesValid(0, kind, operation, leftType, rightType) == false) {
+      return rejected();
     }
 
     if (localBase < 0) {

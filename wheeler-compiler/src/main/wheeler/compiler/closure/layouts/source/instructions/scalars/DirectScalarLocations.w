@@ -20,8 +20,9 @@ classical class DirectScalarLocations {
     boolean valid
   ) {}
 
-  /// Resolves one named source. Global/local shadowing remains an explicit rejection.
-  public DirectScalarLocation resolveDirectScalarLocation(
+  /// A global has a stable ordinal even before frame planning. Use the
+  /// same conflict check for call arguments and ordinary scalar reads.
+  public DirectScalarLocation directGlobalLocation(
     borrow utf8 source,
     long start,
     long length,
@@ -30,16 +31,8 @@ classical class DirectScalarLocations {
     long globalProductStart,
     borrow mut words globals,
     long owner,
-    long ordinal,
-    long statementCount,
-    borrow mut words statementRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts,
     long valueCount,
-    borrow mut words valueRows,
-    long tokenCount,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths
+    borrow mut words valueRows
   ) {
     long global = sourceGlobalOrdinal(
       source,
@@ -72,6 +65,50 @@ classical class DirectScalarLocations {
       }
 
       return new DirectScalarLocation(OPCODE_LOCAL_LOAD_GLOBAL, global, TOKEN_LONG, true);
+    }
+
+    return new DirectScalarLocation(0, 0, 0, true);
+  }
+
+  /// Translate a frame name only when no state declaration claims it.
+  public DirectScalarLocation resolveDirectScalarLocation(
+    borrow utf8 source,
+    long start,
+    long length,
+    borrow byteview globalNames,
+    long globalCount,
+    long globalProductStart,
+    borrow mut words globals,
+    long owner,
+    long ordinal,
+    long statementCount,
+    borrow mut words statementRows,
+    borrow mut words statementLocalRows,
+    borrow mut words statementPhysicalStarts,
+    long valueCount,
+    borrow mut words valueRows,
+    long tokenCount,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths
+  ) {
+    DirectScalarLocation global = directGlobalLocation(
+      source,
+      start,
+      length,
+      globalNames,
+      globalCount,
+      globalProductStart,
+      globals,
+      owner,
+      valueCount,
+      valueRows
+    );
+    if (global.valid == false) {
+      return global;
+    }
+
+    if (global.loadOpcode == OPCODE_LOCAL_LOAD_GLOBAL) {
+      return global;
     }
 
     LoopBodyValue selected = resolveLoopBodyValue(
