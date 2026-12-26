@@ -1,48 +1,651 @@
-//! Compiles the bounded scalar structured-loop profile from semantic source products.
+//! Compiles one source against its closed local and imported signatures.
 
 module wheeler.compiler.closure.structured_source_module_compiler;
 
-import wheeler.compiler.closure.callable_instruction_prefixes;
-import wheeler.compiler.closure.callable_return_products;
 import wheeler.compiler.closure.callable_source_composition;
-import wheeler.compiler.closure.direct_statement_products;
-import wheeler.compiler.closure.direct_statement_publication;
-import wheeler.compiler.closure.loop_body_layouts;
-import wheeler.compiler.closure.loop_body_values;
-import wheeler.compiler.closure.loop_call_products;
-import wheeler.compiler.closure.loop_instruction_products;
-import wheeler.compiler.closure.loop_local_type_products;
-import wheeler.compiler.closure.physical_loop_body_products;
-import wheeler.compiler.closure.referenced_source_call_targets;
-import wheeler.compiler.closure.resolved_loop_body_products;
-import wheeler.compiler.closure.resolved_loop_products;
 import wheeler.compiler.closure.source_call_argument_layouts;
-import wheeler.compiler.closure.source_call_argument_products;
-import wheeler.compiler.closure.source_call_instruction_products;
-import wheeler.compiler.closure.source_call_layout_products;
-import wheeler.compiler.closure.source_call_target_table;
-import wheeler.compiler.closure.source_callable_coordinate_products;
-import wheeler.compiler.closure.source_classical_coverage;
 import wheeler.compiler.closure.source_classical_proofs;
-import wheeler.compiler.closure.source_loop_products;
-import wheeler.compiler.closure.source_module_call_products;
-import wheeler.compiler.closure.source_module_product_artifact;
 import wheeler.compiler.closure.source_product_artifact;
-import wheeler.compiler.closure.source_statement_products;
-import wheeler.compiler.closure.source_value_products;
 import wheeler.compiler.closure.structured_artifact_directions;
-import wheeler.compiler.closure.structured_source_coordinates;
+import wheeler.compiler.closure.structured_bindings;
+import wheeler.compiler.closure.structured_emission;
+import wheeler.compiler.closure.structured_frames;
 import wheeler.compiler.closure.structured_source_targets;
 
 classical class StructuredSourceModuleCompiler {
+  private const long LOWER_BYTES = 1040384 + SOURCE_CALL_ARGUMENT_ROWS * 16;
+  private const long COMPILE_BYTES = 713216 + SOURCE_PROOF_NAMES + SOURCE_PROOF_ROWS * 8;
   private const long MAX_CALLABLES = 64;
-  private const long MAX_LOOPS = 256;
-  private const long MAX_STATEMENTS = 4096;
-  private const long PRODUCT_ARENA_BYTES = 4967424 + SOURCE_CALL_ARGUMENT_ROWS * 16;
 
-  /// Publishes one verified artifact against closed imports and local-order result types.
-  /// Retains complete scoped constants beside the reduced body columns for claim binding.
-  /// Rejects any body result that conflicts with its declared signed, Boolean, or void type.
+  // The frame pass owns the last source lookups. Both writers then use
+  // the same statement bases and widths, including the five header locals.
+  private CallableSourceCompositionPlan lower(
+    StructuredModule unit,
+    BoundSource bound,
+    borrow mut words globals,
+    borrow utf8 source,
+    borrow byteview symbolNames,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words bodyStarts,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved,
+    borrow mut words signatureTypes,
+    borrow mut words parameterCounts,
+    borrow mut words declaredResults,
+    borrow byteview strings,
+    borrow mut words effects,
+    borrow mut words blocks,
+    borrow mut words statements,
+    borrow mut words sourceConditions,
+    borrow mut words sourceLoops,
+    borrow mut words localCounts,
+    borrow mut words composedCallables,
+    borrow mut words composedTypes,
+    borrow mut bytes composedCode,
+    borrow mut words calls,
+    borrow mut words callStatements,
+    borrow mut words parameterStarts,
+    borrow mut words arities,
+    borrow mut words parameterTypes,
+    borrow mut words results,
+    borrow mut bytes identities,
+    borrow mut words relocations,
+    borrow mut bytes relocationKeys
+  ) {
+    region arena = new region(/* bytes= */ LOWER_BYTES, /* allocations= */ 18);
+    words widths = allocate(arena, 4096);
+    words physical = allocate(arena, 4096);
+    words bodyRows = allocate(arena, 20480);
+    words nestedRows = allocate(arena, 20480);
+    words resolvedConditions = allocate(arena, 1536);
+    words resolvedLoops = allocate(arena, 2304);
+    words loopBases = allocate(arena, 256);
+    words positions = allocate(arena, 1024);
+    words argumentStarts = allocate(arena, 256);
+    words argumentCounts = allocate(arena, 256);
+    words arguments = allocate(arena, SOURCE_CALL_ARGUMENT_ROWS);
+    words operands = allocate(arena, SOURCE_CALL_ARGUMENT_ROWS);
+    words resolvedCalls = allocate(arena, 1024);
+    words callWidths = allocate(arena, 256);
+    words destinations = allocate(arena, 256);
+    words directRows = allocate(arena, 28672);
+    words directTypes = allocate(arena, 12288);
+    bytes directCode = allocateBytes(arena, 262144);
+
+    StructuredFramePlan frames = planStructuredFrames(
+      unit,
+      bound,
+      globals,
+      source,
+      symbolNames,
+      constantNames,
+      constants,
+      bodyStarts,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      parameterCounts,
+      declaredResults,
+      strings,
+      effects,
+      statements,
+      sourceConditions,
+      sourceLoops,
+      localCounts,
+      bodyRows,
+      nestedRows,
+      widths,
+      physical,
+      resolvedConditions,
+      resolvedLoops,
+      loopBases,
+      directRows,
+      directTypes,
+      directCode,
+      calls,
+      callStatements,
+      argumentStarts,
+      argumentCounts,
+      arguments,
+      operands,
+      resolvedCalls,
+      callWidths,
+      destinations,
+      positions,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      results
+    );
+
+    CallableSourceCompositionPlan composition = emitStructuredBodies(
+      unit,
+      bound,
+      frames,
+      signatureTypes,
+      declaredResults,
+      blocks,
+      statements,
+      bodyRows,
+      nestedRows,
+      widths,
+      physical,
+      resolvedConditions,
+      resolvedLoops,
+      loopBases,
+      directRows,
+      directTypes,
+      directCode,
+      composedCallables,
+      composedTypes,
+      composedCode,
+      callStatements,
+      argumentStarts,
+      argumentCounts,
+      arguments,
+      operands,
+      resolvedCalls,
+      callWidths,
+      destinations,
+      positions,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      identities,
+      relocations,
+      relocationKeys
+    );
+
+    drop(directCode);
+    drop(directTypes);
+    drop(directRows);
+    drop(destinations);
+    drop(callWidths);
+    drop(resolvedCalls);
+    drop(operands);
+    drop(arguments);
+    drop(argumentCounts);
+    drop(argumentStarts);
+    drop(positions);
+    drop(loopBases);
+    drop(resolvedLoops);
+    drop(resolvedConditions);
+    drop(nestedRows);
+    drop(bodyRows);
+    drop(physical);
+    drop(widths);
+    drop(arena);
+    return composition;
+  }
+
+  // Verification can still reject a result or an inverse. Keep relocations
+  // private until artifact publication has checked every direction.
+  private SourceProductArtifactPlan publish(
+    StructuredModule unit,
+    BoundSource bound,
+    CallableSourceCompositionPlan composition,
+    borrow mut words globals,
+    borrow mut words parameterCounts,
+    borrow mut words declaredResults,
+    borrow byteview strings,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut words functionNameIds,
+    borrow mut words publishedRelocations,
+    borrow mut words publishedOwners,
+    borrow mut bytes publishedKeys,
+    borrow mut bytes output,
+    borrow mut bytes identity,
+    borrow mut bytes proofNames,
+    borrow mut words proofs,
+    borrow mut words effects,
+    borrow mut words statements,
+    borrow mut words composedCallables,
+    borrow mut words composedTypes,
+    borrow mut bytes composedCode,
+    borrow mut words callStatements,
+    borrow mut words parameterStarts,
+    borrow mut words arities,
+    borrow mut words parameterTypes,
+    borrow mut words results,
+    borrow mut words relocations,
+    borrow mut bytes relocationKeys
+  ) {
+    SourceProductArtifactPlan result = publishStructuredArtifactDirections(
+      unit.entryCallable,
+      bound.calls,
+      unit.classNameId,
+      unit.globalCount,
+      unit.globalProductStart,
+      globals,
+      unit.callableCount,
+      bound.reversible,
+      bound.imports,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      results,
+      effects,
+      composedCallables,
+      parameterCounts,
+      declaredResults,
+      functionNameIds,
+      composition.typeCount,
+      composedTypes,
+      composedCode,
+      composition.length,
+      strings,
+      unit.stringBytes,
+      unit.stringCount,
+      stringStarts,
+      stringLengths,
+      bound.proofs,
+      proofNames,
+      proofs,
+      output,
+      identity
+    );
+
+    publishStructuredCallRelocations(
+      bound.calls,
+      statements,
+      callStatements,
+      relocations,
+      relocationKeys,
+      publishedRelocations,
+      publishedOwners,
+      publishedKeys
+    );
+    return result;
+  }
+
+  private SourceProductArtifactPlan compileBodies(
+    StructuredModule unit,
+    BoundSource bound,
+    borrow mut words globals,
+    borrow utf8 source,
+    borrow byteview symbolNames,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words bodyStarts,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved,
+    borrow mut words signatureTypes,
+    borrow mut words parameterCounts,
+    borrow mut words declaredResults,
+    borrow byteview strings,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut words functionNameIds,
+    borrow mut words publishedRelocations,
+    borrow mut words publishedOwners,
+    borrow mut bytes publishedKeys,
+    borrow mut bytes output,
+    borrow mut bytes identity,
+    borrow mut bytes proofNames,
+    borrow mut words proofs,
+    borrow mut words effects,
+    borrow mut words blocks,
+    borrow mut words statements,
+    borrow mut words sourceConditions,
+    borrow mut words sourceLoops,
+    borrow mut words localCounts,
+    borrow mut words calls,
+    borrow mut words callStatements,
+    borrow mut words parameterStarts,
+    borrow mut words arities,
+    borrow mut words parameterTypes,
+    borrow mut words results,
+    borrow mut bytes identities
+  ) {
+    region arena = new region(/* bytes= */ 377344, /* allocations= */ 5);
+    words composedCallables = allocate(arena, 320);
+    words composedTypes = allocate(arena, 12288);
+    bytes composedCode = allocateBytes(arena, 262144);
+    words relocations = allocate(arena, 768);
+    bytes relocationKeys = allocateBytes(arena, 8192);
+
+    CallableSourceCompositionPlan composition = lower(
+      unit,
+      bound,
+      globals,
+      source,
+      symbolNames,
+      constantNames,
+      constants,
+      bodyStarts,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      signatureTypes,
+      parameterCounts,
+      declaredResults,
+      strings,
+      effects,
+      blocks,
+      statements,
+      sourceConditions,
+      sourceLoops,
+      localCounts,
+      composedCallables,
+      composedTypes,
+      composedCode,
+      calls,
+      callStatements,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      results,
+      identities,
+      relocations,
+      relocationKeys
+    );
+
+    SourceProductArtifactPlan result = publish(
+      unit,
+      bound,
+      composition,
+      globals,
+      parameterCounts,
+      declaredResults,
+      strings,
+      stringStarts,
+      stringLengths,
+      functionNameIds,
+      publishedRelocations,
+      publishedOwners,
+      publishedKeys,
+      output,
+      identity,
+      proofNames,
+      proofs,
+      effects,
+      statements,
+      composedCallables,
+      composedTypes,
+      composedCode,
+      callStatements,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      results,
+      relocations,
+      relocationKeys
+    );
+
+    drop(relocationKeys);
+    drop(relocations);
+    drop(composedCode);
+    drop(composedTypes);
+    drop(composedCallables);
+    drop(arena);
+    return result;
+  }
+
+  // Keep the compact signature and source rows alive across both passes.
+  // The full dependency name table expires before body allocation.
+  private SourceProductArtifactPlan compile(
+    StructuredModule unit,
+    borrow mut words globals,
+    borrow utf8 source,
+    borrow byteview symbolNames,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words callableEffects,
+    borrow mut words imports,
+    borrow mut words importParameters,
+    borrow byteview importNames,
+    borrow byteview importIdentities,
+    borrow byteview qualifierNames,
+    borrow mut words qualifierStarts,
+    borrow mut words qualifierLengths,
+    borrow mut words qualifierRanks,
+    borrow mut words bodyStarts,
+    borrow mut words bodyLengths,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved,
+    borrow mut words signatureTypes,
+    borrow mut words parameterCounts,
+    borrow mut words declaredResults,
+    borrow byteview strings,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut words functionNameIds,
+    borrow mut words publishedRelocations,
+    borrow mut words publishedOwners,
+    borrow mut bytes publishedKeys,
+    borrow mut bytes output,
+    borrow mut bytes identity
+  ) {
+    region arena = new region(/* bytes= */ COMPILE_BYTES, /* allocations= */ 15);
+    bytes proofNames = allocateBytes(arena, SOURCE_PROOF_NAMES);
+    words proofs = allocate(arena, SOURCE_PROOF_ROWS);
+    words localCounts = allocate(arena, 64);
+    words blocks = allocate(arena, 6144);
+    words statements = allocate(arena, 28672);
+    words sourceConditions = allocate(arena, 1536);
+    words sourceLoops = allocate(arena, 2304);
+    words calls = allocate(arena, 1024);
+    words callStatements = allocate(arena, 256);
+    words parameterStarts = allocate(arena, 4096);
+    words arities = allocate(arena, 4096);
+    words parameterTypes = allocate(arena, 16384);
+    words results = allocate(arena, 4096);
+    words effects = allocate(arena, 4096);
+    bytes identities = allocateBytes(arena, 131072);
+
+    BoundSource bound = bindStructuredSource(
+      unit,
+      source,
+      constantNames,
+      constants,
+      callableEffects,
+      imports,
+      importParameters,
+      importNames,
+      importIdentities,
+      qualifierNames,
+      qualifierStarts,
+      qualifierLengths,
+      qualifierRanks,
+      bodyStarts,
+      bodyLengths,
+      signatureTypes,
+      parameterCounts,
+      declaredResults,
+      strings,
+      stringStarts,
+      stringLengths,
+      functionNameIds,
+      proofNames,
+      proofs,
+      effects,
+      blocks,
+      statements,
+      sourceConditions,
+      sourceLoops,
+      localCounts,
+      calls,
+      callStatements,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      results,
+      identities
+    );
+
+    SourceProductArtifactPlan result = compileBodies(
+      unit,
+      bound,
+      globals,
+      source,
+      symbolNames,
+      constantNames,
+      constants,
+      bodyStarts,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      signatureTypes,
+      parameterCounts,
+      declaredResults,
+      strings,
+      stringStarts,
+      stringLengths,
+      functionNameIds,
+      publishedRelocations,
+      publishedOwners,
+      publishedKeys,
+      output,
+      identity,
+      proofNames,
+      proofs,
+      effects,
+      blocks,
+      statements,
+      sourceConditions,
+      sourceLoops,
+      localCounts,
+      calls,
+      callStatements,
+      parameterStarts,
+      arities,
+      parameterTypes,
+      results,
+      identities
+    );
+
+    drop(identities);
+    drop(effects);
+    drop(results);
+    drop(parameterTypes);
+    drop(arities);
+    drop(parameterStarts);
+    drop(callStatements);
+    drop(calls);
+    drop(sourceLoops);
+    drop(sourceConditions);
+    drop(statements);
+    drop(blocks);
+    drop(localCounts);
+    drop(proofs);
+    drop(proofNames);
+    drop(arena);
+    return result;
+  }
+
+  private void requireSource(
+    StructuredModule unit,
+    borrow mut words callableEffects,
+    borrow mut words imports,
+    borrow mut words importParameters,
+    borrow byteview importNames,
+    borrow byteview importIdentities,
+    borrow byteview qualifierNames,
+    borrow mut words qualifierStarts,
+    borrow mut words qualifierLengths,
+    borrow mut words qualifierRanks,
+    borrow mut words bodyStarts,
+    borrow mut words bodyLengths
+  ) {
+    assert(-1 < unit.archiveSourceStart);
+    assert(-1 < unit.moduleOwner);
+    assert(unit.moduleOwner < 512);
+    assert(-1 < unit.firstCallable);
+    assert(0 < unit.callableCount);
+    assert(unit.callableCount < MAX_CALLABLES + 1);
+
+    assert(unit.firstCallable < 4096 - unit.callableCount + 1);
+
+    assert(bufferLength(callableEffects) == 4096);
+    assert(-1 < unit.importedTargetCount);
+    assert(unit.importedTargetCount < 4097);
+    assert(unit.importedTargetCount < 4096 - unit.callableCount + 1);
+    if (0 < unit.importedTargetCount) {
+      requireStructuredImportedTargetBuffers(
+        imports,
+        importParameters,
+        importNames,
+        importIdentities,
+        qualifierNames,
+        qualifierStarts,
+        qualifierLengths,
+        qualifierRanks
+      );
+    }
+
+    assert(bufferLength(bodyStarts) == 4096);
+    assert(bufferLength(bodyLengths) == 4096);
+  }
+
+  private void requireColumns(
+    StructuredModule unit,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved,
+    borrow mut words signatureTypes,
+    borrow mut words parameterCounts,
+    borrow mut words declaredResults,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut words functionNameIds,
+    borrow mut words publishedRelocations,
+    borrow mut words publishedOwners,
+    borrow mut bytes publishedKeys,
+    borrow mut bytes output,
+    borrow mut bytes identity
+  ) {
+    assert(-1 < unit.symbolCount);
+    assert(unit.symbolCount < 16385);
+    assert(bufferLength(symbolOwners) == 16384);
+    assert(bufferLength(symbolStarts) == 16384);
+    assert(bufferLength(symbolLengths) == 16384);
+    assert(bufferLength(symbolTypes) == 16384);
+    assert(bufferLength(symbolValues) == 16384);
+    assert(bufferLength(symbolResolved) == 16384);
+    assert(-1 < unit.signatureTypeCount);
+    assert(unit.signatureTypeCount < 4097);
+    assert(bufferLength(signatureTypes) == 12288);
+    assert(bufferLength(parameterCounts) == 64);
+    requireStructuredResultTypes(unit.callableCount, declaredResults);
+
+    assert(bufferLength(stringStarts) == 256);
+    assert(bufferLength(stringLengths) == 256);
+    assert(bufferLength(functionNameIds) == 64);
+    assert(bufferLength(publishedRelocations) == 768);
+    assert(bufferLength(publishedOwners) == 256);
+    assert(bufferLength(publishedKeys) == 8192);
+    assert(bufferLength(output) == 32768);
+    assert(bufferLength(identity) == 32);
+  }
+
+  /// Check all borrowed input and publication windows before the first
+  /// scratch allocation. A bad signature cannot publish a partial module.
   public SourceProductArtifactPlan compileStructuredSourceModuleWithTargets(
     long entryCallable,
     long classNameId,
@@ -92,841 +695,93 @@ classical class StructuredSourceModuleCompiler {
     borrow mut bytes output,
     borrow mut bytes identity
   ) {
-    assert(-1 < archiveSourceStart);
-    assert(-1 < moduleOwner);
-    assert(moduleOwner < 512);
-    assert(-1 < firstCallable);
-    assert(0 < callableCount);
-    assert(callableCount < MAX_CALLABLES + 1);
-    assert(bufferLength(callableEffects) == 4096);
-    assert(-1 < importedTargetCount);
-    assert(importedTargetCount < 4097);
-    assert(importedTargetCount < 4096 - callableCount + 1);
-    if (0 < importedTargetCount) {
-      requireStructuredImportedTargetBuffers(
-        importedTargetRows,
-        importedTargetParameterRows,
-        importedTargetNames,
-        importedTargetIdentities,
-        importedTargetQualifierNames,
-        importedTargetQualifierNameStarts,
-        importedTargetQualifierNameLengths,
-        importedTargetQualifierDependencyRanks
-      );
-    }
-
-    assert(bufferLength(bodyStarts) == 4096);
-    assert(bufferLength(bodyLengths) == 4096);
-    assert(-1 < symbolCount);
-    assert(symbolCount < 16385);
-    assert(bufferLength(symbolOwners) == 16384);
-    assert(bufferLength(symbolStarts) == 16384);
-    assert(bufferLength(symbolLengths) == 16384);
-    assert(bufferLength(symbolTypes) == 16384);
-    assert(bufferLength(symbolValues) == 16384);
-    assert(bufferLength(symbolResolved) == 16384);
-    assert(-1 < signatureTypeCount);
-    assert(signatureTypeCount < 4097);
-    assert(bufferLength(signatureTypes) == 12288);
-    assert(bufferLength(parameterCounts) == 64);
-    requireStructuredResultTypes(callableCount, declaredResultTypes);
-
-    assert(bufferLength(stringStarts) == 256);
-    assert(bufferLength(stringLengths) == 256);
-    assert(bufferLength(functionNameIds) == 64);
-    assert(bufferLength(publishedRelocations) == 768);
-    assert(bufferLength(publishedRelocationOwners) == 256);
-    assert(bufferLength(publishedRelocationIdentities) == 8192);
-    assert(bufferLength(output) == 32768);
-    assert(bufferLength(identity) == 32);
-
-    region sourceProofs = new region(
-      /* bytes= */ SOURCE_CLASSICAL_ARENA_BYTES,
-      /* allocations= */ SOURCE_CLASSICAL_ALLOCATIONS
-    );
-    bytes proofNames = allocateBytes(sourceProofs, SOURCE_PROOF_NAMES);
-    words proofs = allocate(sourceProofs, SOURCE_PROOF_ROWS);
-    region targetEffectProducts = new region(/* bytes= */ 98304, /* allocations= */ 3);
-    words localTargetEffects = allocate(targetEffectProducts, 4096);
-    words targetEffects = allocate(targetEffectProducts, 4096);
-    words retainedTargetEffects = allocate(targetEffectProducts, 4096);
-
-    region products = new region(/* bytes= */ PRODUCT_ARENA_BYTES, /* allocations= */ 65);
-    words blocks = allocate(products, 6144);
-    words statements = allocate(products, 28672);
-    words sourceConditions = allocate(products, 1536);
-    words sourceLoops = allocate(products, 2304);
-    words values = allocate(products, 7168);
-    words functionLocalCounts = allocate(products, 64);
-    words statementLocalRows = allocate(products, 8192);
-    words bodyRows = allocate(products, 20480);
-    words nestedRows = allocate(products, 20480);
-    words statementPhysicalWidths = allocate(products, 4096);
-    words statementPhysicalStarts = allocate(products, 4096);
-    words resolvedConditions = allocate(products, 1536);
-    words resolvedLoops = allocate(products, 2304);
-    words loopLocalBases = allocate(products, 256);
-    words loopInstructionStarts = allocate(products, 256);
-    words loopWindowRows = allocate(products, 768);
-    bytes loopCode = allocateBytes(products, 262144);
-    words loopTypes = allocate(products, 12288);
-    words directRows = allocate(products, 28672);
-    words functionResultTypes = allocate(products, 64);
-    words localTargetResultTypes = allocate(products, 4096);
-    words returnRows = allocate(products, 192);
-    words directTypes = allocate(products, 12288);
-    bytes directCode = allocateBytes(products, 262144);
-    words composedCallables = allocate(products, 320);
-    words composedTypes = allocate(products, 12288);
-    bytes composedCode = allocateBytes(products, 262144);
-    words callableNameStarts = allocate(products, 4096);
-    words callableNameLengths = allocate(products, /* length= */ 4096);
-    words callableParameterCounts = allocate(products, /* length= */ 4096);
-    words discoveredCalls = allocate(products, /* length= */ 1024);
-    words calls = allocate(products, /* length= */ 1024);
-    words targetDependencyRows = allocate(products, /* length= */ 8192);
-    words callStatements = allocate(products, /* length= */ 256);
-    words callArgumentStarts = allocate(products, /* length= */ 256);
-    words callArgumentCounts = allocate(products, /* length= */ 256);
-    words callArguments = allocate(products, SOURCE_CALL_ARGUMENT_ROWS);
-    words callArgumentValues = allocate(products, SOURCE_CALL_ARGUMENT_ROWS);
-    words resolvedCalls = allocate(products, /* length= */ 1024);
-    words callLocalWidths = allocate(products, /* length= */ 256);
-    words callResultOperands = allocate(products, /* length= */ 256);
-    words callInstructionStarts = allocate(products, /* length= */ 256);
-    words callWindowRows = allocate(products, /* length= */ 768);
-    words valuePhysicalStarts = allocate(products, /* length= */ 1024);
-    bytes localTargetIdentities = allocateBytes(products, /* length= */ 131072);
-    words localTargetParameterStarts = allocate(products, /* length= */ 4096);
-    words localTargetParameterCounts = allocate(products, /* length= */ 4096);
-    words localTargetParameterTypes = allocate(products, /* length= */ 16384);
-    bytes targetNames = allocateBytes(products, /* length= */ 1048576);
-    words targetNameStarts = allocate(products, /* length= */ 4096);
-    words targetNameLengths = allocate(products, /* length= */ 4096);
-    words targetParameterStarts = allocate(products, /* length= */ 4096);
-    words targetParameterCounts = allocate(products, /* length= */ 4096);
-    words targetParameterTypes = allocate(products, /* length= */ 16384);
-    words targetResultTypes = allocate(products, /* length= */ 4096);
-    bytes targetIdentities = allocateBytes(products, /* length= */ 131072);
-    words retainedTargetParameterStarts = allocate(products, /* length= */ 4096);
-    words retainedTargetParameterCounts = allocate(products, /* length= */ 4096);
-    words retainedTargetParameterTypes = allocate(products, /* length= */ 16384);
-    words retainedTargetResultTypes = allocate(products, /* length= */ 4096);
-    bytes retainedTargetIdentities = allocateBytes(products, /* length= */ 131072);
-    words callRelocations = allocate(products, /* length= */ 768);
-    bytes callRelocationIdentities = allocateBytes(products, /* length= */ 8192);
-    words callTypes = allocate(products, /* length= */ 12288);
-    bytes callCode = allocateBytes(products, /* length= */ 262144);
-
-    SourceClassicalCoveragePlan coverage = materializeSourceClassicalCoverage(
+    StructuredModule unit = new StructuredModule(
       entryCallable,
-      source,
+      classNameId,
+      globalCount,
+      globalProductStart,
+      archiveSourceStart,
+      moduleOwner,
       firstCallable,
       callableCount,
-      callableEffects,
-      strings,
-      stringBytes,
-      stringCount,
-      stringStarts,
-      stringLengths,
-      functionNameIds,
-      constantNames,
-      constants,
-      statementPhysicalWidths,
-      statementPhysicalStarts,
-      callableNameStarts,
-      functionLocalCounts,
-      proofNames,
-      proofs
-    );
-    assert(coverage.valid);
-    long reversibleCallableCount = coverage.reversibleCallableCount;
-    long proofCount = coverage.proofCount;
-
-    LocalStructuredTargetPlan localTargets = materializeLocalStructuredTargets(
-      firstCallable,
-      callableCount,
-      strings,
-      stringBytes,
-      stringCount,
-      stringStarts,
-      stringLengths,
-      functionNameIds,
-      parameterCounts,
-      callableEffects,
-      signatureTypeCount,
-      signatureTypes,
-      callableNameStarts,
-      callableNameLengths,
-      callableParameterCounts,
-      localTargetParameterStarts,
-      localTargetParameterCounts,
-      localTargetParameterTypes,
-      localTargetEffects,
-      localTargetIdentities
-    );
-    assert(localTargets.valid);
-
-    long resultTarget = 0;
-    while (resultTarget < callableCount) limit MAX_CALLABLES {
-      long resultType = declaredResultTypes[resultTarget];
-      set(functionResultTypes, resultTarget, resultType);
-      set(localTargetResultTypes, resultTarget, resultType);
-      resultTarget += 1;
-    }
-
-    SourceCallTargetTablePlan targetTablePlan = materializeSourceCallTargetTable(
-      callableCount,
-      strings,
-      callableNameStarts,
-      callableNameLengths,
-      localTargetParameterStarts,
-      localTargetParameterCounts,
-      localTargetParameterTypes,
-      localTargetResultTypes,
-      localTargetEffects,
-      localTargetIdentities,
       importedTargetCount,
+      symbolCount,
+      signatureTypeCount,
+      stringBytes,
+      stringCount
+    );
+
+    requireSource(
+      unit,
+      callableEffects,
       importedTargetRows,
       importedTargetParameterRows,
       importedTargetNames,
       importedTargetIdentities,
-      targetNames,
-      targetNameStarts,
-      targetNameLengths,
-      targetParameterStarts,
-      targetParameterCounts,
-      targetParameterTypes,
-      targetResultTypes,
-      targetEffects,
-      targetIdentities,
-      targetDependencyRows
-    );
-    assert(targetTablePlan.valid);
-    SourceBlockProductPlan blockPlan = materializeSourceBlockProducts(
-      source,
-      archiveSourceStart,
-      firstCallable,
-      callableCount,
+      importedTargetQualifierNames,
+      importedTargetQualifierNameStarts,
+      importedTargetQualifierNameLengths,
+      importedTargetQualifierDependencyRanks,
       bodyStarts,
-      bodyLengths,
-      blocks
+      bodyLengths
     );
-    assert(blockPlan.valid);
-    SourceLoopProductPlan loopPlan = materializeSourceLoopProducts(
-      source,
-      blockPlan.blockCount,
-      blocks,
-      statements,
-      sourceConditions,
-      sourceLoops
-    );
-    assert(loopPlan.valid);
-    SourceModuleCallPlan callPlan = materializeSourceModuleCallProducts(
-      source,
-      archiveSourceStart,
-      firstCallable,
-      callableCount,
-      bodyStarts,
-      bodyLengths,
-      targetNames,
-      targetNameStarts,
-      targetNameLengths,
-      targetParameterCounts,
-      importedTargetCount,
-      targetDependencyRows,
-      loopPlan.statementCount,
-      statements,
-      discoveredCalls,
-      callStatements
-    );
-    assert(callPlan.valid);
-    long resolvedCallCount = callPlan.callCount;
-    if (0 < importedTargetCount) {
-      SourceModuleCallPlan qualifiedCallPlan = appendQualifiedSourceModuleCallProducts(
-        source,
-        archiveSourceStart,
-        firstCallable,
-        callableCount,
-        bodyStarts,
-        bodyLengths,
-        targetNames,
-        targetNameStarts,
-        targetNameLengths,
-        targetParameterCounts,
-        callableCount,
-        importedTargetCount,
-        importedTargetQualifierNames,
-        importedTargetQualifierNameStarts,
-        importedTargetQualifierNameLengths,
-        importedTargetQualifierDependencyRanks,
-        targetDependencyRows,
-        loopPlan.statementCount,
-        statements,
-        callPlan.callCount,
-        discoveredCalls,
-        callStatements
-      );
-      assert(qualifiedCallPlan.valid);
-      resolvedCallCount = qualifiedCallPlan.callCount;
-    }
-
-    ReferencedSourceCallTargetPlan referencedTargetPlan = materializeReferencedSourceCallTargets(
-      callableCount,
-      importedTargetCount,
-      resolvedCallCount,
-      discoveredCalls,
-      targetParameterStarts,
-      targetParameterCounts,
-      targetParameterTypes,
-      targetResultTypes,
-      targetEffects,
-      targetIdentities,
-      calls,
-      retainedTargetParameterStarts,
-      retainedTargetParameterCounts,
-      retainedTargetParameterTypes,
-      retainedTargetResultTypes,
-      retainedTargetEffects,
-      retainedTargetIdentities
-    );
-    assert(referencedTargetPlan.valid);
-    SourceValueProductPlan valuePlan = materializeSourceValueProductsWithCalls(
-      source,
-      strings,
-      globalCount,
-      globalProductStart,
-      globals,
-      archiveSourceStart,
-      firstCallable,
-      callableCount,
-      localTargetEffects,
-      bodyStarts,
-      loopPlan.statementCount,
-      statements,
-      LOOP_STATEMENT_START_ROW,
-      LOOP_STATEMENT_LENGTH_ROW,
-      resolvedCallCount,
-      calls,
-      callStatements,
-      values,
-      functionLocalCounts,
-      statementLocalRows
-    );
-    assert(valuePlan.valid);
-    SourceCallArgumentPlan callArgumentPlan = materializeSourceCallArgumentProducts(
-      source,
-      /* callSourceBase= */ 0,
-      resolvedCallCount,
-      calls,
-      callStatements,
-      loopPlan.statementCount,
-      statements,
-      valuePlan.valueCount,
-      values,
-      constantNames,
-      constants,
-      symbolNames,
-      moduleOwner,
-      symbolCount,
+    requireColumns(
+      unit,
       symbolOwners,
       symbolStarts,
       symbolLengths,
       symbolTypes,
       symbolValues,
       symbolResolved,
-      strings,
-      globalCount,
-      globalProductStart,
-      globals,
-      callArgumentStarts,
-      callArgumentCounts,
-      callArguments,
-      callArgumentValues
-    );
-    assert(callArgumentPlan.valid);
-    long measuredStatement = 0;
-    while (measuredStatement < loopPlan.statementCount) limit MAX_STATEMENTS {
-      set(
-        statementPhysicalWidths,
-        measuredStatement,
-        statementLocalRows[MAX_STATEMENTS + measuredStatement]
-      );
-      measuredStatement += 1;
-    }
-
-    SourceCallLayoutPlan callLayoutPlan = materializeSourceCallLayoutProducts(
-      resolvedCallCount,
-      calls,
-      callStatements,
-      callArgumentStarts,
-      callArgumentCounts,
-      callArguments,
-      referencedTargetPlan.targetCount,
-      retainedTargetParameterStarts,
-      retainedTargetParameterCounts,
-      retainedTargetParameterTypes,
-      retainedTargetResultTypes,
-      statements,
-      statementPhysicalWidths,
-      resolvedCalls,
-      callLocalWidths
-    );
-    assert(callLayoutPlan.valid);
-    ResolvedLoopBodyPlan bodyPlan = materializeResolvedLoopBodyProducts(
-      source,
-      loopPlan.statementCount,
-      statements,
-      valuePlan.valueCount,
-      values,
-      resolvedCallCount,
-      callStatements,
-      bodyRows,
-      nestedRows,
-      statementPhysicalWidths
-    );
-    assert(bodyPlan.failureStatement == -1);
-    assert(bodyPlan.valid);
-    boolean frameWidthsValid = materializeLoopFrameWidths(
-      loopPlan.loopCount,
-      sourceLoops,
-      loopPlan.statementCount,
-      statements,
-      statementPhysicalWidths
-    );
-    assert(frameWidthsValid);
-    SourceCallableCoordinatePlan coordinatePlan = materializeSourceCallableCoordinateProducts(
-      callableCount,
-      parameterCounts,
-      loopPlan.statementCount,
-      statements,
-      statementLocalRows,
-      statementPhysicalWidths,
-      statementPhysicalStarts
-    );
-    assert(coordinatePlan.valid);
-
-    mapSourceValues(
-      loopPlan.statementCount,
-      statements,
-      statementPhysicalStarts,
-      statementPhysicalWidths,
-      valuePlan.valueCount,
-      values,
-      valuePhysicalStarts
-    );
-
-    PhysicalLoopBodyPlan physicalBodyPlan = materializePhysicalLoopBodyProducts(
-      loopPlan.statementCount,
-      statements,
-      valuePlan.valueCount,
-      values,
-      valuePhysicalStarts,
-      statementPhysicalStarts,
-      bodyPlan.bodyCount,
-      bodyRows,
-      bodyPlan.nestedCount,
-      nestedRows
-    );
-    assert(physicalBodyPlan.failureBody == -1);
-    assert(physicalBodyPlan.failureNested == -1);
-    assert(physicalBodyPlan.failureCode == 0);
-    assert(physicalBodyPlan.valid);
-    ResolvedLoopProductPlan resolvedPlan = materializeResolvedLoopProducts(
-      source,
-      symbolNames,
-      moduleOwner,
-      loopPlan.loopCount,
-      sourceConditions,
-      sourceLoops,
-      valuePlan.valueCount,
-      values,
-      symbolCount,
-      symbolOwners,
-      symbolStarts,
-      symbolLengths,
-      symbolTypes,
-      symbolValues,
-      symbolResolved,
-      resolvedConditions,
-      resolvedLoops
-    );
-    assert(resolvedPlan.failureLoop == -1);
-    assert(resolvedPlan.valid);
-
-    mapLoopConditions(
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      resolvedConditions,
-      valuePlan.valueCount,
-      values,
-      valuePhysicalStarts
-    );
-
-    long loop = 0;
-    while (loop < resolvedPlan.loopCount) limit MAX_LOOPS {
-      long owner = resolvedLoops[loop];
-      long ordinal = resolvedLoops[512 + loop];
-      long loopDepth = resolvedLoops[2048 + loop];
-      assert(0 < loopDepth);
-      assert(loopDepth < 5);
-      long loopStatement = statementAtLoop(owner, ordinal, loopPlan.statementCount, statements);
-      assert(-1 < loopStatement);
-      set(loopLocalBases, loop, statementPhysicalStarts[loopStatement]);
-      loop += 1;
-    }
-
-    DirectStatementPlan directPlan = materializeDirectStatementProducts(
-      source,
-      constantNames,
-      constants,
-      symbolNames,
-      strings,
-      globalCount,
-      globalProductStart,
-      globals,
-      moduleOwner,
-      localTargetEffects,
-      callableCount,
-      symbolCount,
-      symbolOwners,
-      symbolStarts,
-      symbolLengths,
-      symbolTypes,
-      symbolValues,
-      symbolResolved,
-      loopPlan.statementCount,
-      statements,
-      resolvedCallCount,
-      resolvedCalls,
-      callStatements,
-      callArgumentCounts,
-      callLocalWidths,
-      callResultOperands,
-      valuePlan.valueCount,
-      values,
-      statementLocalRows,
-      statementPhysicalStarts,
-      statementPhysicalWidths,
-      directRows,
-      functionResultTypes,
-      directTypes,
-      directCode
-    );
-    assert(directPlan.failureCode == 0);
-    assert(directPlan.failureStatement == -1);
-    assert(directPlan.valid);
-    // Direct products may infer an unseeded result, but cannot change a closed signature.
-    long resultCallable = 0;
-    while (resultCallable < callableCount) limit MAX_CALLABLES {
-      assert(functionResultTypes[resultCallable] == declaredResultTypes[resultCallable]);
-      resultCallable += 1;
-    }
-
-    CallableInstructionPrefixPlan instructionPrefixPlan = materializeCallableInstructionPrefixes(
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      loopPlan.statementCount,
-      statements,
-      directPlan.productCount,
-      directRows,
-      resolvedCallCount,
-      resolvedCalls,
-      callStatements,
-      callArgumentCounts,
-      loopInstructionStarts
-    );
-    assert(instructionPrefixPlan.valid);
-    SourceCallInstructionPlan preliminaryCallInstructionPlan
-      = materializeSourceCallInstructionProducts(
-      resolvedCallCount,
-      resolvedCalls,
-      callStatements,
-      callArgumentCounts,
-      loopPlan.statementCount,
-      statements,
-      directPlan.productCount,
-      directRows,
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      loopWindowRows,
-      callInstructionStarts,
-      callWindowRows
-    );
-    assert(preliminaryCallInstructionPlan.valid);
-    LoopCallPlan preliminaryEmittedCallPlan = writeLoopCallProducts(
-      resolvedCallCount,
-      resolvedCalls,
-      callArgumentStarts,
-      callArgumentCounts,
-      callStatements,
-      callInstructionStarts,
-      callArguments,
-      callArgumentValues,
-      valuePhysicalStarts,
-      referencedTargetPlan.targetCount,
-      retainedTargetIdentities,
-      retainedTargetParameterStarts,
-      retainedTargetParameterCounts,
-      retainedTargetParameterTypes,
-      callRelocations,
-      callRelocationIdentities,
-      callTypes,
-      callLocalWidths,
-      callResultOperands,
-      statementPhysicalStarts,
-      statementPhysicalWidths,
-      callCode
-    );
-    assert(preliminaryEmittedCallPlan.valid);
-    LoopInstructionProductPlan codePlan = writeLoopInstructionProducts(
-      true,
-      resolvedPlan.loopCount,
-      resolvedConditions,
-      resolvedLoops,
-      loopPlan.statementCount,
-      statements,
-      blockPlan.blockCount,
-      blocks,
-      bodyPlan.bodyCount,
-      bodyRows,
-      resolvedCallCount,
-      callStatements,
-      callWindowRows,
-      callInstructionStarts,
-      callCode,
-      bodyPlan.nestedCount,
-      nestedRows,
-      loopLocalBases,
-      loopInstructionStarts,
-      loopWindowRows,
-      loopCode
-    );
-    assert(codePlan.valid);
-    SourceCallInstructionPlan callInstructionPlan = materializeSourceCallInstructionProducts(
-      resolvedCallCount,
-      resolvedCalls,
-      callStatements,
-      callArgumentCounts,
-      loopPlan.statementCount,
-      statements,
-      directPlan.productCount,
-      directRows,
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      loopWindowRows,
-      callInstructionStarts,
-      callWindowRows
-    );
-    assert(callInstructionPlan.valid);
-    LoopCallPlan emittedCallPlan = writeLoopCallProducts(
-      resolvedCallCount,
-      resolvedCalls,
-      callArgumentStarts,
-      callArgumentCounts,
-      callStatements,
-      callInstructionStarts,
-      callArguments,
-      callArgumentValues,
-      valuePhysicalStarts,
-      referencedTargetPlan.targetCount,
-      retainedTargetIdentities,
-      retainedTargetParameterStarts,
-      retainedTargetParameterCounts,
-      retainedTargetParameterTypes,
-      callRelocations,
-      callRelocationIdentities,
-      callTypes,
-      callLocalWidths,
-      callResultOperands,
-      statementPhysicalStarts,
-      statementPhysicalWidths,
-      callCode
-    );
-    assert(emittedCallPlan.valid);
-    LoopLocalTypePlan typePlan = materializeLoopLocalTypeProducts(
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      loopPlan.statementCount,
-      statements,
-      bodyPlan.bodyCount,
-      bodyRows,
-      resolvedCallCount,
-      callStatements,
-      bodyPlan.nestedCount,
-      nestedRows,
-      loopLocalBases,
-      statementPhysicalStarts,
-      loopTypes
-    );
-    assert(typePlan.valid);
-    CallableReturnPlan returnPlan = materializeCallableReturnProducts(
-      callableCount,
-      functionResultTypes,
-      loopPlan.statementCount,
-      statements,
-      directPlan.productCount,
-      directRows,
-      resolvedCallCount,
-      resolvedCalls,
-      callStatements,
-      callArgumentCounts,
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      loopWindowRows,
-      returnRows
-    );
-    assert(returnPlan.valid);
-    CallableSourceCompositionPlan composition = composeCallableSourceProducts(
-      entryCallable,
-      callableCount,
-      loopPlan.statementCount,
-      statements,
-      directPlan.productCount,
-      directRows,
-      directCode,
-      resolvedCallCount,
-      callStatements,
-      callWindowRows,
-      callCode,
-      resolvedPlan.loopCount,
-      resolvedLoops,
-      loopWindowRows,
-      loopCode,
-      signatureTypeCount,
       signatureTypes,
-      directPlan.typeCount,
-      directTypes,
-      emittedCallPlan.localTypeCount,
-      callTypes,
-      typePlan.typeCount,
-      loopTypes,
-      functionResultTypes,
-      returnRows,
-      composedCallables,
-      composedTypes,
-      composedCode
-    );
-    assert(composition.valid);
-    SourceProductArtifactPlan result = publishStructuredArtifactDirections(
-      entryCallable,
-      resolvedCallCount,
-      classNameId,
-      globalCount,
-      globalProductStart,
-      globals,
-      callableCount,
-      reversibleCallableCount,
-      referencedTargetPlan.importedCount,
-      retainedTargetParameterStarts,
-      retainedTargetParameterCounts,
-      retainedTargetParameterTypes,
-      retainedTargetResultTypes,
-      retainedTargetEffects,
-      composedCallables,
       parameterCounts,
-      functionResultTypes,
-      functionNameIds,
-      composition.typeCount,
-      composedTypes,
-      composedCode,
-      composition.length,
-      strings,
-      stringBytes,
-      stringCount,
+      declaredResultTypes,
       stringStarts,
       stringLengths,
-      proofCount,
-      proofNames,
-      proofs,
+      functionNameIds,
+      publishedRelocations,
+      publishedRelocationOwners,
+      publishedRelocationIdentities,
       output,
       identity
     );
 
-    publishStructuredCallRelocations(
-      resolvedCallCount,
-      statements,
-      callStatements,
-      callRelocations,
-      callRelocationIdentities,
+    return compile(
+      unit,
+      globals,
+      source,
+      symbolNames,
+      constantNames,
+      constants,
+      callableEffects,
+      importedTargetRows,
+      importedTargetParameterRows,
+      importedTargetNames,
+      importedTargetIdentities,
+      importedTargetQualifierNames,
+      importedTargetQualifierNameStarts,
+      importedTargetQualifierNameLengths,
+      importedTargetQualifierDependencyRanks,
+      bodyStarts,
+      bodyLengths,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      signatureTypes,
+      parameterCounts,
+      declaredResultTypes,
+      strings,
+      stringStarts,
+      stringLengths,
+      functionNameIds,
       publishedRelocations,
       publishedRelocationOwners,
-      publishedRelocationIdentities
+      publishedRelocationIdentities,
+      output,
+      identity
     );
-
-    drop(callCode);
-    drop(callTypes);
-    drop(callRelocationIdentities);
-    drop(callRelocations);
-    drop(retainedTargetIdentities);
-    drop(retainedTargetResultTypes);
-    drop(retainedTargetParameterTypes);
-    drop(retainedTargetParameterCounts);
-    drop(retainedTargetParameterStarts);
-    drop(targetIdentities);
-    drop(targetResultTypes);
-    drop(targetParameterTypes);
-    drop(targetParameterCounts);
-    drop(targetParameterStarts);
-    drop(targetNameLengths);
-    drop(targetNameStarts);
-    drop(targetNames);
-    drop(localTargetParameterTypes);
-    drop(localTargetParameterCounts);
-    drop(localTargetParameterStarts);
-    drop(localTargetIdentities);
-    drop(valuePhysicalStarts);
-    drop(callWindowRows);
-    drop(callInstructionStarts);
-    drop(callResultOperands);
-    drop(callLocalWidths);
-    drop(resolvedCalls);
-    drop(callArgumentValues);
-    drop(callArguments);
-    drop(callArgumentCounts);
-    drop(callArgumentStarts);
-    drop(callStatements);
-    drop(targetDependencyRows);
-    drop(calls);
-    drop(discoveredCalls);
-    drop(callableParameterCounts);
-    drop(callableNameLengths);
-    drop(callableNameStarts);
-    drop(composedCode);
-    drop(composedTypes);
-    drop(composedCallables);
-    drop(directCode);
-    drop(directTypes);
-    drop(returnRows);
-    drop(localTargetResultTypes);
-    drop(functionResultTypes);
-    drop(directRows);
-    drop(loopTypes);
-    drop(loopCode);
-    drop(loopWindowRows);
-    drop(loopInstructionStarts);
-    drop(loopLocalBases);
-    drop(resolvedLoops);
-    drop(resolvedConditions);
-    drop(statementPhysicalStarts);
-    drop(statementPhysicalWidths);
-    drop(nestedRows);
-    drop(bodyRows);
-    drop(statementLocalRows);
-    drop(functionLocalCounts);
-    drop(values);
-    drop(sourceLoops);
-    drop(sourceConditions);
-    drop(statements);
-    drop(blocks);
-    drop(products);
-    drop(proofs);
-    drop(proofNames);
-    drop(sourceProofs);
-    drop(retainedTargetEffects);
-    drop(targetEffects);
-    drop(localTargetEffects);
-    drop(targetEffectProducts);
-    return result;
   }
 }

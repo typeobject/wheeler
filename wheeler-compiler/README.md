@@ -138,6 +138,13 @@ frame, code, and artifact limits are separate contracts.
 
 ### Structured products
 
+`StructuredSourceModuleCompiler.w` checks the caller's signature and output
+columns before allocating scratch. `StructuredBindings.w` resolves calls and
+frees the full name index. `StructuredFrames.w` maps source values to locals.
+`StructuredEmission.w` measures calls before laying out loops, then places
+relocations using the final loop widths. The compiler publishes relocations
+only after checking the artifact and any inverse bodies.
+
 `SourceStatementProducts.w` owns callable statement ranges and balanced block
 trees. `Tokens.w` pairs delimiters once per scan so statement and aggregate
 walks can skip complete child groups. `StructuredSourceCoordinates.w` orders

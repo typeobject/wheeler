@@ -14,8 +14,13 @@ import org.junit.jupiter.api.Test;
 /** Checks physical source orchestrators before paying for a complete archive pass. */
 final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   @Test
-  void keepsTheStructuredCompilerWithinTheNativeTokenArena() throws Exception {
-    checkOwner("compiler/closure/products/source/StructuredSourceModuleCompiler.w");
+  void keepsTheStructuredCompilerWithinTheScannerAndFrameLimits() throws Exception {
+    String source = "compiler/closure/products/source/";
+    checkFrames(source + "StructuredSourceModuleCompiler.w",
+        source + "coordinates/StructuredSourceTargets.w",
+        source + "structured/StructuredBindings.w",
+        source + "structured/StructuredFrames.w",
+        source + "structured/StructuredEmission.w");
   }
 
   @Test

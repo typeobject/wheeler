@@ -82,7 +82,6 @@ classical class StructuredSourceTargets {
     borrow mut words signatureTypes,
     borrow mut words callableNameStarts,
     borrow mut words callableNameLengths,
-    borrow mut words callableParameterCounts,
     borrow mut words targetParameterStarts,
     borrow mut words targetParameterCounts,
     borrow mut words targetParameterTypes,
@@ -122,7 +121,6 @@ classical class StructuredSourceTargets {
       assert(simpleStart < nameStart + nameLength);
       set(callableNameStarts, callable, simpleStart);
       set(callableNameLengths, callable, nameStart + nameLength - simpleStart);
-      set(callableParameterCounts, callable, parameterCounts[callable]);
       writeTargetIdentity(strings, nameStart, nameLength, callable, targetIdentities);
       set(targetParameterStarts, callable, parameterCursor);
       set(targetParameterCounts, callable, parameterCounts[callable]);

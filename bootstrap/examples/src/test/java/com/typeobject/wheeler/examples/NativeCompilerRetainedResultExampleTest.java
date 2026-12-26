@@ -34,6 +34,25 @@ final class NativeCompilerRetainedResultExampleTest {
   }
 
   @Test
+  void finishesTheArchivePassWithSevenMiBFreeForCallerAndCompiler() throws Exception {
+    String source = NativeRetainedResultFixture.source("long", "return mod;");
+    byte[] input = NativeRetainedResultFixture.input(source, 1, 4095);
+
+    // Keep the source window intact. The host loan models the other live
+    // inputs and products of a closure. The full name index must expire
+    // before the compiler allocates its body and instruction tables.
+    byte[] occupied = Arrays.copyOf(input, 25 * 1024 * 1024);
+    var machine = VirtualMachine.withBinaryInput(
+        NativeRetainedResultFixture.program(), occupied, 32_800);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+
+    byte[] artifact = expected(source);
+    assertEquals(1, machine.global("published"));
+    assertEquals(artifact.length, machine.global("artifactLength"));
+    assertArrayEquals(artifact, Arrays.copyOf(machine.hostOutput(), artifact.length));
+  }
+
+  @Test
   void rejectsInvalidDirectResultProductsBeforeAllocatingCompilerScratch() throws Exception {
     assertDirectPreflight(new ResultProduct(1, 64, 0, -1));
     assertDirectPreflight(new ResultProduct(1, 64, 0, 3));
