@@ -180,6 +180,7 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 
 ## Implementation status
 
+- [x] `Linker.w` checks the two source headers and declaration windows once per scan. The constant planner, helper planner and helper writer all fit 256 locals. The helper writer checks the planned module range and insertion point against its own scan before copying bytes. These checks cover the existing source linker. Package compilation still consumes the original sources and their products.
 - [x] The counted constant fixture uses `ProductRootSource.w` to substitute scalar products without dependency source. The compiler entry binds package roots directly from the original module and its scoped products.
 - [x] `DirectScalarRelations.w` binds bare and qualified values for declarations, stores, returns and assertions. A local constant hides only the bare import. Full artifact tests cover signed updates to a second global, Boolean declarations, reversible constant slots and a 64-function root.
 - [x] `DirectBufferProducts.w` emits reads, writes and `setOutputLength` from one operand layout. The serialized compiler builds an entry that reads binary input and publishes two bytes. Tests compare the complete artifact, run it, rewind it and replay it.

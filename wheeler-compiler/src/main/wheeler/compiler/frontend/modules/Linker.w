@@ -15,7 +15,9 @@ import wheeler.compiler.tokens;
 import wheeler.lexer.scanner;
 
 classical class ModuleLinker {
-  private const long LINKER_SCRATCH_ARENA_BYTES = 196640;
+  /// Both scans keep their tokens. Only the imported module needs a name
+  /// after the header scan, so the two scans can reuse one range.
+  public const long LINKER_SCRATCH_ARENA_BYTES = 8 * (6 * MAX_COMPILER_TOKENS + 2);
   private const long LINKER_TOKEN_ARENA_BYTES = 98304;
 
   /// Names the byte width of the canonical private visibility token.
@@ -41,7 +43,25 @@ classical class ModuleLinker {
   /// Carries one selected direct-import name from the root source.
   public record ImportRange(long start, long length, boolean valid) {}
 
-  private LinkPlan invalidPlan() {
+  /// Both planners and the helper writer consume these token coordinates.
+  public record ImportView(
+    long first,
+    long member,
+    long close,
+    long rootBody,
+    long rootCount,
+    ClassPrelude prelude,
+    ImportedQualification moduleName
+  ) {}
+
+  /// No caller may use a partial prefix when either scan fails.
+  public variant ImportWindow {
+    case Ready(ImportView view);
+    case Invalid();
+  }
+
+  /// Reject an import before allocating space for the linked source.
+  public LinkPlan invalidImportPlan() {
     return new LinkPlan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, false);
   }
 
@@ -319,6 +339,259 @@ classical class ModuleLinker {
     return declaration == memberStart;
   }
 
+  private long linkBody(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words moduleRange,
+    long count
+  ) {
+    if (count < 1) {
+      return -1;
+    }
+
+    long body = moduleBodyStart(source, kinds, starts, lengths, moduleRange, count);
+    if (body < 0) {
+      return -1;
+    }
+
+    if (classPrefixValid(source, kinds, starts, lengths, body, count) == false) {
+      return -1;
+    }
+
+    return body;
+  }
+
+  /// Check both headers and the constant prefixes before deciding whether
+  /// this import can contribute helpers or only constants.
+  public ImportWindow scanImportWindow(
+    borrow utf8 imported,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow utf8 root,
+    borrow mut words rootKinds,
+    borrow mut words rootStarts,
+    borrow mut words rootLengths,
+    borrow mut words moduleRange,
+    boolean allowResolvedImports
+  ) {
+    long rootCount = scanSemanticTokens(root, rootKinds, rootStarts, rootLengths);
+    long rootBody = linkBody(root, rootKinds, rootStarts, rootLengths, moduleRange, rootCount);
+    if (rootBody < 0) {
+      return new ImportWindow.Invalid();
+    }
+
+    long count = scanSemanticTokens(imported, kinds, starts, lengths);
+    long body = linkBody(imported, kinds, starts, lengths, moduleRange, count);
+    if (body < 1) {
+      return new ImportWindow.Invalid();
+    }
+
+    if (allowResolvedImports == false) {
+      if (headerHasNoImports(imported, starts, lengths, body) == false) {
+        return new ImportWindow.Invalid();
+      }
+    }
+
+    long first = body + 4;
+    long close = count - 1;
+    if (close < first) {
+      return new ImportWindow.Invalid();
+    }
+
+    if (
+      punctuationAt(imported, kinds, starts, close, PUNCTUATION_CLOSE_BRACE) == false
+    ) {
+      return new ImportWindow.Invalid();
+    }
+
+    long member = classMemberStart(imported, kinds, starts, lengths, first, count);
+    if (member < first) {
+      return new ImportWindow.Invalid();
+    }
+
+    if (close < member) {
+      return new ImportWindow.Invalid();
+    }
+
+    ClassPrelude prelude = resolveClassPrelude(
+      root,
+      rootKinds,
+      rootStarts,
+      rootLengths,
+      rootBody + 4,
+      rootCount
+    );
+    if (prelude.valid == false) {
+      return new ImportWindow.Invalid();
+    }
+
+    long start = moduleRange[0];
+    long length = moduleRange[1];
+    long uses = qualificationCount(
+      imported,
+      start,
+      length,
+      root,
+      rootKinds,
+      rootStarts,
+      rootLengths,
+      rootCount
+    );
+    if (uses < 0) {
+      return new ImportWindow.Invalid();
+    }
+
+    ImportedQualification name = new ImportedQualification(start, length, uses);
+    return new ImportWindow.Ready(
+      new ImportView(first, member, close, rootBody, rootCount, prelude, name)
+    );
+  }
+
+  /// Each qualification removes the module name and two colons. Rewriting
+  /// public as private adds one byte for each export we hide.
+  public LinkPlan measuredImport(
+    ImportedQualification name,
+    ImportRange selected,
+    long start,
+    long end,
+    long insertion,
+    long rootLength,
+    long helpers,
+    long exports,
+    long sharedBytes,
+    boolean privatize
+  ) {
+    long removed = name.count * (name.length + QUALIFICATION_SEPARATOR_BYTES);
+    long length = end - start;
+    long linked = rootLength + length - removed - sharedBytes;
+    if (privatize) {
+      linked += exports;
+    }
+
+    if (MAX_LINKED_SOURCE_BYTES < linked) {
+      return invalidImportPlan();
+    }
+
+    return new LinkPlan(
+      start,
+      length,
+      name.start,
+      name.length,
+      selected.start,
+      selected.length,
+      helpers,
+      insertion,
+      linked,
+      name.count,
+      exports,
+      privatize,
+      true
+    );
+  }
+
+  private LinkPlan constantPlan(
+    ImportView view,
+    borrow utf8 imported,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow utf8 root,
+    borrow mut words rootKinds,
+    borrow mut words rootStarts,
+    borrow mut words rootLengths,
+    long expectedImportCount,
+    boolean privatize,
+    boolean shared,
+    boolean trailing
+  ) {
+    if (view.member != view.close) {
+      return invalidImportPlan();
+    }
+
+    ImportedQualification name = view.moduleName;
+    ImportRange selected = selectedImportRange(
+      imported,
+      name.start,
+      name.length,
+      root,
+      rootKinds,
+      rootStarts,
+      rootLengths,
+      view.rootBody,
+      expectedImportCount
+    );
+    if (selected.valid == false) {
+      return invalidImportPlan();
+    }
+
+    ClassPrelude prelude = view.prelude;
+    long first = view.first;
+    long insertion = prelude.constantStart;
+    if (shared) {
+      first = sharedPrivatePrefixEnd(
+        imported,
+        kinds,
+        starts,
+        lengths,
+        first,
+        view.member,
+        root,
+        rootKinds,
+        rootStarts,
+        rootLengths,
+        prelude.constantStart,
+        prelude.constantEnd,
+        view.rootCount,
+        name
+      );
+      if (first < 0) {
+        return invalidImportPlan();
+      }
+
+      if (trailing) {
+        insertion = prelude.constantEnd;
+      }
+    }
+
+    long exports = exportedConstantCount(imported, kinds, starts, lengths, first, view.member);
+    if (exports < 1) {
+      return invalidImportPlan();
+    }
+
+    boolean hidden = privateConstantNamesHidden(
+      imported,
+      starts,
+      lengths,
+      first,
+      view.member,
+      root,
+      rootKinds,
+      rootStarts,
+      rootLengths,
+      view.rootBody,
+      view.rootCount
+    );
+    if (hidden == false) {
+      return invalidImportPlan();
+    }
+
+    return measuredImport(
+      name,
+      selected,
+      starts[first],
+      starts[view.member],
+      rootStarts[insertion],
+      bufferLength(root),
+      /* helpers= */ 0,
+      exports,
+      /* sharedBytes= */ 0,
+      privatize
+    );
+  }
+
   private LinkPlan planConstantImportMode(
     borrow utf8 importedSource,
     borrow utf8 rootSource,
@@ -328,238 +601,49 @@ classical class ModuleLinker {
     boolean deduplicateSharedPrefix,
     boolean trailingSharedDeclarations
   ) {
-    region scratch = new region(/* bytes= */ LINKER_SCRATCH_ARENA_BYTES, /* allocations= */ 8);
+    region scratch = new region(/* bytes= */ LINKER_SCRATCH_ARENA_BYTES, /* allocations= */ 7);
     words importedKinds = allocate(scratch, MAX_COMPILER_TOKENS);
     words importedStarts = allocate(scratch, MAX_COMPILER_TOKENS);
     words importedLengths = allocate(scratch, MAX_COMPILER_TOKENS);
     words rootKinds = allocate(scratch, MAX_COMPILER_TOKENS);
     words rootStarts = allocate(scratch, MAX_COMPILER_TOKENS);
     words rootLengths = allocate(scratch, MAX_COMPILER_TOKENS);
-    words importedModule = allocate(scratch, 2);
-    words rootModule = allocate(scratch, 2);
-    long importedCount = scanSemanticTokens(
+    words moduleRange = allocate(scratch, 2);
+    ImportWindow window = scanImportWindow(
       importedSource,
       importedKinds,
       importedStarts,
-      importedLengths
+      importedLengths,
+      rootSource,
+      rootKinds,
+      rootStarts,
+      rootLengths,
+      moduleRange,
+      allowResolvedImports
     );
-    long rootCount = scanSemanticTokens(rootSource, rootKinds, rootStarts, rootLengths);
-    LinkPlan result = invalidPlan();
-    if (-1 < importedCount) {
-      if (-1 < rootCount) {
-        long importedBody = moduleBodyStart(
+    LinkPlan result = invalidImportPlan();
+    match (window) {
+      case ImportWindow.Invalid() {}
+      case ImportWindow.Ready(ImportView view) {
+        result = constantPlan(
+          view,
           importedSource,
           importedKinds,
           importedStarts,
           importedLengths,
-          importedModule,
-          importedCount
-        );
-        long rootBody = moduleBodyStart(
           rootSource,
           rootKinds,
           rootStarts,
           rootLengths,
-          rootModule,
-          rootCount
+          expectedImportCount,
+          privatizeExports,
+          deduplicateSharedPrefix,
+          trailingSharedDeclarations
         );
-        if (-1 < importedBody) {
-          if (-1 < rootBody) {
-            boolean prefixes = classPrefixValid(
-              importedSource,
-              importedKinds,
-              importedStarts,
-              importedLengths,
-              importedBody,
-              importedCount
-            );
-            if (prefixes) {
-              prefixes = classPrefixValid(
-                rootSource,
-                rootKinds,
-                rootStarts,
-                rootLengths,
-                rootBody,
-                rootCount
-              );
-            }
-
-            if (prefixes) {
-              if (allowResolvedImports) {} else {
-                prefixes = headerHasNoImports(
-                  importedSource,
-                  importedStarts,
-                  importedLengths,
-                  importedBody
-                );
-              }
-            }
-
-            if (prefixes) {
-              if (0 < importedModule[1]) {
-                ImportRange selectedImport = selectedImportRange(
-                  importedSource,
-                  importedModule[0],
-                  importedModule[1],
-                  rootSource,
-                  rootKinds,
-                  rootStarts,
-                  rootLengths,
-                  rootBody,
-                  expectedImportCount
-                );
-
-                if (selectedImport.valid) {
-                  long firstDeclaration = importedBody + 4;
-                  long sharedRootInsertion = -1;
-                  long memberStart = classMemberStart(
-                    importedSource,
-                    importedKinds,
-                    importedStarts,
-                    importedLengths,
-                    firstDeclaration,
-                    importedCount
-                  );
-                  ClassPrelude rootPrelude = resolveClassPrelude(
-                    rootSource,
-                    rootKinds,
-                    rootStarts,
-                    rootLengths,
-                    rootBody + 4,
-                    rootCount
-                  );
-                  if (rootPrelude.valid == false) {
-                    firstDeclaration = memberStart;
-                  }
-
-                  long qualifications = qualificationCount(
-                    importedSource,
-                    importedModule[0],
-                    importedModule[1],
-                    rootSource,
-                    rootKinds,
-                    rootStarts,
-                    rootLengths,
-                    rootCount
-                  );
-                  ImportedQualification moduleName = new ImportedQualification(
-                    importedModule[0],
-                    importedModule[1],
-                    qualifications
-                  );
-                  if (deduplicateSharedPrefix) {
-                    long rootFirstDeclaration = rootPrelude.constantStart;
-                    long rootMemberStart = rootPrelude.constantEnd;
-                    long sharedEnd = sharedPrivatePrefixEnd(
-                      importedSource,
-                      importedKinds,
-                      importedStarts,
-                      importedLengths,
-                      firstDeclaration,
-                      memberStart,
-                      rootSource,
-                      rootKinds,
-                      rootStarts,
-                      rootLengths,
-                      rootFirstDeclaration,
-                      rootMemberStart,
-                      rootCount,
-                      moduleName
-                    );
-                    if (-1 < sharedEnd) {
-                      firstDeclaration = sharedEnd;
-                      sharedRootInsertion = rootStarts[rootMemberStart];
-                    } else {
-                      firstDeclaration = memberStart;
-                    }
-                  }
-
-                  if (firstDeclaration < memberStart) {
-                    if (
-                      punctuationAt(
-                        importedSource,
-                        importedKinds,
-                        importedStarts,
-                        memberStart,
-                        PUNCTUATION_CLOSE_BRACE
-                      )
-                    ) {
-                      if (memberStart + 1 == importedCount) {
-                        long exported = exportedConstantCount(
-                          importedSource,
-                          importedKinds,
-                          importedStarts,
-                          importedLengths,
-                          firstDeclaration,
-                          memberStart
-                        );
-                        if (0 < exported) {
-                          boolean privateHidden = privateConstantNamesHidden(
-                            importedSource,
-                            importedStarts,
-                            importedLengths,
-                            firstDeclaration,
-                            memberStart,
-                            rootSource,
-                            rootKinds,
-                            rootStarts,
-                            rootLengths,
-                            rootBody,
-                            rootCount
-                          );
-                          if (privateHidden) {
-                            long importedStart = importedStarts[firstDeclaration];
-                            long importedLength = importedStarts[memberStart] - importedStart;
-                            long rootInsertion = rootStarts[rootPrelude.constantStart];
-                            if (trailingSharedDeclarations) {
-                              if (-1 < sharedRootInsertion) {
-                                rootInsertion = sharedRootInsertion;
-                              }
-                            }
-
-                            if (-1 < qualifications) {
-                              long removed = qualifications * (
-                                importedModule[1] + QUALIFICATION_SEPARATOR_BYTES
-                              );
-                              long linkedLength = bufferLength(rootSource) + importedLength
-                                - removed;
-                              if (privatizeExports) {
-                                linkedLength += exported;
-                              }
-
-                              if (linkedLength < MAX_LINKED_SOURCE_BYTES + 1) {
-                                result = new LinkPlan(
-                                  importedStart,
-                                  importedLength,
-                                  importedModule[0],
-                                  importedModule[1],
-                                  selectedImport.start,
-                                  selectedImport.length,
-                                  /* importedHelperCount= */ 0,
-                                  rootInsertion,
-                                  linkedLength,
-                                  qualifications,
-                                  exported,
-                                  privatizeExports,
-                                  true
-                                );
-                              }
-                            }
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
       }
     }
 
-    drop(rootModule);
-    drop(importedModule);
+    drop(moduleRange);
     drop(rootLengths);
     drop(rootStarts);
     drop(rootKinds);
