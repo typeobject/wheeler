@@ -45,6 +45,35 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void forwardsSharedBytesAsAnImmutableView() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        private long first(borrow bytes data) {
+          long value = data[0];
+          return value;
+        }
+        private long read(borrow bytes input) { return first(input); }
+        entry void main(borrow byteview input) { outcome = read(input); }
+        """);
+    var machine = VirtualMachine.withBinaryInput(compile(fixture), new byte[] {42});
+    machine.run();
+    assertEquals(42, machine.global("outcome"));
+  }
+
+  @Test
+  void rejectsWritesThroughSharedBytesAndKeepsTheHostInputContract() throws Exception {
+    var compiler = serializedCompiler();
+    for (String body : List.of(
+        "private void write(borrow bytes data) { setByte(data, 0, 1); } entry void main() {}",
+        "entry void main(borrow bytes data) {}")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("", body);
+      assertThrows(CompilerException.class, fixture::referenceArtifact);
+
+      byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void publishesTheWidthOfOneUtf8Scalar() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("", """
         entry void main(borrow utf8 input, borrow mut bytes output) {

@@ -1,15 +1,17 @@
-//! Joins local and imported callable products into one dense call-target table.
+//! Joins local and imported signatures before source call discovery.
 
 module wheeler.compiler.closure.source_call_target_table;
 
-classical class SourceCallTargetTable {
-  private const long IDENTITY_BYTES = 32;
-  private const long LOCAL_COUNT_LIMIT = 64;
-  private const long NAME_BYTES_LIMIT = 1048576;
-  private const long PARAMETER_COUNT_LIMIT = 16384;
-  private const long TARGET_COUNT_LIMIT = 4096;
+import wheeler.compiler.closure.source_call_argument_layouts;
+import wheeler.compiler.type_codes;
 
-  /// Reports one complete dense target table.
+classical class SourceCallTargetTable {
+  private const long TARGETS = 4096;
+  private const long NAMES = 1048576;
+  private const long PARAMETERS = 16384;
+  private const long IDENTITY = 32;
+
+  /// Counts the active prefixes of the combined target table.
   public record SourceCallTargetTablePlan(
     long targetCount,
     long parameterCount,
@@ -17,19 +19,333 @@ classical class SourceCallTargetTable {
     boolean valid
   ) {}
 
-  private boolean validResultType(long type) {
-    if (type == 0) {
-      return true;
+  private record Target(
+    long start,
+    long length,
+    long first,
+    long count,
+    long result,
+    long effect
+  ) {}
+
+  /// Check the length before subtraction. A negative length from a
+  /// damaged column must never enter the range calculation.
+  public boolean targetNameValid(long start, long length, long bytes) {
+    if (start < 0) {
+      return false;
     }
 
-    if (type == 1) {
-      return true;
+    if (length < 1) {
+      return false;
     }
 
-    return type == 2;
+    if (256 < length) {
+      return false;
+    }
+
+    if (bytes < length) {
+      return false;
+    }
+
+    return start < bytes - length + 1;
   }
 
-  /// Copies local targets first and dependency targets in admitted semantic order.
+  /// A source window and its destination must both fit the parameter pool.
+  public boolean targetParametersValid(long first, long count, long cursor) {
+    if (first < 0) {
+      return false;
+    }
+
+    if (count < 0) {
+      return false;
+    }
+
+    if (SOURCE_CALL_ARITY_LIMIT < count) {
+      return false;
+    }
+
+    if (PARAMETERS - count < first) {
+      return false;
+    }
+
+    if (cursor < 0) {
+      return false;
+    }
+
+    return cursor < PARAMETERS - count + 1;
+  }
+
+  /// Local and imported signatures both contain frame types after loan conversion.
+  public boolean targetSignatureValid(
+    long result,
+    long effect,
+    long first,
+    long count,
+    long cursor,
+    borrow mut words types
+  ) {
+    if (targetParametersValid(first, count, cursor) == false) {
+      return false;
+    }
+
+    if (result < 0) {
+      return false;
+    }
+
+    if (TYPE_BOOLEAN < result) {
+      return false;
+    }
+
+    if (effect != 0) {
+      if (effect != 2) {
+        return false;
+      }
+    }
+
+    if (bufferLength(types) - count < first) {
+      return false;
+    }
+
+    long index = 0;
+    while (index < count) limit SOURCE_CALL_ARITY_LIMIT {
+      long type = types[first + index];
+      if (type < TYPE_SIGNED) {
+        return false;
+      }
+
+      if (TYPE_DONE < type) {
+        return false;
+      }
+
+      index += 1;
+    }
+
+    return true;
+  }
+
+  /// Copy a checked name or identity without disturbing the destination tail.
+  public void copyTargetBytes(
+    borrow byteview source,
+    long first,
+    long count,
+    borrow mut bytes output,
+    long cursor
+  ) {
+    long index = 0;
+    while (index < count) limit 256 {
+      setByte(output, cursor + index, source[first + index]);
+      index += 1;
+    }
+  }
+
+  /// Compact one checked signature in declaration order.
+  public void copyTargetTypes(
+    borrow mut words source,
+    long first,
+    long count,
+    borrow mut words output,
+    long cursor
+  ) {
+    long index = 0;
+    while (index < count) limit SOURCE_CALL_ARITY_LIMIT {
+      set(output, cursor + index, source[first + index]);
+      index += 1;
+    }
+  }
+
+  // Local targets use separate columns. Imported rows also carry the
+  // original callable and dependency rank ahead of those six columns.
+  private Target readTarget(
+    long row,
+    long locals,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words first,
+    borrow mut words counts,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow mut words imported
+  ) {
+    if (row < locals) {
+      return new Target(
+        starts[row],
+        lengths[row],
+        first[row],
+        counts[row],
+        results[row],
+        effects[row]
+      );
+    }
+
+    long index = row - locals;
+    return new Target(
+      imported[8192 + index],
+      imported[12288 + index],
+      imported[16384 + index],
+      imported[20480 + index],
+      imported[24576 + index],
+      imported[28672 + index]
+    );
+  }
+
+  private boolean validTarget(
+    Target target,
+    long nameBytes,
+    long parameterCursor,
+    borrow mut words types
+  ) {
+    if (targetNameValid(target.start, target.length, nameBytes) == false) {
+      return false;
+    }
+
+    return targetSignatureValid(
+      target.result,
+      target.effect,
+      target.first,
+      target.count,
+      parameterCursor,
+      types
+    );
+  }
+
+  private void copyTarget(
+    Target target,
+    long index,
+    borrow byteview names,
+    borrow mut words types,
+    borrow byteview identities,
+    long row,
+    long nameCursor,
+    long parameterCursor,
+    borrow mut bytes outputNames,
+    borrow mut words outputTypes,
+    borrow mut bytes outputIdentities
+  ) {
+    copyTargetBytes(names, target.start, target.length, outputNames, nameCursor);
+    copyTargetTypes(types, target.first, target.count, outputTypes, parameterCursor);
+    copyTargetBytes(identities, index * IDENTITY, IDENTITY, outputIdentities, row * IDENTITY);
+  }
+
+  // The first pass checks every read and both variable-length output
+  // windows. The second pass sees the same inputs through exclusive loans.
+  private SourceCallTargetTablePlan join(
+    boolean publish,
+    long locals,
+    borrow byteview names,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words first,
+    borrow mut words counts,
+    borrow mut words types,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow byteview identities,
+    long imports,
+    borrow mut words imported,
+    borrow mut words importedTypes,
+    borrow byteview importedNames,
+    borrow byteview importedIdentities,
+    borrow mut bytes outputNames,
+    borrow mut words outputStarts,
+    borrow mut words outputLengths,
+    borrow mut words outputFirst,
+    borrow mut words outputCounts,
+    borrow mut words outputTypes,
+    borrow mut words outputResults,
+    borrow mut words outputEffects,
+    borrow mut bytes outputIdentities,
+    borrow mut words dependencies
+  ) {
+    SourceCallTargetTablePlan invalid = new SourceCallTargetTablePlan(0, 0, 0, false);
+    long name = 0;
+    long parameter = 0;
+    long row = 0;
+    while (row < locals + imports) limit TARGETS {
+      Target target = readTarget(
+        row,
+        locals,
+        starts,
+        lengths,
+        first,
+        counts,
+        results,
+        effects,
+        imported
+      );
+      long index = row - locals;
+      if (publish) {
+        set(outputStarts, row, name);
+        set(outputLengths, row, target.length);
+        set(outputFirst, row, parameter);
+        set(outputCounts, row, target.count);
+        set(outputResults, row, target.result);
+        set(outputEffects, row, target.effect);
+
+        if (row < locals) {
+          copyTarget(
+            target,
+            row,
+            names,
+            types,
+            identities,
+            row,
+            name,
+            parameter,
+            outputNames,
+            outputTypes,
+            outputIdentities
+          );
+        } else {
+          set(dependencies, index, imported[TARGETS + index]);
+          set(dependencies, TARGETS + index, row);
+          copyTarget(
+            target,
+            index,
+            importedNames,
+            importedTypes,
+            importedIdentities,
+            row,
+            name,
+            parameter,
+            outputNames,
+            outputTypes,
+            outputIdentities
+          );
+        }
+      } else {
+        if (row < locals) {
+          if (validTarget(target, bufferLength(names), parameter, types) == false) {
+            return invalid;
+          }
+        } else {
+          long rank = imported[TARGETS + index];
+          if (rank < 0) {
+            return invalid;
+          }
+
+          if (63 < rank) {
+            return invalid;
+          }
+
+          if (
+            validTarget(target, bufferLength(importedNames), parameter, importedTypes) == false
+          ) {
+            return invalid;
+          }
+        }
+      }
+
+      // At most 4096 names of 256 bytes each fit the 1 MiB name table.
+      name += target.length;
+      parameter += target.count;
+      row += 1;
+    }
+
+    return new SourceCallTargetTablePlan(row, parameter, name, true);
+  }
+
+  /// Local targets precede imports. No output changes until the last
+  /// imported signature fits. An empty import view has no readable cells.
   public SourceCallTargetTablePlan materializeSourceCallTargetTable(
     long localCount,
     borrow byteview localNames,
@@ -58,238 +374,70 @@ classical class SourceCallTargetTable {
     borrow mut words dependencyRows
   ) {
     assert(-1 < localCount);
-    assert(localCount < LOCAL_COUNT_LIMIT + 1);
+    assert(localCount < 65);
     assert(-1 < importedCount);
-    assert(importedCount < TARGET_COUNT_LIMIT + 1);
-    assert(importedCount < TARGET_COUNT_LIMIT - localCount + 1);
-    assert(bufferLength(localNameStarts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(localNameLengths) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(localParameterStarts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(localParameterCounts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(localParameterTypes) == PARAMETER_COUNT_LIMIT);
-    assert(bufferLength(localResultTypes) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(localEffects) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(localIdentities) == 131072);
-    assert(bufferLength(targetNames) == NAME_BYTES_LIMIT);
-    assert(bufferLength(targetNameStarts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetNameLengths) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetParameterStarts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetParameterCounts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetParameterTypes) == PARAMETER_COUNT_LIMIT);
-    assert(bufferLength(targetResultTypes) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetEffects) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetIdentities) == 131072);
-    assert(bufferLength(dependencyRows) == 8192);
-
-    region staging = new region(/* bytes= */ 1572864, /* allocations= */ 10);
-    bytes stagedNames = allocateBytes(staging, NAME_BYTES_LIMIT);
-    words stagedNameStarts = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedNameLengths = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedParameterStarts = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedParameterCounts = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedParameterTypes = allocate(staging, PARAMETER_COUNT_LIMIT);
-    words stagedResultTypes = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedEffects = allocate(staging, TARGET_COUNT_LIMIT);
-    bytes stagedIdentities = allocateBytes(staging, /* length= */ 131072);
-    words stagedDependencies = allocate(staging, /* length= */ 8192);
-    boolean valid = true;
-    long nameCursor = 0;
-    long parameterCursor = 0;
-    long target = 0;
-    while (target < localCount + importedCount) limit TARGET_COUNT_LIMIT {
-      long nameStart = 0;
-      long nameLength = 0;
-      long firstParameter = 0;
-      long parameterCount = 0;
-      long resultType = -1;
-      long effect = -1;
-      if (target < localCount) {
-        nameStart = localNameStarts[target];
-        nameLength = localNameLengths[target];
-        firstParameter = localParameterStarts[target];
-        parameterCount = localParameterCounts[target];
-        resultType = localResultTypes[target];
-        effect = localEffects[target];
-        if (nameStart < 0) {
-          valid = false;
-        }
-
-        if (bufferLength(localNames) - nameLength < nameStart) {
-          valid = false;
-        }
-
-        if (PARAMETER_COUNT_LIMIT - parameterCount < firstParameter) {
-          valid = false;
-        }
-      } else {
-        long imported = target - localCount;
-        nameStart = importedRows[8192 + imported];
-        nameLength = importedRows[12288 + imported];
-        firstParameter = importedRows[16384 + imported];
-        parameterCount = importedRows[20480 + imported];
-        resultType = importedRows[24576 + imported];
-        effect = importedRows[28672 + imported];
-        if (nameStart < 0) {
-          valid = false;
-        }
-
-        if (bufferLength(importedNames) - nameLength < nameStart) {
-          valid = false;
-        }
-
-        if (PARAMETER_COUNT_LIMIT - parameterCount < firstParameter) {
-          valid = false;
-        }
-
-        set(stagedDependencies, imported, importedRows[4096 + imported]);
-        set(stagedDependencies, 4096 + imported, target);
-      }
-
-      if (nameLength < 1) {
-        valid = false;
-      }
-
-      if (256 < nameLength) {
-        valid = false;
-      }
-
-      if (parameterCount < 0) {
-        valid = false;
-      }
-
-      if (64 < parameterCount) {
-        valid = false;
-      }
-
-      if (NAME_BYTES_LIMIT - nameCursor < nameLength) {
-        valid = false;
-      }
-
-      if (PARAMETER_COUNT_LIMIT - parameterCursor < parameterCount) {
-        valid = false;
-      }
-
-      if (validResultType(resultType) == false) {
-        valid = false;
-      }
-
-      if (effect == 0) {} else {
-        if (effect != 2) {
-          valid = false;
-        }
-      }
-
-      if (valid) {
-        set(stagedNameStarts, target, nameCursor);
-        set(stagedNameLengths, target, nameLength);
-        set(stagedParameterStarts, target, parameterCursor);
-        set(stagedParameterCounts, target, parameterCount);
-        set(stagedResultTypes, target, resultType);
-        set(stagedEffects, target, effect);
-        long nameByte = 0;
-        while (nameByte < nameLength) limit 256 {
-          long value = 0;
-          if (target < localCount) {
-            value = localNames[nameStart + nameByte];
-          } else {
-            value = importedNames[nameStart + nameByte];
-          }
-
-          setByte(stagedNames, nameCursor, value);
-          nameCursor += 1;
-          nameByte += 1;
-        }
-
-        long parameter = 0;
-        while (parameter < parameterCount) limit 64 {
-          long type = 0;
-          if (target < localCount) {
-            type = localParameterTypes[firstParameter + parameter];
-          } else {
-            type = importedParameterRows[firstParameter + parameter];
-          }
-
-          set(stagedParameterTypes, parameterCursor, type);
-          parameterCursor += 1;
-          parameter += 1;
-        }
-
-        long identityByte = 0;
-        while (identityByte < IDENTITY_BYTES) limit IDENTITY_BYTES {
-          long identityValue = 0;
-          if (target < localCount) {
-            identityValue = localIdentities[target * IDENTITY_BYTES + identityByte];
-          } else {
-            identityValue = importedIdentities[(target - localCount) * IDENTITY_BYTES
-              + identityByte];
-          }
-
-          setByte(stagedIdentities, target * IDENTITY_BYTES + identityByte, identityValue);
-          identityByte += 1;
-        }
-      }
-
-      target += 1;
+    assert(importedCount < TARGETS - localCount + 1);
+    assert(bufferLength(localNameStarts) == TARGETS);
+    assert(bufferLength(localNameLengths) == TARGETS);
+    assert(bufferLength(localParameterStarts) == TARGETS);
+    assert(bufferLength(localParameterCounts) == TARGETS);
+    assert(bufferLength(localParameterTypes) == PARAMETERS);
+    assert(bufferLength(localResultTypes) == TARGETS);
+    assert(bufferLength(localEffects) == TARGETS);
+    assert(bufferLength(localIdentities) == TARGETS * IDENTITY);
+    assert(bufferLength(targetNames) == NAMES);
+    assert(bufferLength(targetNameStarts) == TARGETS);
+    assert(bufferLength(targetNameLengths) == TARGETS);
+    assert(bufferLength(targetParameterStarts) == TARGETS);
+    assert(bufferLength(targetParameterCounts) == TARGETS);
+    assert(bufferLength(targetParameterTypes) == PARAMETERS);
+    assert(bufferLength(targetResultTypes) == TARGETS);
+    assert(bufferLength(targetEffects) == TARGETS);
+    assert(bufferLength(targetIdentities) == TARGETS * IDENTITY);
+    assert(bufferLength(dependencyRows) == 2 * TARGETS);
+    if (0 < importedCount) {
+      assert(7 * TARGETS + importedCount < bufferLength(importedRows) + 1);
+      assert(importedCount * IDENTITY < bufferLength(importedIdentities) + 1);
     }
 
-    if (valid) {
-      long publishedNameByte = 0;
-      while (publishedNameByte < nameCursor) limit NAME_BYTES_LIMIT {
-        setByte(targetNames, publishedNameByte, stagedNames[publishedNameByte]);
-        publishedNameByte += 1;
+    long pass = 0;
+    SourceCallTargetTablePlan plan = new SourceCallTargetTablePlan(0, 0, 0, false);
+    while (pass < 2) limit 2 {
+      plan = join(
+        pass == 1,
+        localCount,
+        localNames,
+        localNameStarts,
+        localNameLengths,
+        localParameterStarts,
+        localParameterCounts,
+        localParameterTypes,
+        localResultTypes,
+        localEffects,
+        localIdentities,
+        importedCount,
+        importedRows,
+        importedParameterRows,
+        importedNames,
+        importedIdentities,
+        targetNames,
+        targetNameStarts,
+        targetNameLengths,
+        targetParameterStarts,
+        targetParameterCounts,
+        targetParameterTypes,
+        targetResultTypes,
+        targetEffects,
+        targetIdentities,
+        dependencyRows
+      );
+      if (plan.valid == false) {
+        return plan;
       }
 
-      long row = 0;
-      while (row < target) limit TARGET_COUNT_LIMIT {
-        set(targetNameStarts, row, stagedNameStarts[row]);
-        set(targetNameLengths, row, stagedNameLengths[row]);
-        set(targetParameterStarts, row, stagedParameterStarts[row]);
-        set(targetParameterCounts, row, stagedParameterCounts[row]);
-        set(targetResultTypes, row, stagedResultTypes[row]);
-        set(targetEffects, row, stagedEffects[row]);
-        row += 1;
-      }
-
-      row = 0;
-      while (row < parameterCursor) limit PARAMETER_COUNT_LIMIT {
-        set(targetParameterTypes, row, stagedParameterTypes[row]);
-        row += 1;
-      }
-
-      long publishedIdentityByte = 0;
-      while (publishedIdentityByte < (localCount + importedCount) * IDENTITY_BYTES) limit 131072 {
-        setByte(
-          targetIdentities,
-          publishedIdentityByte,
-          stagedIdentities[publishedIdentityByte]
-        );
-        publishedIdentityByte += 1;
-      }
-
-      row = 0;
-      while (row < importedCount) limit TARGET_COUNT_LIMIT {
-        set(dependencyRows, row, stagedDependencies[row]);
-        set(dependencyRows, 4096 + row, stagedDependencies[4096 + row]);
-        row += 1;
-      }
+      pass += 1;
     }
 
-    drop(stagedDependencies);
-    drop(stagedIdentities);
-    drop(stagedEffects);
-    drop(stagedResultTypes);
-    drop(stagedParameterTypes);
-    drop(stagedParameterCounts);
-    drop(stagedParameterStarts);
-    drop(stagedNameLengths);
-    drop(stagedNameStarts);
-    drop(stagedNames);
-    drop(staging);
-    return new SourceCallTargetTablePlan(
-      localCount + importedCount,
-      parameterCursor,
-      nameCursor,
-      valid
-    );
+    return plan;
   }
 }

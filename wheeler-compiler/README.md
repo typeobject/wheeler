@@ -230,6 +230,12 @@ calls restrict matching to the written dependency. Parameter types, loan modes,
 results, effects, and public visibility must agree. Imported relocations resolve
 before code mutation. Verifier stubs stay outside retained callable products.
 
+The compiler checks dependency indices before sorting the full 32-byte
+identities. Equal identities fail even across import ranks. The compiler then
+groups the sorted rows by header rank. After call resolution, a single map
+keeps the local prefix and assigns each called import one descriptor in that
+order. Repeated calls share the descriptor.
+
 Product owners stage private work and publish measured rows and bytes, not entire
 capacity-sized arenas. The final semantic publisher measures the complete aligned
 container before allocating artifact storage. It verifies private bytes before

@@ -1,18 +1,20 @@
-//! Publishes a closed source-call target view from direct dependency products.
+//! Orders direct callable dependencies before copying their checked signatures.
 
 module wheeler.compiler.closure.imported_source_call_targets;
 
+import wheeler.compiler.closure.source_call_argument_layouts;
+import wheeler.compiler.closure.source_call_target_table;
+import wheeler.compiler.source_parameter_modes;
 import wheeler.compiler.type_codes;
 
 classical class ImportedSourceCallTargets {
-  private const long CALLABLE_COUNT_LIMIT = 4096;
-  private const long DEPENDENCY_ROWS = 8192;
-  private const long IDENTITY_BYTES = 32;
-  private const long NAME_BYTES_LIMIT = 1048576;
-  private const long PARAMETER_COUNT_LIMIT = 16384;
-  private const long TARGET_ROWS = 32768;
+  private const long TARGETS = 4096;
+  private const long RANKS = 64;
+  private const long IDENTITY = 32;
+  private const long PARAMETERS = 16384;
+  private const long ORDER_BYTES = 8 * (2 * TARGETS + RANKS);
 
-  /// Reports one complete imported target and parameter view.
+  /// Counts the complete imported target and parameter view.
   public record ImportedSourceCallTargetPlan(
     long targetCount,
     long parameterCount,
@@ -20,9 +22,39 @@ classical class ImportedSourceCallTargets {
     boolean valid
   ) {}
 
-  private long localParameterType(long type, long mode) {
+  /// Source signatures store the loan mode separately. Calls and local
+  /// frames need the same type word for each borrowed parameter.
+  public long sourceParameterLocalType(long type, long mode) {
+    if (sourceParameterModeValid(type, /* compound= */ false, mode) == false) {
+      return -1;
+    }
+
+    // Source rows name the base type. A frame loan code here would
+    // bypass the mode check and turn a value into borrowed storage.
     if (mode == 0) {
+      if (type == TYPE_DONE) {
+        return type;
+      }
+
+      if (type < TYPE_SIGNED) {
+        return -1;
+      }
+
+      if (TYPE_UTF8 < type) {
+        return -1;
+      }
+
       return type;
+    }
+
+    // Shared bytes and byteview have the same read-only ABI. Only a
+    // mutable bytes loan can become an output destination.
+    if (mode == 1) {
+      if (type == TYPE_UTF8) {
+        return TYPE_UTF8_BORROW;
+      }
+
+      return TYPE_BYTE_VIEW;
     }
 
     if (type == TYPE_REGION) {
@@ -37,93 +69,260 @@ classical class ImportedSourceCallTargets {
       return TYPE_BYTES_BORROW;
     }
 
-    if (type == TYPE_LONG_MAP) {
-      return TYPE_LONG_MAP_BORROW;
-    }
-
-    if (type == TYPE_UTF8) {
-      return TYPE_UTF8_BORROW;
-    }
-
-    if (type == TYPE_BYTE_VIEW) {
-      return TYPE_BYTE_VIEW;
-    }
-
-    return -1;
+    return TYPE_LONG_MAP_BORROW;
   }
 
-  private boolean identityBefore(borrow byteview identities, long left, long right) {
-    long offset = 0;
-    while (offset < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      long leftByte = identities[left * IDENTITY_BYTES + offset];
-      long rightByte = identities[right * IDENTITY_BYTES + offset];
-      if (leftByte < rightByte) {
-        return true;
+  // Reject invalid indices before the first comparison. A bad callable
+  // must never become the byte offset of an identity in the sort.
+  private ImportedSourceCallTargetPlan measure(
+    long count,
+    borrow mut words dependencies,
+    long nameBytes,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words first,
+    borrow mut words arities,
+    borrow mut words types,
+    borrow mut words modes,
+    borrow mut words order,
+    borrow mut words ranks
+  ) {
+    ImportedSourceCallTargetPlan invalid = new ImportedSourceCallTargetPlan(0, 0, 0, false);
+    long parameters = 0;
+    long names = 0;
+    long row = 0;
+    while (row < count) limit TARGETS {
+      long rank = dependencies[row];
+      if (rank < 0) {
+        return invalid;
       }
 
-      if (rightByte < leftByte) {
-        return false;
+      if (RANKS - 1 < rank) {
+        return invalid;
       }
 
-      offset += 1;
+      long callable = dependencies[TARGETS + row];
+      if (callable < 0) {
+        return invalid;
+      }
+
+      if (TARGETS - 1 < callable) {
+        return invalid;
+      }
+
+      long length = lengths[callable];
+      if (targetNameValid(starts[callable], length, nameBytes) == false) {
+        return invalid;
+      }
+
+      long start = first[callable];
+      long arity = arities[callable];
+      if (targetParametersValid(start, arity, parameters) == false) {
+        return invalid;
+      }
+
+      long offset = 0;
+      while (offset < arity) limit SOURCE_CALL_ARITY_LIMIT {
+        long parameter = start + offset;
+        if (sourceParameterLocalType(types[parameter], modes[parameter]) < 0) {
+          return invalid;
+        }
+
+        offset += 1;
+      }
+
+      set(order, row, row);
+      set(ranks, rank, ranks[rank] + 1);
+      names += length;
+      parameters += arity;
+      row += 1;
     }
 
-    return false;
+    return new ImportedSourceCallTargetPlan(count, parameters, names, true);
   }
 
-  private boolean sameIdentity(borrow byteview identities, long left, long right) {
-    long offset = 0;
-    while (offset < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      if (
-        identities[left * IDENTITY_BYTES + offset] != identities[right * IDENTITY_BYTES + offset]
-      ) {
-        return false;
+  private long compare(
+    long left,
+    long right,
+    borrow mut words dependencies,
+    borrow byteview identities
+  ) {
+    long a = dependencies[TARGETS + left] * IDENTITY;
+    long b = dependencies[TARGETS + right] * IDENTITY;
+    long index = 0;
+    while (index < IDENTITY) limit IDENTITY {
+      long difference = identities[a + index] - identities[b + index];
+      if (difference != 0) {
+        return difference;
       }
 
-      offset += 1;
+      index += 1;
+    }
+
+    return 0;
+  }
+
+  // Merge by identity alone. Two equal keys must meet at a merge even
+  // when the corresponding products came from different imports.
+  private boolean merge(
+    long start,
+    long middle,
+    long end,
+    borrow mut words dependencies,
+    borrow byteview identities,
+    borrow mut words order,
+    borrow mut words work
+  ) {
+    long left = start;
+    long right = middle;
+    long row = start;
+    while (row < end) limit TARGETS {
+      boolean takeLeft = end == right;
+      if (left < middle) {
+        if (right < end) {
+          long difference = compare(order[left], order[right], dependencies, identities);
+          if (difference == 0) {
+            return false;
+          }
+
+          takeLeft = difference < 0;
+        }
+      }
+
+      if (takeLeft) {
+        set(work, row, order[left]);
+        left += 1;
+      } else {
+        set(work, row, order[right]);
+        right += 1;
+      }
+
+      row += 1;
+    }
+
+    row = start;
+    while (row < end) limit TARGETS {
+      set(order, row, work[row]);
+      row += 1;
     }
 
     return true;
   }
 
-  private long nextProduct(
-    long dependencyCount,
-    borrow mut words dependencyRows,
-    borrow mut words selected,
-    borrow byteview callableIdentities
+  private boolean rankTargets(
+    long count,
+    borrow mut words dependencies,
+    borrow byteview identities,
+    borrow mut words order,
+    borrow mut words work,
+    borrow mut words ranks
   ) {
-    long chosen = -1;
-    long product = 0;
-    while (product < dependencyCount) limit CALLABLE_COUNT_LIMIT {
-      if (selected[product] == 0) {
-        long callable = dependencyRows[4096 + product];
-        if (-1 < callable) {
-          if (chosen < 0) {
-            chosen = product;
-          } else {
-            long chosenRank = dependencyRows[chosen];
-            long candidateRank = dependencyRows[product];
-            long chosenCallable = dependencyRows[4096 + chosen];
-            if (candidateRank < chosenRank) {
-              chosen = product;
-            } else {
-              if (candidateRank == chosenRank) {
-                if (identityBefore(callableIdentities, callable, chosenCallable)) {
-                  chosen = product;
-                }
-              }
-            }
-          }
+    long width = 1;
+    while (width < count) limit 12 {
+      long start = 0;
+      while (start + width < count) limit TARGETS {
+        long end = start + width * 2;
+        if (count < end) {
+          end = count;
         }
+
+        if (
+          merge(start, start + width, end, dependencies, identities, order, work) == false
+        ) {
+          return false;
+        }
+
+        start = end;
       }
 
-      product += 1;
+      width += width;
     }
 
-    return chosen;
+    // Reserve a contiguous run for each header rank. Inserting into each
+    // run in identity order preserves the secondary key without a second sort.
+    long rank = 0;
+    long cursor = 0;
+    while (rank < RANKS) limit RANKS {
+      long size = ranks[rank];
+      set(ranks, rank, cursor);
+      cursor += size;
+      rank += 1;
+    }
+
+    long row = 0;
+    while (row < count) limit TARGETS {
+      long product = order[row];
+      long owner = dependencies[product];
+      set(work, ranks[owner], product);
+      set(ranks, owner, ranks[owner] + 1);
+      row += 1;
+    }
+
+    return true;
   }
 
-  /// Copies names, signatures, effects, and identities in semantic dependency order.
+  private void publish(
+    long count,
+    borrow mut words order,
+    borrow mut words dependencies,
+    borrow byteview names,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words first,
+    borrow mut words arities,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow mut words types,
+    borrow mut words modes,
+    borrow byteview identities,
+    borrow mut words targets,
+    borrow mut words parameters,
+    borrow mut bytes outputNames,
+    borrow mut bytes outputIdentities
+  ) {
+    long name = 0;
+    long parameter = 0;
+    long row = 0;
+    while (row < count) limit TARGETS {
+      long product = order[row];
+      long callable = dependencies[TARGETS + product];
+      long length = lengths[callable];
+      long arity = arities[callable];
+      set(targets, row, callable);
+      set(targets, TARGETS + row, dependencies[product]);
+      set(targets, 8192 + row, name);
+      set(targets, 12288 + row, length);
+      set(targets, 16384 + row, parameter);
+      set(targets, 20480 + row, arity);
+      set(targets, 24576 + row, results[callable]);
+      set(targets, 28672 + row, effects[callable]);
+
+      copyTargetBytes(names, starts[callable], length, outputNames, name);
+      copyTargetBytes(
+        identities,
+        callable * IDENTITY,
+        IDENTITY,
+        outputIdentities,
+        row * IDENTITY
+      );
+      name += length;
+
+      long offset = 0;
+      while (offset < arity) limit SOURCE_CALL_ARITY_LIMIT {
+        long source = first[callable] + offset;
+        long mode = modes[source];
+        set(parameters, parameter, sourceParameterLocalType(types[source], mode));
+        set(parameters, PARAMETERS + parameter, mode);
+        parameter += 1;
+        offset += 1;
+      }
+
+      row += 1;
+    }
+  }
+
+  /// Validate all dependency rows and signature windows before writing
+  /// the first name. Only row numbers and rank cursors need scratch space.
   public ImportedSourceCallTargetPlan materializeImportedSourceCallTargets(
     long dependencyCount,
     borrow mut words dependencyRows,
@@ -143,213 +342,71 @@ classical class ImportedSourceCallTargets {
     borrow mut bytes targetIdentities
   ) {
     assert(-1 < dependencyCount);
-    assert(dependencyCount < CALLABLE_COUNT_LIMIT + 1);
-    assert(bufferLength(dependencyRows) == DEPENDENCY_ROWS);
-    assert(bufferLength(callableNameStarts) == CALLABLE_COUNT_LIMIT);
-    assert(bufferLength(callableNameLengths) == CALLABLE_COUNT_LIMIT);
-    assert(bufferLength(callableFirstParameters) == CALLABLE_COUNT_LIMIT);
-    assert(bufferLength(callableParameterCounts) == CALLABLE_COUNT_LIMIT);
-    assert(bufferLength(callableResultTypes) == CALLABLE_COUNT_LIMIT);
-    assert(bufferLength(callableEffects) == CALLABLE_COUNT_LIMIT);
-    assert(bufferLength(parameterTypes) == PARAMETER_COUNT_LIMIT);
-    assert(bufferLength(parameterModes) == PARAMETER_COUNT_LIMIT);
-    assert(bufferLength(callableIdentities) == 131072);
-    assert(bufferLength(targetRows) == TARGET_ROWS);
-    assert(bufferLength(targetParameterRows) == 32768);
-    assert(bufferLength(targetNames) == NAME_BYTES_LIMIT);
-    assert(bufferLength(targetIdentities) == 131072);
+    assert(dependencyCount < TARGETS + 1);
+    assert(bufferLength(dependencyRows) == 2 * TARGETS);
+    assert(bufferLength(callableNameStarts) == TARGETS);
+    assert(bufferLength(callableNameLengths) == TARGETS);
+    assert(bufferLength(callableFirstParameters) == TARGETS);
+    assert(bufferLength(callableParameterCounts) == TARGETS);
+    assert(bufferLength(callableResultTypes) == TARGETS);
+    assert(bufferLength(callableEffects) == TARGETS);
+    assert(bufferLength(parameterTypes) == PARAMETERS);
+    assert(bufferLength(parameterModes) == PARAMETERS);
+    assert(bufferLength(callableIdentities) == IDENTITY * TARGETS);
+    assert(bufferLength(targetRows) == 8 * TARGETS);
+    assert(bufferLength(targetParameterRows) == 2 * PARAMETERS);
+    assert(bufferLength(targetNames) == 256 * TARGETS);
+    assert(bufferLength(targetIdentities) == IDENTITY * TARGETS);
 
-    region staging = new region(/* bytes= */ 1736704, /* allocations= */ 5);
-    words stagedTargets = allocate(staging, TARGET_ROWS);
-    words stagedParameters = allocate(staging, /* length= */ 32768);
-    words selected = allocate(staging, CALLABLE_COUNT_LIMIT);
-    bytes stagedNames = allocateBytes(staging, NAME_BYTES_LIMIT);
-    bytes stagedIdentities = allocateBytes(staging, /* length= */ 131072);
-    boolean valid = true;
-    long checked = 0;
-    while (checked < dependencyCount) limit CALLABLE_COUNT_LIMIT {
-      long checkedCallable = dependencyRows[4096 + checked];
-      if (checkedCallable < 0) {
-        valid = false;
-      } else {
-        if (CALLABLE_COUNT_LIMIT - 1 < checkedCallable) {
-          valid = false;
-        } else {
-          long checkedNameStart = callableNameStarts[checkedCallable];
-          long checkedNameLength = callableNameLengths[checkedCallable];
-          long checkedFirstParameter = callableFirstParameters[checkedCallable];
-          long checkedParameterCount = callableParameterCounts[checkedCallable];
-          if (checkedNameStart < 0) {
-            valid = false;
-          }
-
-          if (checkedNameLength < 1) {
-            valid = false;
-          }
-
-          if (256 < checkedNameLength) {
-            valid = false;
-          }
-
-          if (bufferLength(callableNames) - checkedNameLength < checkedNameStart) {
-            valid = false;
-          }
-
-          if (checkedFirstParameter < 0) {
-            valid = false;
-          }
-
-          if (checkedParameterCount < 0) {
-            valid = false;
-          }
-
-          if (64 < checkedParameterCount) {
-            valid = false;
-          }
-
-          if (PARAMETER_COUNT_LIMIT - checkedParameterCount < checkedFirstParameter) {
-            valid = false;
-          }
-
-          long prior = 0;
-          while (prior < checked) limit CALLABLE_COUNT_LIMIT {
-            long priorCallable = dependencyRows[4096 + prior];
-            if (-1 < priorCallable) {
-              if (sameIdentity(callableIdentities, checkedCallable, priorCallable)) {
-                valid = false;
-              }
-            }
-
-            prior += 1;
-          }
-        }
-      }
-
-      checked += 1;
-    }
-
-    long nameCursor = 0;
-    long parameterCursor = 0;
-    long target = 0;
-    while (target < dependencyCount) limit CALLABLE_COUNT_LIMIT {
-      long product = nextProduct(dependencyCount, dependencyRows, selected, callableIdentities);
-      if (product < 0) {
-        valid = false;
-        target = dependencyCount;
-      } else {
-        long callable = dependencyRows[4096 + product];
-        long nameStart = callableNameStarts[callable];
-        long nameLength = callableNameLengths[callable];
-        long firstParameter = callableFirstParameters[callable];
-        long parameterCount = callableParameterCounts[callable];
-        if (NAME_BYTES_LIMIT - nameCursor < nameLength) {
-          valid = false;
-        }
-
-        if (PARAMETER_COUNT_LIMIT - parameterCursor < parameterCount) {
-          valid = false;
-        }
-
-        if (valid) {
-          set(selected, product, 1);
-          set(stagedTargets, target, callable);
-          set(stagedTargets, 4096 + target, dependencyRows[product]);
-          set(stagedTargets, 8192 + target, nameCursor);
-          set(stagedTargets, 12288 + target, nameLength);
-          set(stagedTargets, 16384 + target, parameterCursor);
-          set(stagedTargets, 20480 + target, parameterCount);
-          set(stagedTargets, 24576 + target, callableResultTypes[callable]);
-          set(stagedTargets, 28672 + target, callableEffects[callable]);
-          long nameByte = 0;
-          while (nameByte < nameLength) limit 256 {
-            setByte(stagedNames, nameCursor, callableNames[nameStart + nameByte]);
-            nameCursor += 1;
-            nameByte += 1;
-          }
-
-          long identityByte = 0;
-          while (identityByte < IDENTITY_BYTES) limit IDENTITY_BYTES {
-            setByte(
-              stagedIdentities,
-              target * IDENTITY_BYTES + identityByte,
-              callableIdentities[callable * IDENTITY_BYTES + identityByte]
-            );
-            identityByte += 1;
-          }
-
-          long parameter = 0;
-          while (parameter < parameterCount) limit 64 {
-            long mode = parameterModes[firstParameter + parameter];
-            long type = localParameterType(parameterTypes[firstParameter + parameter], mode);
-            if (type < 0) {
-              valid = false;
-            }
-
-            set(stagedParameters, parameterCursor, type);
-            set(stagedParameters, 16384 + parameterCursor, mode);
-            parameterCursor += 1;
-            parameter += 1;
-          }
-        }
-
-        target += 1;
-      }
-    }
-
-    if (valid) {
-      long column = 0;
-      while (column < 8) limit 8 {
-        long targetPublishRow = 0;
-        while (targetPublishRow < target) limit CALLABLE_COUNT_LIMIT {
-          set(
-            targetRows,
-            column * CALLABLE_COUNT_LIMIT + targetPublishRow,
-            stagedTargets[column * CALLABLE_COUNT_LIMIT + targetPublishRow]
-          );
-          targetPublishRow += 1;
-        }
-
-        column += 1;
-      }
-
-      column = 0;
-      while (column < 2) limit 2 {
-        long parameterPublishRow = 0;
-        while (parameterPublishRow < parameterCursor) limit PARAMETER_COUNT_LIMIT {
-          set(
-            targetParameterRows,
-            column * PARAMETER_COUNT_LIMIT + parameterPublishRow,
-            stagedParameters[column * PARAMETER_COUNT_LIMIT + parameterPublishRow]
-          );
-          parameterPublishRow += 1;
-        }
-
-        column += 1;
-      }
-
-      long publishedNameByte = 0;
-      while (publishedNameByte < nameCursor) limit NAME_BYTES_LIMIT {
-        setByte(targetNames, publishedNameByte, stagedNames[publishedNameByte]);
-        publishedNameByte += 1;
-      }
-
-      long publishedIdentityByte = 0;
-      while (publishedIdentityByte < dependencyCount * IDENTITY_BYTES) limit 131072 {
-        setByte(
-          targetIdentities,
-          publishedIdentityByte,
-          stagedIdentities[publishedIdentityByte]
+    region arena = new region(/* bytes= */ ORDER_BYTES, /* allocations= */ 3);
+    words order = allocate(arena, TARGETS);
+    words work = allocate(arena, TARGETS);
+    words ranks = allocate(arena, RANKS);
+    ImportedSourceCallTargetPlan plan = measure(
+      dependencyCount,
+      dependencyRows,
+      bufferLength(callableNames),
+      callableNameStarts,
+      callableNameLengths,
+      callableFirstParameters,
+      callableParameterCounts,
+      parameterTypes,
+      parameterModes,
+      order,
+      ranks
+    );
+    if (plan.valid) {
+      if (
+        rankTargets(dependencyCount, dependencyRows, callableIdentities, order, work, ranks)
+      ) {
+        publish(
+          dependencyCount,
+          work,
+          dependencyRows,
+          callableNames,
+          callableNameStarts,
+          callableNameLengths,
+          callableFirstParameters,
+          callableParameterCounts,
+          callableResultTypes,
+          callableEffects,
+          parameterTypes,
+          parameterModes,
+          callableIdentities,
+          targetRows,
+          targetParameterRows,
+          targetNames,
+          targetIdentities
         );
-        publishedIdentityByte += 1;
+      } else {
+        plan = new ImportedSourceCallTargetPlan(0, 0, 0, false);
       }
     }
 
-    drop(stagedIdentities);
-    drop(stagedNames);
-    drop(selected);
-    drop(stagedParameters);
-    drop(stagedTargets);
-    drop(staging);
-    return new ImportedSourceCallTargetPlan(dependencyCount, parameterCursor, nameCursor, valid);
+    drop(ranks);
+    drop(work);
+    drop(order);
+    drop(arena);
+    return plan;
   }
 }

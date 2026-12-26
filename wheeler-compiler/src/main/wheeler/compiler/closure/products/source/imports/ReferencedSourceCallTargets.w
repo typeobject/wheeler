@@ -1,15 +1,18 @@
-//! Retains only imported targets referenced by resolved source calls.
+//! Compacts called imports after the local target prefix.
 
 module wheeler.compiler.closure.referenced_source_call_targets;
 
-classical class ReferencedSourceCallTargets {
-  private const long CALL_COUNT_LIMIT = 256;
-  private const long CALL_ROWS = 1024;
-  private const long IDENTITY_BYTES = 32;
-  private const long PARAMETER_COUNT_LIMIT = 16384;
-  private const long TARGET_COUNT_LIMIT = 4096;
+import wheeler.compiler.closure.source_call_argument_layouts;
+import wheeler.compiler.closure.source_call_target_table;
 
-  /// Reports the remapped dense target and parameter extents.
+classical class ReferencedSourceCallTargets {
+  private const long CALLS = SOURCE_CALL_COUNT_LIMIT;
+  private const long TARGETS = 4096;
+  private const long PARAMETERS = 16384;
+  private const long IDENTITY = 32;
+  private const long MAP_BYTES = TARGETS * 8;
+
+  /// Reports the remapped target and parameter extents.
   public record ReferencedSourceCallTargetPlan(
     long targetCount,
     long importedCount,
@@ -17,20 +20,143 @@ classical class ReferencedSourceCallTargets {
     boolean valid
   ) {}
 
-  private boolean referencedTarget(long target, long callCount, borrow mut words sourceCalls) {
+  // Validate all call rows before using a target as an index. Multiple
+  // calls to the same import must select a single descriptor.
+  private boolean select(
+    long targets,
+    long count,
+    borrow mut words calls,
+    borrow mut words arities,
+    borrow mut words map
+  ) {
     long call = 0;
-    while (call < callCount) limit CALL_COUNT_LIMIT {
-      if (sourceCalls[768 + call] == target) {
-        return true;
+    while (call < count) limit CALLS {
+      long target = calls[3 * CALLS + call];
+      if (target < 0) {
+        return false;
       }
 
+      if (targets - 1 < target) {
+        return false;
+      }
+
+      if (calls[2 * CALLS + call] != arities[target]) {
+        return false;
+      }
+
+      if (targetNameValid(calls[call], calls[CALLS + call], 32768) == false) {
+        return false;
+      }
+
+      set(map, target, 1);
       call += 1;
     }
 
-    return false;
+    return true;
   }
 
-  /// Remaps calls and copies local plus referenced imported signature products atomically.
+  private ReferencedSourceCallTargetPlan planTargets(
+    long locals,
+    long imports,
+    long count,
+    borrow mut words calls,
+    borrow mut words first,
+    borrow mut words arities,
+    borrow mut words types,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow mut words map
+  ) {
+    ReferencedSourceCallTargetPlan invalid = new ReferencedSourceCallTargetPlan(0, 0, 0, false);
+    if (select(locals + imports, count, calls, arities, map) == false) {
+      return invalid;
+    }
+
+    // Visit the source table once in semantic order. A one-based index
+    // leaves zero available for an import that no call mentions.
+    long targets = 0;
+    long parameters = 0;
+    long row = 0;
+    while (row < locals + imports) limit TARGETS {
+      if (row < locals) {
+        set(map, row, 1);
+      }
+
+      if (map[row] != 0) {
+        long start = first[row];
+        long arity = arities[row];
+        if (
+          targetSignatureValid(results[row], effects[row], start, arity, parameters, types) == false
+        ) {
+          return invalid;
+        }
+
+        parameters += arity;
+        targets += 1;
+        set(map, row, targets);
+      }
+
+      row += 1;
+    }
+
+    return new ReferencedSourceCallTargetPlan(targets, targets - locals, parameters, true);
+  }
+
+  private void publish(
+    long targets,
+    long count,
+    borrow mut words map,
+    borrow mut words calls,
+    borrow mut words first,
+    borrow mut words arities,
+    borrow mut words types,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow byteview identities,
+    borrow mut words outputCalls,
+    borrow mut words outputFirst,
+    borrow mut words outputCounts,
+    borrow mut words outputTypes,
+    borrow mut words outputResults,
+    borrow mut words outputEffects,
+    borrow mut bytes outputIdentities
+  ) {
+    long cursor = 0;
+    long row = 0;
+    while (row < targets) limit TARGETS {
+      long target = map[row] - 1;
+      if (-1 < target) {
+        long arity = arities[row];
+        set(outputFirst, target, cursor);
+        set(outputCounts, target, arity);
+        set(outputResults, target, results[row]);
+        set(outputEffects, target, effects[row]);
+        copyTargetTypes(types, first[row], arity, outputTypes, cursor);
+        copyTargetBytes(
+          identities,
+          row * IDENTITY,
+          IDENTITY,
+          outputIdentities,
+          target * IDENTITY
+        );
+        cursor += arity;
+      }
+
+      row += 1;
+    }
+
+    long call = 0;
+    while (call < count) limit CALLS {
+      long targetRow = 3 * CALLS + call;
+      set(outputCalls, call, calls[call]);
+      set(outputCalls, CALLS + call, calls[CALLS + call]);
+      set(outputCalls, 2 * CALLS + call, calls[2 * CALLS + call]);
+      set(outputCalls, targetRow, map[calls[targetRow]] - 1);
+      call += 1;
+    }
+  }
+
+  /// Publish only after every call and every selected signature fits.
   public ReferencedSourceCallTargetPlan materializeReferencedSourceCallTargets(
     long localCount,
     long importedCount,
@@ -53,186 +179,62 @@ classical class ReferencedSourceCallTargets {
     assert(-1 < localCount);
     assert(localCount < 65);
     assert(-1 < importedCount);
-    assert(importedCount < TARGET_COUNT_LIMIT - localCount + 1);
+    assert(importedCount < TARGETS - localCount + 1);
     assert(-1 < callCount);
-    assert(callCount < CALL_COUNT_LIMIT + 1);
-    assert(bufferLength(sourceCalls) == CALL_ROWS);
-    assert(bufferLength(sourceParameterStarts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(sourceParameterCounts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(sourceParameterTypes) == PARAMETER_COUNT_LIMIT);
-    assert(bufferLength(sourceResultTypes) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(sourceEffects) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(sourceIdentities) == 131072);
-    assert(bufferLength(targetCalls) == CALL_ROWS);
-    assert(bufferLength(targetParameterStarts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetParameterCounts) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetParameterTypes) == PARAMETER_COUNT_LIMIT);
-    assert(bufferLength(targetResultTypes) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetEffects) == TARGET_COUNT_LIMIT);
-    assert(bufferLength(targetIdentities) == 131072);
+    assert(callCount < CALLS + 1);
+    assert(bufferLength(sourceCalls) == 4 * CALLS);
+    assert(bufferLength(sourceParameterStarts) == TARGETS);
+    assert(bufferLength(sourceParameterCounts) == TARGETS);
+    assert(bufferLength(sourceParameterTypes) == PARAMETERS);
+    assert(bufferLength(sourceResultTypes) == TARGETS);
+    assert(bufferLength(sourceEffects) == TARGETS);
+    assert(bufferLength(sourceIdentities) == TARGETS * IDENTITY);
+    assert(bufferLength(targetCalls) == 4 * CALLS);
+    assert(bufferLength(targetParameterStarts) == TARGETS);
+    assert(bufferLength(targetParameterCounts) == TARGETS);
+    assert(bufferLength(targetParameterTypes) == PARAMETERS);
+    assert(bufferLength(targetResultTypes) == TARGETS);
+    assert(bufferLength(targetEffects) == TARGETS);
+    assert(bufferLength(targetIdentities) == TARGETS * IDENTITY);
 
-    region staging = new region(/* bytes= */ 434176, /* allocations= */ 8);
-    words stagedCalls = allocate(staging, CALL_ROWS);
-    words stagedParameterStarts = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedParameterCounts = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedParameterTypes = allocate(staging, PARAMETER_COUNT_LIMIT);
-    words stagedResultTypes = allocate(staging, TARGET_COUNT_LIMIT);
-    words stagedEffects = allocate(staging, TARGET_COUNT_LIMIT);
-    bytes stagedIdentities = allocateBytes(staging, /* length= */ 131072);
-    words remap = allocate(staging, TARGET_COUNT_LIMIT);
-    boolean valid = true;
-    long parameterCursor = 0;
-    long retainedImported = 0;
-    long sourceTarget = 0;
-    while (sourceTarget < localCount + importedCount) limit TARGET_COUNT_LIMIT {
-      boolean retain = sourceTarget < localCount;
-      if (localCount < sourceTarget + 1) {
-        retain = referencedTarget(sourceTarget, callCount, sourceCalls);
-      }
-
-      if (retain) {
-        long target = sourceTarget;
-        if (localCount < sourceTarget + 1) {
-          target = localCount + retainedImported;
-          retainedImported += 1;
-        }
-
-        set(remap, sourceTarget, target + 1);
-        long firstParameter = sourceParameterStarts[sourceTarget];
-        long parameterCount = sourceParameterCounts[sourceTarget];
-        if (firstParameter < 0) {
-          valid = false;
-        }
-
-        if (parameterCount < 0) {
-          valid = false;
-        }
-
-        if (64 < parameterCount) {
-          valid = false;
-        }
-
-        if (PARAMETER_COUNT_LIMIT - parameterCount < firstParameter) {
-          valid = false;
-        }
-
-        if (PARAMETER_COUNT_LIMIT - parameterCursor < parameterCount) {
-          valid = false;
-        }
-
-        if (valid) {
-          set(stagedParameterStarts, target, parameterCursor);
-          set(stagedParameterCounts, target, parameterCount);
-          set(stagedResultTypes, target, sourceResultTypes[sourceTarget]);
-          set(stagedEffects, target, sourceEffects[sourceTarget]);
-          long parameter = 0;
-          while (parameter < parameterCount) limit 64 {
-            set(
-              stagedParameterTypes,
-              parameterCursor,
-              sourceParameterTypes[firstParameter + parameter]
-            );
-            parameterCursor += 1;
-            parameter += 1;
-          }
-
-          long identityByte = 0;
-          while (identityByte < IDENTITY_BYTES) limit IDENTITY_BYTES {
-            setByte(
-              stagedIdentities,
-              target * IDENTITY_BYTES + identityByte,
-              sourceIdentities[sourceTarget * IDENTITY_BYTES + identityByte]
-            );
-            identityByte += 1;
-          }
-        }
-      }
-
-      sourceTarget += 1;
-    }
-
-    long call = 0;
-    while (call < callCount) limit CALL_COUNT_LIMIT {
-      long callSourceTarget = sourceCalls[768 + call];
-      if (callSourceTarget < 0) {
-        valid = false;
-      } else {
-        if (localCount + importedCount - 1 < callSourceTarget) {
-          valid = false;
-        } else {
-          long mapped = remap[callSourceTarget] - 1;
-          if (mapped < 0) {
-            valid = false;
-          } else {
-            set(stagedCalls, call, sourceCalls[call]);
-            set(stagedCalls, 256 + call, sourceCalls[256 + call]);
-            set(stagedCalls, 512 + call, sourceCalls[512 + call]);
-            set(stagedCalls, 768 + call, mapped);
-          }
-        }
-      }
-
-      call += 1;
-    }
-
-    if (valid) {
-      long column = 0;
-      while (column < 4) limit 4 {
-        long callRow = 0;
-        while (callRow < callCount) limit CALL_COUNT_LIMIT {
-          set(
-            targetCalls,
-            column * CALL_COUNT_LIMIT + callRow,
-            stagedCalls[column * CALL_COUNT_LIMIT + callRow]
-          );
-          callRow += 1;
-        }
-
-        column += 1;
-      }
-
-      long retainedTargetCount = localCount + retainedImported;
-      long row = 0;
-      while (row < retainedTargetCount) limit TARGET_COUNT_LIMIT {
-        set(targetParameterStarts, row, stagedParameterStarts[row]);
-        set(targetParameterCounts, row, stagedParameterCounts[row]);
-        set(targetResultTypes, row, stagedResultTypes[row]);
-        set(targetEffects, row, stagedEffects[row]);
-        row += 1;
-      }
-
-      row = 0;
-      while (row < parameterCursor) limit PARAMETER_COUNT_LIMIT {
-        set(targetParameterTypes, row, stagedParameterTypes[row]);
-        row += 1;
-      }
-
-      long publishedIdentityByte = 0;
-      while (publishedIdentityByte < (localCount + retainedImported)
-        * IDENTITY_BYTES) limit 131072 {
-        setByte(
-          targetIdentities,
-          publishedIdentityByte,
-          stagedIdentities[publishedIdentityByte]
-        );
-        publishedIdentityByte += 1;
-      }
-    }
-
-    drop(remap);
-    drop(stagedIdentities);
-    drop(stagedEffects);
-    drop(stagedResultTypes);
-    drop(stagedParameterTypes);
-    drop(stagedParameterCounts);
-    drop(stagedParameterStarts);
-    drop(stagedCalls);
-    drop(staging);
-    return new ReferencedSourceCallTargetPlan(
-      localCount + retainedImported,
-      retainedImported,
-      parameterCursor,
-      valid
+    region arena = new region(/* bytes= */ MAP_BYTES, /* allocations= */ 1);
+    words map = allocate(arena, TARGETS);
+    ReferencedSourceCallTargetPlan plan = planTargets(
+      localCount,
+      importedCount,
+      callCount,
+      sourceCalls,
+      sourceParameterStarts,
+      sourceParameterCounts,
+      sourceParameterTypes,
+      sourceResultTypes,
+      sourceEffects,
+      map
     );
+    if (plan.valid) {
+      publish(
+        localCount + importedCount,
+        callCount,
+        map,
+        sourceCalls,
+        sourceParameterStarts,
+        sourceParameterCounts,
+        sourceParameterTypes,
+        sourceResultTypes,
+        sourceEffects,
+        sourceIdentities,
+        targetCalls,
+        targetParameterStarts,
+        targetParameterCounts,
+        targetParameterTypes,
+        targetResultTypes,
+        targetEffects,
+        targetIdentities
+      );
+    }
+
+    drop(map);
+    drop(arena);
+    return plan;
   }
 }
