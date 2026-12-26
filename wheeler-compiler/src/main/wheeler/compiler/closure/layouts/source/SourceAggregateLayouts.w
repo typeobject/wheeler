@@ -63,7 +63,8 @@ classical class SourceAggregateLayouts {
     drop(scratch);
   }
 
-  private long aggregateTypeTag(long kind) {
+  /// Local and linked types use the same kind tag above their descriptor ID.
+  public long aggregateTypeTag(long kind) {
     if (kind == 1) {
       return TYPE_RECORD;
     }

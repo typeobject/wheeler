@@ -4,12 +4,14 @@ module wheeler.compiler.closure.executable_layouts;
 
 import wheeler.compiler.closure.aggregate_descriptor_rows;
 import wheeler.compiler.closure.counted_aggregate_layouts;
+import wheeler.compiler.closure.executable_types;
 import wheeler.compiler.closure.imported_nominal_products;
 import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.closure.source_aggregate_products;
 import wheeler.compiler.closure.source_aggregate_strings;
 import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
+import wheeler.compiler.module_linker;
 import wheeler.compiler.type_codes;
 
 classical class ExecutableLayouts {
@@ -109,21 +111,90 @@ classical class ExecutableLayouts {
       row += 1;
     }
 
-    // Only structural arrays can follow the named prefix. Their unnamed
-    // element has no declaration in the string table.
+    // A sequence follows the named prefix. Its element has no name row.
     row = named;
     while (row < plan.aggregateCount) limit LOCAL_AGGREGATES {
-      assert(aggregates[row] == 2);
+      if (aggregates[row] != 2) {
+        assert(aggregates[row] == 3);
+      }
+
       assert(0 < aggregates[640 + row]);
       assert(aggregates[640 + row] < TYPE_DONE + 1);
       row += 1;
     }
   }
 
-  // The local pass has already resolved every bare local name. A
-  // qualified self reference still needs that same lookup. All other
-  // references must select one public row from the direct imports.
-  private void bindFields(
+  // A bare name searches this module first. A self qualifier stops there.
+  // Other qualifiers select a direct import even when a local type has
+  // the same spelling.
+  private long bindName(
+    Scope scope,
+    long first,
+    long end,
+    borrow utf8 source,
+    borrow byteview archive,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words targets,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words candidates,
+    borrow mut words aggregates,
+    borrow mut words bases,
+    borrow mut words nameStarts,
+    borrow mut words nameLengths,
+    borrow byteview names,
+    borrow mut words local
+  ) {
+    long rank = nominalReferenceRank(
+      archive,
+      scope.sourceStart,
+      starts,
+      lengths,
+      first,
+      end,
+      scope.owner,
+      scope.firstImport,
+      scope.importCount,
+      targets,
+      moduleStarts,
+      moduleLengths
+    );
+    long start = starts[end - 1];
+    long size = lengths[end - 1];
+    if (rank < 0) {
+      assert(LOCAL_NOMINAL - 1 < rank);
+      long row = localAggregateRow(source, start, size, scope.named, local);
+      if (-1 < row) {
+        return scope.firstRow + row;
+      }
+
+      assert(row == -1);
+      assert(rank == BARE_NOMINAL);
+    }
+
+    ImportedNominalResolution target = resolveImportedNominalProduct(
+      archive,
+      scope.sourceStart + start,
+      size,
+      names,
+      rank,
+      scope.candidates,
+      candidates,
+      aggregates,
+      bases,
+      nameStarts,
+      nameLengths,
+      /* expectedKind= */ 0
+    );
+    assert(target.valid);
+    assert(target.aggregateRow < scope.firstRow);
+    return target.aggregateRow;
+  }
+
+  // The two sets of uses share one scope. A field keeps a local row or
+  // an import marker. A signature always takes a closure row.
+  private void bindNames(
     Scope scope,
     borrow utf8 source,
     borrow byteview archive,
@@ -140,61 +211,78 @@ classical class ExecutableLayouts {
     borrow byteview names,
     borrow mut words local,
     long count,
-    borrow mut words members
+    borrow mut words members,
+    borrow mut words uses
   ) {
-    long next = 0;
-    while (next < count) limit LOCAL_MEMBERS {
-      long field = next;
-      next += 1;
+    long field = 0;
+    while (field < count) limit LOCAL_MEMBERS {
       long form = members[1536 + field];
-      if (form < PENDING_FIELD) {
-        continue;
+      if (PENDING_FIELD - 1 < form) {
+        long target = bindName(
+          scope,
+          form - PENDING_FIELD,
+          members[1792 + field],
+          source,
+          archive,
+          starts,
+          lengths,
+          targets,
+          moduleStarts,
+          moduleLengths,
+          candidates,
+          aggregates,
+          bases,
+          nameStarts,
+          nameLengths,
+          names,
+          local
+        );
+        if (target < scope.firstRow) {
+          set(members, 1536 + field, IMPORTED_FIELD);
+          set(members, 1792 + field, target);
+        } else {
+          set(members, 1536 + field, 1);
+          set(members, 1792 + field, target - scope.firstRow);
+        }
       }
 
-      long end = members[1792 + field];
-      long rank = nominalReferenceRank(
-        archive,
-        scope.sourceStart,
-        starts,
-        lengths,
-        form - PENDING_FIELD,
-        end,
-        scope.owner,
-        scope.firstImport,
-        scope.importCount,
-        targets,
-        moduleStarts,
-        moduleLengths
-      );
-      long start = starts[end - 1];
-      long size = lengths[end - 1];
-      if (rank == LOCAL_NOMINAL) {
-        long row = localAggregateRow(source, start, size, scope.named, local);
-        assert(-1 < row);
-        set(members, 1536 + field, 1);
-        set(members, 1792 + field, row);
-        continue;
+      field += 1;
+    }
+
+    long row = uses[scope.owner];
+    while (row < uses[TYPE_USE_END + scope.owner]) limit MAX_COMPILER_TOKENS {
+      long end = uses[TYPE_USE_LIMIT + row];
+      if (-1 < end) {
+        long selected = bindName(
+          scope,
+          uses[TYPE_USE_START + row],
+          end,
+          source,
+          archive,
+          starts,
+          lengths,
+          targets,
+          moduleStarts,
+          moduleLengths,
+          candidates,
+          aggregates,
+          bases,
+          nameStarts,
+          nameLengths,
+          names,
+          local
+        );
+        if (scope.firstRow - 1 < selected) {
+          if (uses[TYPE_USE_PUBLIC + row] == 1) {
+            assert(local[448 + selected - scope.firstRow] == 1);
+          }
+        }
+
+        set(uses, TYPE_USE_START + row, selected);
+        set(uses, TYPE_USE_LIMIT + row, -1);
       }
 
-      assert(LOCAL_NOMINAL < rank);
-      ImportedNominalResolution target = resolveImportedNominalProduct(
-        archive,
-        scope.sourceStart + start,
-        size,
-        names,
-        rank,
-        scope.candidates,
-        candidates,
-        aggregates,
-        bases,
-        nameStarts,
-        nameLengths,
-        /* expectedKind= */ 0
-      );
-      assert(target.valid);
-      assert(target.aggregateRow < scope.firstRow);
-      set(members, 1536 + field, IMPORTED_FIELD);
-      set(members, 1792 + field, target.aggregateRow);
+      row += 1;
     }
   }
 
@@ -216,7 +304,8 @@ classical class ExecutableLayouts {
     borrow mut words arms,
     borrow mut words fields,
     borrow mut words starts,
-    borrow mut words lengths
+    borrow mut words lengths,
+    borrow mut words uses
   ) {
     region arena = new region(/* bytes= */ SCAN_BYTES, /* allocations= */ 6);
     words aggregates = allocate(arena, DESCRIPTORS);
@@ -225,9 +314,10 @@ classical class ExecutableLayouts {
     words kinds = allocate(arena, MAX_COMPILER_TOKENS);
     words tokenStarts = allocate(arena, MAX_COMPILER_TOKENS);
     words tokenLengths = allocate(arena, MAX_COMPILER_TOKENS);
-    SourceAggregateProductPlan plan = stageSourceAggregateProducts(
+    long tokens = scanSemanticTokens(source, kinds, tokenStarts, tokenLengths);
+    SourceAggregateProductPlan named = stageSourceDeclarations(
       source,
-      /* allowImports= */ true,
+      tokens,
       kinds,
       tokenStarts,
       tokenLengths,
@@ -235,10 +325,31 @@ classical class ExecutableLayouts {
       cases,
       members
     );
+    assert(named.valid);
+    assert(named.aggregateCount == scope.named);
+    long count = stageSignatureShapes(
+      source,
+      scope.sourceStart,
+      scope.owner,
+      scope.firstRow,
+      named,
+      tokens,
+      kinds,
+      tokenStarts,
+      tokenLengths,
+      aggregates,
+      members,
+      uses
+    );
     drop(kinds);
-    assert(plan.valid);
-    assert(plan.aggregateCount < MAX_AGGREGATES - scope.firstRow + 1);
-    bindFields(
+    assert(count < MAX_AGGREGATES - scope.firstRow + 1);
+    SourceAggregateProductPlan plan = new SourceAggregateProductPlan(
+      count,
+      named.caseCount,
+      named.memberCount,
+      true
+    );
+    bindNames(
       scope,
       source,
       archive,
@@ -255,7 +366,8 @@ classical class ExecutableLayouts {
       names,
       aggregates,
       plan.memberCount,
-      members
+      members,
+      uses
     );
     drop(tokenLengths);
     drop(tokenStarts);
@@ -307,6 +419,11 @@ classical class ExecutableLayouts {
     long row = 0;
     while (row < count) limit MAX_AGGREGATES {
       long kind = aggregates[row];
+      if (kind == 3) {
+        row += 1;
+        continue;
+      }
+
       if (kind != 2) {
         if (kind != 1) {
           assert(kind == 4);
@@ -352,8 +469,7 @@ classical class ExecutableLayouts {
     borrow mut words moduleStarts,
     borrow mut words moduleLengths,
     borrow mut words nominals,
-    long nameBytes,
-    long stringCount,
+    borrow mut words uses,
     borrow mut words starts,
     borrow mut words lengths,
     borrow mut bytes names,
@@ -373,12 +489,17 @@ classical class ExecutableLayouts {
     borrow mut words localLengths
   ) {
     CountedAggregateLayoutPlan rows = new CountedAggregateLayoutPlan(0, 0, 0, 0);
-    SourceAggregateStringPlan strings = new SourceAggregateStringPlan(nameBytes, stringCount);
+    SourceAggregateStringPlan strings = new SourceAggregateStringPlan(0, 0);
     long rank = 0;
     while (rank < moduleCount) limit MODULES {
       long owner = order[rank];
       long named = nominals[owner];
-      if (0 < named) {
+      boolean needed = 0 < named;
+      if (uses[owner] < uses[TYPE_USE_END + owner]) {
+        needed = true;
+      }
+
+      if (needed) {
         region input = new region(/* bytes= */ MAX_SOURCE_STRING_BYTES, /* allocations= */ 1);
         bytes raw = allocateBytes(input, sourceLengths[owner]);
         copyArchiveSource(archive, sourceStarts[owner], raw);
@@ -419,10 +540,11 @@ classical class ExecutableLayouts {
           arms,
           fields,
           localStarts,
-          localLengths
+          localLengths,
+          uses
         );
 
-        // The projection ends with one unused spelling per array. Only
+        // The projection ends with one unused spelling per sequence. Only
         // the preceding named descriptors, arms and fields need strings.
         set(first, owner, rows.aggregateCount);
         set(bases, owner, strings.stringCount);
@@ -467,8 +589,8 @@ classical class ExecutableLayouts {
     return new Layouts(rows, strings);
   }
 
-  /// The body pass owns function, proof and global names. Append an
-  /// independent string window for each module that declared a type.
+  /// Lay out the original names before binding callable signatures. The
+  /// body pass appends its own spellings after this prefix.
   public ExecutableLayoutPlan linkExecutableLayouts(
     borrow byteview archive,
     long moduleCount,
@@ -481,8 +603,7 @@ classical class ExecutableLayouts {
     borrow mut words moduleStarts,
     borrow mut words moduleLengths,
     borrow mut words nominals,
-    long nameBytes,
-    long stringCount,
+    borrow mut words uses,
     borrow mut words starts,
     borrow mut words lengths,
     borrow mut bytes names,
@@ -515,8 +636,7 @@ classical class ExecutableLayouts {
       moduleStarts,
       moduleLengths,
       nominals,
-      nameBytes,
-      stringCount,
+      uses,
       starts,
       lengths,
       names,

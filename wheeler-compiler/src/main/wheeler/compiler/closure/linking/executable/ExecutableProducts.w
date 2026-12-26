@@ -25,7 +25,6 @@ classical class ExecutableProducts {
   private const long MODULE_BYTES = 32768;
   private const long DECODE_BYTES = (640 + 24576) * 8;
   private const long RANK_BYTES = MAX_STRINGS * 8;
-  private const long LAYOUT_BYTES = (512 + 36864 + 32768 + 65536 + 4096) * 8;
 
   /// A module contributes only its own functions. A library entry or a
   /// verifier stub at the end of its artifact never occupies a final ID.
@@ -41,13 +40,29 @@ classical class ExecutableProducts {
     long proofs,
     ModuleManifestProduct root,
     long rootBase,
-    long rootStrings
+    long rootStrings,
+    ExecutableLayoutPlan layouts
   ) {}
 
-  /// The last module binds the root manifest and entry.
-  public ExecutableWindow emptyExecutableWindow() {
+  /// Type declarations already own the first names. The last module binds
+  /// the root manifest and entry after appending the callable names.
+  public ExecutableWindow emptyExecutableWindow(ExecutableLayoutPlan layouts) {
     ModuleManifestProduct missing = new ModuleManifestProduct(0, -1, 0, 0, 0, 0);
-    return new ExecutableWindow(0, 0, 0, 0, 0, 0, 0, 0, 0, missing, 0, 0);
+    return new ExecutableWindow(
+      0,
+      0,
+      0,
+      0,
+      layouts.strings,
+      layouts.nameBytes,
+      0,
+      0,
+      0,
+      missing,
+      0,
+      0,
+      layouts
+    );
   }
 
   // The string reader gives offsets into the local artifact. Rebase each
@@ -324,25 +339,19 @@ classical class ExecutableProducts {
       proofCount,
       manifest,
       strings.firstString,
-      strings.stringCount
+      strings.stringCount,
+      before.layouts
     );
   }
 
-  // The layout tables replace the released callable index. Read the
-  // original declarations even for modules without compiled bodies.
+  // Use the same descriptors that gave the callable index its type codes.
   private CanonicalProductSections executableSections(
     ExecutableWindow window,
-    borrow byteview archive,
-    long moduleCount,
-    borrow mut words order,
-    borrow mut words targets,
-    borrow mut words firstImports,
-    borrow mut words directCounts,
-    borrow mut words sourceStarts,
-    borrow mut words sourceLengths,
-    borrow mut words moduleStarts,
-    borrow mut words moduleLengths,
-    borrow mut words nominals,
+    borrow mut words bases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words descriptors,
     long root,
     borrow mut words first,
     borrow mut words counts,
@@ -360,36 +369,6 @@ classical class ExecutableProducts {
     borrow mut words sectionLengths,
     borrow mut bytes sections
   ) {
-    region layout = new region(/* bytes= */ LAYOUT_BYTES, /* allocations= */ 5);
-    words bases = allocate(layout, /* length= */ 512);
-    words aggregates = allocate(layout, /* length= */ 36864);
-    words cases = allocate(layout, /* length= */ 32768);
-    words members = allocate(layout, /* length= */ 65536);
-    words descriptors = allocate(layout, /* length= */ 4096);
-    ExecutableLayoutPlan linked = linkExecutableLayouts(
-      archive,
-      moduleCount,
-      order,
-      targets,
-      firstImports,
-      directCounts,
-      sourceStarts,
-      sourceLengths,
-      moduleStarts,
-      moduleLengths,
-      nominals,
-      window.nameBytes,
-      window.strings,
-      starts,
-      lengths,
-      names,
-      bases,
-      aggregates,
-      cases,
-      members,
-      descriptors
-    );
-
     region ids = new region(/* bytes= */ 163840, /* allocations= */ 2);
     words finalStrings = allocate(ids, MAX_STRINGS);
     words finalFunctions = allocate(ids, MAX_CLOSURE_FUNCTIONS);
@@ -399,8 +378,8 @@ classical class ExecutableProducts {
       window.rootBase,
       window.rootStrings,
       names,
-      linked.nameBytes,
-      linked.strings,
+      window.nameBytes,
+      window.strings,
       starts,
       lengths,
       finalStrings,
@@ -408,8 +387,8 @@ classical class ExecutableProducts {
       counts,
       window.globals,
       globals,
-      linked.aggregates,
-      linked.cases,
+      window.layouts.aggregates,
+      window.layouts.cases,
       bases,
       aggregates,
       cases,
@@ -433,30 +412,17 @@ classical class ExecutableProducts {
     drop(finalFunctions);
     drop(finalStrings);
     drop(ids);
-
-    drop(descriptors);
-    drop(members);
-    drop(cases);
-    drop(aggregates);
-    drop(bases);
-    drop(layout);
     return result;
   }
 
   /// Only a complete closure can reach the semantic publisher.
   public long publishExecutableProducts(
     ExecutableWindow window,
-    borrow byteview archive,
-    long moduleCount,
-    borrow mut words order,
-    borrow mut words targets,
-    borrow mut words firstImports,
-    borrow mut words directCounts,
-    borrow mut words sourceStarts,
-    borrow mut words sourceLengths,
-    borrow mut words moduleStarts,
-    borrow mut words moduleLengths,
-    borrow mut words nominals,
+    borrow mut words bases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words descriptors,
     long root,
     borrow mut words first,
     borrow mut words counts,
@@ -482,17 +448,11 @@ classical class ExecutableProducts {
     bytes sections = allocateBytes(staging, bufferLength(output));
     CanonicalProductSections emitted = executableSections(
       window,
-      archive,
-      moduleCount,
-      order,
-      targets,
-      firstImports,
-      directCounts,
-      sourceStarts,
-      sourceLengths,
-      moduleStarts,
-      moduleLengths,
-      nominals,
+      bases,
+      aggregates,
+      cases,
+      members,
+      descriptors,
       root,
       first,
       counts,

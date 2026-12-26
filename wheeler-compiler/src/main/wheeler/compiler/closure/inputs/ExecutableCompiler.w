@@ -21,6 +21,7 @@ classical class ExecutableCompiler {
   private const long PARAMETERS = 16384;
   private const long STRINGS = 16384;
   private const long MODULE_BYTES = 32768;
+  private const long LAYOUT_BYTES = (MODULES + 36864 + 32768 + 65536 + 4096) * 8;
   private const long SIGNATURE_BYTES = 8 * (11 * FUNCTIONS + 2 * PARAMETERS);
   private const long LINK_WORK_BYTES = CONSTANT_PRODUCT_NAME_BYTES + 131072 + 2 * 8192 * 8
     + MODULE_BYTES + 4096 * 8;
@@ -341,7 +342,12 @@ classical class ExecutableCompiler {
     borrow mut words slots,
     borrow mut words functions,
     borrow mut bytes artifact,
-    borrow mut words instructionTargets
+    borrow mut words instructionTargets,
+    borrow mut words bases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words typeIds
   ) {
     region arena = new region(/* bytes= */ SIGNATURE_BYTES, /* allocations= */ 13);
     words owners = allocate(arena, FUNCTIONS);
@@ -389,7 +395,17 @@ classical class ExecutableCompiler {
       names,
       identities,
       slots,
-      functions
+      functions,
+      moduleStarts,
+      moduleLengths,
+      stringStarts,
+      stringLengths,
+      strings,
+      bases,
+      aggregates,
+      cases,
+      members,
+      typeIds
     );
 
     ExecutableWindow window = linkModules(
@@ -517,7 +533,7 @@ classical class ExecutableCompiler {
   ) {
     // The final name, code and descriptor columns outlive this loop. The
     // module artifact and its stub-to-function map are overwritten together.
-    ExecutableWindow window = emptyExecutableWindow();
+    ExecutableWindow window = emptyExecutableWindow(signatures.layouts);
     long rank = 0;
     while (rank < plan.moduleCount) limit MODULES {
       long owner = order[rank];
@@ -650,6 +666,15 @@ classical class ExecutableCompiler {
     words globals = allocate(arena, /* length= */ 20480);
     words proofs = allocate(arena, CLASSICAL_PROOF_ROWS);
 
+    // Signatures and the final sections share one set of descriptor IDs.
+    // Keep the layout rows until the publisher has written their fields.
+    region layout = new region(/* bytes= */ LAYOUT_BYTES, /* allocations= */ 5);
+    words bases = allocate(layout, MODULES);
+    words aggregates = allocate(layout, /* length= */ 36864);
+    words cases = allocate(layout, /* length= */ 32768);
+    words members = allocate(layout, /* length= */ 65536);
+    words typeIds = allocate(layout, /* length= */ 4096);
+
     // The call index and the current module live only until the last
     // relocation. Return their storage before allocating the final sections.
     region work = new region(/* bytes= */ LINK_WORK_BYTES, /* allocations= */ 6);
@@ -700,7 +725,12 @@ classical class ExecutableCompiler {
       slots,
       functions,
       artifact,
-      instructionTargets
+      instructionTargets,
+      bases,
+      aggregates,
+      cases,
+      members,
+      typeIds
     );
     drop(instructionTargets);
     drop(artifact);
@@ -712,17 +742,11 @@ classical class ExecutableCompiler {
 
     long length = publishExecutableProducts(
       window,
-      archive,
-      plan.moduleCount,
-      order,
-      targets,
-      firstImports,
-      directCounts,
-      starts,
-      lengths,
-      moduleStarts,
-      moduleLengths,
-      nominals,
+      bases,
+      aggregates,
+      cases,
+      members,
+      typeIds,
       plan.rootModule,
       first,
       counts,
@@ -737,6 +761,13 @@ classical class ExecutableCompiler {
       proofs,
       output
     );
+    drop(typeIds);
+    drop(members);
+    drop(cases);
+    drop(aggregates);
+    drop(bases);
+    drop(layout);
+
     drop(proofs);
     drop(globals);
     drop(strings);

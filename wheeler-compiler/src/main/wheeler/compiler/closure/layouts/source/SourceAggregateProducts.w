@@ -324,8 +324,11 @@ classical class SourceAggregateProducts {
     return after;
   }
 
-  private SourceAggregateProductPlan declarations(
+  /// Collect the named prefix before a field or signature can refer to a
+  /// later declaration. The linker keeps the tokens for qualified lookups.
+  public SourceAggregateProductPlan stageSourceDeclarations(
     borrow utf8 source,
+    long count,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
@@ -334,7 +337,6 @@ classical class SourceAggregateProducts {
     borrow mut words members
   ) {
     SourceAggregateProductPlan plan = new SourceAggregateProductPlan(0, 0, 0, true);
-    long count = scanSemanticTokens(source, kinds, starts, lengths);
     if (count < 1) {
       return rejected(plan);
     }
@@ -399,17 +401,33 @@ classical class SourceAggregateProducts {
     return rejected(plan);
   }
 
-  // Structural descriptors follow all named declarations. Their identity
-  // depends on the element and extent, independent of comments and spacing.
-  private long arrayRow(
+  /// Named declarations come first. Fields and signatures share each
+  /// structural descriptor in encounter order. Only a slice has extent zero.
+  public long sourceSequenceRow(
     SourceAggregateProductPlan named,
     long count,
-    long member,
-    borrow mut words aggregates,
-    borrow mut words members
+    long element,
+    long extent,
+    long start,
+    long length,
+    borrow mut words aggregates
   ) {
-    long element = members[1792 + member];
-    long extent = 0 - members[1536 + member];
+    if (element != TYPE_SIGNED) {
+      if (element != TYPE_BOOLEAN) {
+        if (element != TYPE_DONE) {
+          return -1;
+        }
+      }
+    }
+
+    if (extent < 0) {
+      return -1;
+    }
+
+    if (MAX_NATIVE_FIXED_ARRAY_LENGTH < extent) {
+      return -1;
+    }
+
     long row = named.aggregateCount;
     while (row < count) limit MAX_AGGREGATES {
       if (aggregates[640 + row] == element) {
@@ -425,13 +443,16 @@ classical class SourceAggregateProducts {
       return -1;
     }
 
-    long start = members[1024 + member];
-    long length = members[1280 + member];
     if (MAX_NAME_BYTES < length) {
       return -1;
     }
 
-    set(aggregates, row, 2);
+    long kind = 2;
+    if (extent == 0) {
+      kind = 3;
+    }
+
+    set(aggregates, row, kind);
     set(aggregates, 64 + row, start);
     set(aggregates, 128 + row, length);
     set(aggregates, 192 + row, named.caseCount);
@@ -443,11 +464,28 @@ classical class SourceAggregateProducts {
     return row;
   }
 
-  /// Scan into fresh private rows. The package linker keeps scanner tokens
-  /// until it can bind the fields that a local declaration did not settle.
-  public SourceAggregateProductPlan stageSourceAggregateProducts(
+  /// A negative field form holds a fixed array extent until the element
+  /// and length have a local descriptor row.
+  public long sourceArrayFieldRow(
+    SourceAggregateProductPlan named,
+    long count,
+    long member,
+    borrow mut words aggregates,
+    borrow mut words members
+  ) {
+    return sourceSequenceRow(
+      named,
+      count,
+      members[1792 + member],
+      0 - members[1536 + member],
+      members[1024 + member],
+      members[1280 + member],
+      aggregates
+    );
+  }
+
+  private SourceAggregateProductPlan stageSourceAggregateProducts(
     borrow utf8 source,
-    boolean allowImports,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
@@ -455,8 +493,10 @@ classical class SourceAggregateProducts {
     borrow mut words cases,
     borrow mut words members
   ) {
-    SourceAggregateProductPlan named = declarations(
+    long tokens = scanSemanticTokens(source, kinds, starts, lengths);
+    SourceAggregateProductPlan named = stageSourceDeclarations(
       source,
+      tokens,
       kinds,
       starts,
       lengths,
@@ -479,13 +519,12 @@ classical class SourceAggregateProducts {
 
       long target = -1;
       if (form < 0) {
-        target = arrayRow(named, count, member, aggregates, members);
+        target = sourceArrayFieldRow(named, count, member, aggregates, members);
         if (target == count) {
           count += 1;
         }
       } else {
-        // A local declaration hides all bare imports, including an
-        // ambiguous pair. A qualifier must select its own module first.
+        // This entry has no module graph. Only bare local names can bind.
         long first = form - PENDING_FIELD;
         if (members[1792 + member] == first + 1) {
           target = localAggregateRow(
@@ -495,13 +534,6 @@ classical class SourceAggregateProducts {
             named.aggregateCount,
             aggregates
           );
-        }
-
-        if (target == -1) {
-          if (allowImports) {
-            member += 1;
-            continue;
-          }
         }
       }
 
@@ -537,7 +569,6 @@ classical class SourceAggregateProducts {
     words members = allocate(scratch, MEMBER_ROWS);
     SourceAggregateProductPlan plan = stageSourceAggregateProducts(
       source,
-      /* allowImports= */ false,
       kinds,
       starts,
       lengths,
