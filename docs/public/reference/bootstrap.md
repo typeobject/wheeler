@@ -208,8 +208,13 @@ reject at runtime without changing the failing instruction's machine state.
 Root signed call results also store at validated declaration ordinals.
 Argument preparation and one result local precede the store, without a synthetic
 global local. Nested call assignments reject until their owning lowering path
-can bind the destination. Imported signatures produce verifier stubs and identity
-relocations without dependency body source. Native retained global-instruction
+can bind the destination. A helper can read or forward `borrow bytes` as a
+`borrow byteview`. Writes require `borrow mut bytes`. The host still requires
+`borrow byteview` for binary input.
+
+The compiler orders imported signatures by direct import rank and all 32 bytes
+of the callable identity. Repeated calls share one verifier stub. Each call
+keeps its own relocation without reopening dependency source. Native global-instruction
 linking, global conditions, nested control, nominal/entry composition, and the
 intact mixed-member runner remain open.
 

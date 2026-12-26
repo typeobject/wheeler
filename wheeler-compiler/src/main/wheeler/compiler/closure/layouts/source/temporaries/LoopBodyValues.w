@@ -384,7 +384,21 @@ classical class LoopBodyValues {
       return -1;
     }
 
-    return sourceTokenCode(source, tokenStarts, tokenLengths, token - 1);
+    // An immutable bytes parameter has the same operations as byteview.
+    // Normalize the spelling here so roots, loops and calls all reject
+    // writes through that loan. A mutable loan has mut before the type.
+    long type = sourceTokenCode(source, tokenStarts, tokenLengths, token - 1);
+    if (type == TOKEN_BYTES) {
+      if (1 < token) {
+        if (
+          sourceTokenCode(source, tokenStarts, tokenLengths, token - 2) == TOKEN_BORROW
+        ) {
+          return TOKEN_BYTEVIEW;
+        }
+      }
+    }
+
+    return type;
   }
 
   /// Buffer indices and stored scalar values require signed locals.

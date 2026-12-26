@@ -41,7 +41,7 @@ Target identities already used an exact active prefix. Unreferenced imported tar
 
 ## Atomicity
 
-Both stages validate and assemble complete private products before caller mutation. Active writes use validated fixed-capacity coordinates and cannot fail. Active rows replace prior contents while untouched rows retain prior contents.
+Both stages validate every active window before the first write. The target pass marks called imports in one private 4,096-word map. It assigns one-based rows in target order so zero means absent. A second pass copies the selected signatures and remaps all calls. The caller keeps the unused tails.
 
 Malformed names, ranks, owners, target rows, call coordinates, parameter windows, effects, types, or identities publish nothing.
 
@@ -55,7 +55,7 @@ No capacity changes:
 - 1 MiB qualifier names
 - 131,072 target identity bytes
 
-Worst-case work remains identical. Small direct imported modules no longer copy unrelated capacity.
+The target pass walks the calls and target rows separately. Repeated calls share one destination. Small direct imported modules skip unused capacity.
 
 ## Evidence
 

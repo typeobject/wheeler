@@ -6,7 +6,7 @@ module wheeler.compiler.closure.archive_structured_source_module_compiler;
 
 import wheeler.compiler.closure.imported_source_call_targets;
 import wheeler.compiler.closure.scoped_constant_products;
-import wheeler.compiler.closure.source_call_target_table;
+import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.closure.source_classical_proofs;
 import wheeler.compiler.closure.source_entry_products;
 import wheeler.compiler.closure.source_module_name_products;
@@ -21,7 +21,6 @@ import wheeler.core.encoding.binary;
 
 classical class ArchiveStructuredSourceModuleCompiler {
   private const long MAX_CALLABLES = 64;
-  private const long MAX_PARAMETERS = 16384;
   private const long MAX_SIGNATURE_TYPES = 4096;
   private const long MAX_CLOSURE_CALLABLES = 4096;
   private const long ARTIFACT_BYTES = 32768;
@@ -158,37 +157,77 @@ classical class ArchiveStructuredSourceModuleCompiler {
     }
   }
 
-  private long localParameterType(long type, long mode) {
-    if (mode == 0) {
-      return type;
+  // Keep archive coordinates intact until the callable and name products
+  // agree on the source that owns every body in the window.
+  private record ModuleWindow(
+    long start,
+    long length,
+    long owner,
+    long moduleStart,
+    long moduleLength,
+    long classStart,
+    long classLength,
+    long first,
+    long count,
+    long entry
+  ) {}
+
+  private long localSignatures(
+    ModuleWindow window,
+    borrow mut words bodyStarts,
+    borrow mut words bodyLengths,
+    borrow mut words first,
+    borrow mut words counts,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow mut words types,
+    borrow mut words modes,
+    borrow mut words localStarts,
+    borrow mut words localLengths,
+    borrow mut words localEffects,
+    borrow mut words localCounts,
+    borrow mut words localResults,
+    borrow mut words signatures
+  ) {
+    long cursor = 0;
+    long local = 0;
+    while (local < window.count) limit MAX_CALLABLES {
+      long row = window.first + local;
+      long start = bodyStarts[row];
+      long length = bodyLengths[row];
+      assert(window.start - 1 < start);
+      assert(0 < length);
+      assert(start < window.start + window.length - length + 1);
+      set(localStarts, local, start - window.start);
+      set(localLengths, local, length);
+      set(localEffects, local, effects[row]);
+
+      long result = results[row];
+      assert(-1 < result);
+      assert(result < 3);
+      set(localResults, local, result);
+
+      // Entry binding checked every closure parameter range. Convert
+      // loans exactly as the imported target pass does for other owners.
+      long count = counts[row];
+      assert(count < MAX_SIGNATURE_TYPES - cursor + 1);
+      set(localCounts, local, count);
+      long index = 0;
+      while (index < count) limit SOURCE_CALL_ARITY_LIMIT {
+        long parameter = first[row] + index;
+        long type = sourceParameterLocalType(types[parameter], modes[parameter]);
+        assert(-1 < type);
+        set(signatures, cursor, local);
+        set(signatures, MAX_SIGNATURE_TYPES + cursor, index);
+        set(signatures, 2 * MAX_SIGNATURE_TYPES + cursor, type);
+        cursor += 1;
+        index += 1;
+      }
+
+      local += 1;
     }
 
-    if (type == 3) {
-      return 12;
-    }
-
-    if (type == 4) {
-      return 10;
-    }
-
-    if (type == 5) {
-      return 11;
-    }
-
-    if (type == 6) {
-      return 9;
-    }
-
-    if (type == 7) {
-      return 8;
-    }
-
-    if (type == 13) {
-      return 13;
-    }
-
-    assert(false);
-    return 0;
+    return cursor;
   }
 
   /// Publishes one local-call archive source from closed name, value, and callable products.
@@ -483,16 +522,9 @@ classical class ArchiveStructuredSourceModuleCompiler {
     assert(bufferLength(callableBodyStarts) == 4096);
     assert(bufferLength(callableBodyLengths) == 4096);
     requireArchiveConstantPacket(importedCount, importedRows, importedNames, importedNameStarts);
-    assert(bufferLength(callableFirstParameters) == 4096);
-    assert(bufferLength(callableParameterCounts) == 4096);
-    assert(bufferLength(callableResultTypes) == 4096);
-    assert(bufferLength(callableEffects) == 4096);
-    assert(bufferLength(parameterTypes) == MAX_PARAMETERS);
-    assert(bufferLength(parameterModes) == MAX_PARAMETERS);
-    assert(bufferLength(callableNameStarts) == 4096);
-    assert(bufferLength(callableNameLengths) == 4096);
-    assert(bufferLength(artifact) == 32768);
+    assert(bufferLength(artifact) == ARTIFACT_BYTES);
     assert(bufferLength(identity) == 32);
+
     SourceEntryPlan entry = bindSourceEntry(
       targetKind,
       firstCallable,
@@ -524,17 +556,92 @@ classical class ArchiveStructuredSourceModuleCompiler {
       );
     }
 
+    ModuleWindow window = new ModuleWindow(
+      sourceStart,
+      sourceLength,
+      moduleOwner,
+      moduleNameStart,
+      moduleNameLength,
+      classNameStart,
+      classNameLength,
+      firstCallable,
+      callableCount,
+      entry.entryCallable
+    );
+    return compileWindow(
+      window,
+      archive,
+      moduleNames,
+      importedTargetCount,
+      importedTargetRows,
+      importedTargetParameterRows,
+      importedTargetNames,
+      importedTargetIdentities,
+      importedTargetQualifierNames,
+      importedTargetQualifierNameStarts,
+      importedTargetQualifierNameLengths,
+      importedTargetQualifierDependencyRanks,
+      callableBodyStarts,
+      callableBodyLengths,
+      importedCount,
+      importedRows,
+      importedNames,
+      callableFirstParameters,
+      callableParameterCounts,
+      callableResultTypes,
+      callableEffects,
+      parameterTypes,
+      parameterModes,
+      callableNames,
+      callableNameStarts,
+      callableNameLengths,
+      relocationRows,
+      relocationOwners,
+      relocationIdentities,
+      artifact,
+      identity
+    );
+  }
+
+  private SourceProductArtifactPlan compileWindow(
+    ModuleWindow window,
+    borrow byteview archive,
+    borrow byteview moduleNames,
+    long importedTargetCount,
+    borrow mut words importedTargetRows,
+    borrow mut words importedTargetParameterRows,
+    borrow byteview importedTargetNames,
+    borrow byteview importedTargetIdentities,
+    borrow byteview importedTargetQualifierNames,
+    borrow mut words importedTargetQualifierNameStarts,
+    borrow mut words importedTargetQualifierNameLengths,
+    borrow mut words importedTargetQualifierDependencyRanks,
+    borrow mut words callableBodyStarts,
+    borrow mut words callableBodyLengths,
+    long importedCount,
+    borrow mut words importedRows,
+    borrow byteview importedNames,
+    borrow mut words callableFirstParameters,
+    borrow mut words callableParameterCounts,
+    borrow mut words callableResultTypes,
+    borrow mut words callableEffects,
+    borrow mut words parameterTypes,
+    borrow mut words parameterModes,
+    borrow byteview callableNames,
+    borrow mut words callableNameStarts,
+    borrow mut words callableNameLengths,
+    borrow mut words relocationRows,
+    borrow mut words relocationOwners,
+    borrow mut bytes relocationIdentities,
+    borrow mut bytes artifact,
+    borrow mut bytes identity
+  ) {
     region sourceArena = new region(/* bytes= */ ARTIFACT_BYTES, /* allocations= */ 1);
-    bytes sourceBytes = allocateBytes(sourceArena, sourceLength);
-    copyArchiveSource(archive, sourceStart, sourceBytes);
+    bytes sourceBytes = allocateBytes(sourceArena, window.length);
+    copyArchiveSource(archive, window.start, sourceBytes);
     utf8 source = freezeUtf8(sourceBytes);
+
     region metadata = new region(/* bytes= */ METADATA_BYTES, /* allocations= */ METADATA_BUFFERS);
-    words symbolOwners = allocate(metadata, MAX_CONSTANT_PRODUCTS);
-    words symbolStarts = allocate(metadata, MAX_CONSTANT_PRODUCTS);
-    words symbolLengths = allocate(metadata, MAX_CONSTANT_PRODUCTS);
-    words symbolTypes = allocate(metadata, MAX_CONSTANT_PRODUCTS);
-    words symbolValues = allocate(metadata, MAX_CONSTANT_PRODUCTS);
-    words symbolResolved = allocate(metadata, MAX_CONSTANT_PRODUCTS);
     words signatureTypes = allocate(metadata, SIGNATURE_ROWS);
     words localParameterCounts = allocate(metadata, MAX_CALLABLES);
     words localResultTypes = allocate(metadata, MAX_CALLABLES);
@@ -546,17 +653,20 @@ classical class ArchiveStructuredSourceModuleCompiler {
     words localBodyLengths = allocate(metadata, MAX_CLOSURE_CALLABLES);
     words localCallableEffects = allocate(metadata, MAX_CLOSURE_CALLABLES);
     words nameProducts = allocate(metadata, SOURCE_MODULE_NAME_ROWS);
+
+    // Name collection borrows the empty body columns as scratch. Fill
+    // those columns only after it has finished with all three buffers.
     SourceModuleNamePlan names = materializeSourceModuleNames(
-      entry.entryCallable,
+      window.entry,
       source,
       archive,
-      classNameStart,
-      classNameLength,
+      window.classStart,
+      window.classLength,
       moduleNames,
-      moduleNameStart,
-      moduleNameLength,
-      firstCallable,
-      callableCount,
+      window.moduleStart,
+      window.moduleLength,
+      window.first,
+      window.count,
       callableNames,
       callableNameStarts,
       callableNameLengths,
@@ -572,6 +682,121 @@ classical class ArchiveStructuredSourceModuleCompiler {
       nameProducts
     );
 
+    long signatureTypeCount = localSignatures(
+      window,
+      callableBodyStarts,
+      callableBodyLengths,
+      callableFirstParameters,
+      callableParameterCounts,
+      callableResultTypes,
+      callableEffects,
+      parameterTypes,
+      parameterModes,
+      localBodyStarts,
+      localBodyLengths,
+      localCallableEffects,
+      localParameterCounts,
+      localResultTypes,
+      signatureTypes
+    );
+    SourceProductArtifactPlan result = compileNamedBodies(
+      window,
+      source,
+      moduleNames,
+      importedTargetCount,
+      importedTargetRows,
+      importedTargetParameterRows,
+      importedTargetNames,
+      importedTargetIdentities,
+      importedTargetQualifierNames,
+      importedTargetQualifierNameStarts,
+      importedTargetQualifierNameLengths,
+      importedTargetQualifierDependencyRanks,
+      importedCount,
+      importedRows,
+      importedNames,
+      localBodyStarts,
+      localBodyLengths,
+      localCallableEffects,
+      localParameterCounts,
+      localResultTypes,
+      signatureTypeCount,
+      signatureTypes,
+      names,
+      nameProducts,
+      strings,
+      stringStarts,
+      stringLengths,
+      functionNameIds,
+      relocationRows,
+      relocationOwners,
+      relocationIdentities,
+      artifact,
+      identity,
+      metadata
+    );
+
+    drop(nameProducts);
+    drop(localCallableEffects);
+    drop(localBodyLengths);
+    drop(localBodyStarts);
+    drop(functionNameIds);
+    drop(stringLengths);
+    drop(stringStarts);
+    drop(strings);
+    drop(localResultTypes);
+    drop(localParameterCounts);
+    drop(signatureTypes);
+    drop(metadata);
+    drop(source);
+    drop(sourceArena);
+    return result;
+  }
+
+  private SourceProductArtifactPlan compileNamedBodies(
+    ModuleWindow window,
+    borrow utf8 source,
+    borrow byteview moduleNames,
+    long importedTargetCount,
+    borrow mut words importedTargetRows,
+    borrow mut words importedTargetParameterRows,
+    borrow byteview importedTargetNames,
+    borrow byteview importedTargetIdentities,
+    borrow byteview importedTargetQualifierNames,
+    borrow mut words importedTargetQualifierNameStarts,
+    borrow mut words importedTargetQualifierNameLengths,
+    borrow mut words importedTargetQualifierDependencyRanks,
+    long importedCount,
+    borrow mut words importedRows,
+    borrow byteview importedNames,
+    borrow mut words localBodyStarts,
+    borrow mut words localBodyLengths,
+    borrow mut words localCallableEffects,
+    borrow mut words localParameterCounts,
+    borrow mut words localResultTypes,
+    long signatureTypeCount,
+    borrow mut words signatureTypes,
+    SourceModuleNamePlan names,
+    borrow mut words nameProducts,
+    borrow byteview strings,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut words functionNameIds,
+    borrow mut words relocationRows,
+    borrow mut words relocationOwners,
+    borrow mut bytes relocationIdentities,
+    borrow mut bytes artifact,
+    borrow mut bytes identity,
+    borrow mut region metadata
+  ) {
+    words symbolOwners = allocate(metadata, MAX_CONSTANT_PRODUCTS);
+    words symbolStarts = allocate(metadata, MAX_CONSTANT_PRODUCTS);
+    words symbolLengths = allocate(metadata, MAX_CONSTANT_PRODUCTS);
+    words symbolTypes = allocate(metadata, MAX_CONSTANT_PRODUCTS);
+    words symbolValues = allocate(metadata, MAX_CONSTANT_PRODUCTS);
+    words symbolResolved = allocate(metadata, MAX_CONSTANT_PRODUCTS);
+
+    long moduleOwner = window.owner;
     long imported = 0;
     while (imported < importedCount) limit MAX_CONSTANT_PRODUCTS {
       long importedBase = CONSTANT_PRODUCT_HEADER_ROWS + imported * CONSTANT_PRODUCT_COLUMNS;
@@ -586,8 +811,8 @@ classical class ArchiveStructuredSourceModuleCompiler {
 
     hideShadowedImports(
       moduleNames,
-      moduleNameStart,
-      moduleNameLength,
+      window.moduleStart,
+      window.moduleLength,
       importedNames,
       importedCount,
       importedRows,
@@ -596,46 +821,8 @@ classical class ArchiveStructuredSourceModuleCompiler {
       symbolLengths
     );
 
-    long signatureTypeCount = 0;
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long sourceCallable = firstCallable + callable;
-      long localBodyStart = callableBodyStarts[sourceCallable] - sourceStart;
-      assert(-1 < localBodyStart);
-      set(localBodyStarts, callable, localBodyStart);
-      set(localBodyLengths, callable, callableBodyLengths[sourceCallable]);
-      set(localCallableEffects, callable, callableEffects[sourceCallable]);
-      long ownedParameters = callableParameterCounts[sourceCallable];
-      assert(-1 < ownedParameters);
-      assert(ownedParameters < MAX_SIGNATURE_TYPES);
-      long localResultType = callableResultTypes[sourceCallable];
-      assert(-1 < localResultType);
-      assert(localResultType < 3);
-      set(localResultTypes, callable, localResultType);
-      set(localParameterCounts, callable, ownedParameters);
-      long firstParameter = callableFirstParameters[sourceCallable];
-      long parameter = 0;
-      while (parameter < ownedParameters) limit MAX_SIGNATURE_TYPES {
-        assert(signatureTypeCount < MAX_SIGNATURE_TYPES);
-        set(signatureTypes, signatureTypeCount, callable);
-        set(signatureTypes, 4096 + signatureTypeCount, parameter);
-        set(
-          signatureTypes,
-          8192 + signatureTypeCount,
-          localParameterType(
-            parameterTypes[firstParameter + parameter],
-            parameterModes[firstParameter + parameter]
-          )
-        );
-        signatureTypeCount += 1;
-        parameter += 1;
-      }
-
-      callable += 1;
-    }
-
     SourceProductArtifactPlan result = compileStructuredSourceModuleWithTargets(
-      entry.entryCallable,
+      window.entry,
       names.classNameId,
       names.globalCount,
       SOURCE_MODULE_GLOBAL_START,
@@ -647,7 +834,7 @@ classical class ArchiveStructuredSourceModuleCompiler {
       /* archiveSourceStart= */ 0,
       moduleOwner,
       /* firstCallable= */ 0,
-      callableCount,
+      window.count,
       localCallableEffects,
       importedTargetCount,
       importedTargetRows,
@@ -684,26 +871,12 @@ classical class ArchiveStructuredSourceModuleCompiler {
       identity
     );
 
-    drop(nameProducts);
-    drop(localCallableEffects);
-    drop(localBodyLengths);
-    drop(localBodyStarts);
-    drop(functionNameIds);
-    drop(stringLengths);
-    drop(stringStarts);
-    drop(strings);
-    drop(localResultTypes);
-    drop(localParameterCounts);
-    drop(signatureTypes);
     drop(symbolResolved);
     drop(symbolValues);
     drop(symbolTypes);
     drop(symbolLengths);
     drop(symbolStarts);
     drop(symbolOwners);
-    drop(metadata);
-    drop(source);
-    drop(sourceArena);
     return result;
   }
 }

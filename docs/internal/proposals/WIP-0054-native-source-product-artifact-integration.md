@@ -235,6 +235,11 @@ protects. Expansion needs measured evidence and a separate patch.
 - [x] WIP-0068 sends callable-free sources directly to artifact emission without
   parser projection or structured-product allocation.
 - [x] WIP-0057 carries call relocations and ownership through composed windows.
+- [x] The archive entry, call target join and import selection fit 256 locals
+  per function. Local and imported signatures share loan conversion. Tests
+  cover duplicate identities across header ranks, a difference in the last
+  byte, the last parameter row, repeated calls and late failure before any
+  output changes.
 - [x] WIP-0502 through WIP-0504 cover retained arity, storage loans, complete call
   windows, and the shared 256-local frame boundary.
 - [x] Ordinary calls evaluate signed and Boolean literals, state reads and scoped constants in argument order. A global updated by an earlier call reads its current value. A qualified constant stays visible when a local constant hides its bare name. The binary entry matches stage 0 at both signed extremes and rejects invalid later arguments before publication.

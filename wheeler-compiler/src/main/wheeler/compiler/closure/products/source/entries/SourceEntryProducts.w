@@ -3,6 +3,7 @@
 module wheeler.compiler.closure.source_entry_products;
 
 import wheeler.compiler.closure.callable_signature_products;
+import wheeler.compiler.closure.source_call_target_table;
 import wheeler.compiler.entry_signatures;
 import wheeler.compiler.packages.manifest_kinds;
 import wheeler.compiler.source_identifier_ranges;
@@ -82,6 +83,67 @@ classical class SourceEntryProducts {
     return entryParameterTypesValid(count, firstType, secondType);
   }
 
+  // Even an empty library must carry the same column layout. Check it
+  // once before following any closure-relative callable index.
+  private boolean validWindow(
+    long first,
+    long count,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words effects,
+    borrow mut words parameters,
+    borrow mut words arities,
+    borrow mut words results,
+    borrow mut words types,
+    borrow mut words modes
+  ) {
+    if (first < 0) {
+      return false;
+    }
+
+    if (count < 0) {
+      return false;
+    }
+
+    if (MAX_CALLABLES < count) {
+      return false;
+    }
+
+    if (MAX_CLOSURE_CALLABLES - count < first) {
+      return false;
+    }
+
+    if (bufferLength(starts) != MAX_CLOSURE_CALLABLES) {
+      return false;
+    }
+
+    if (bufferLength(lengths) != MAX_CLOSURE_CALLABLES) {
+      return false;
+    }
+
+    if (bufferLength(effects) != MAX_CLOSURE_CALLABLES) {
+      return false;
+    }
+
+    if (bufferLength(parameters) != MAX_CLOSURE_CALLABLES) {
+      return false;
+    }
+
+    if (bufferLength(arities) != MAX_CLOSURE_CALLABLES) {
+      return false;
+    }
+
+    if (bufferLength(results) != MAX_CLOSURE_CALLABLES) {
+      return false;
+    }
+
+    if (bufferLength(types) != MAX_CLOSURE_PARAMETERS) {
+      return false;
+    }
+
+    return bufferLength(modes) == MAX_CLOSURE_PARAMETERS;
+  }
+
   /// Validates the complete callable window before returning a target binding.
   /// Binding does not prove a body or select its lowering policy.
   public SourceEntryPlan bindSourceEntry(
@@ -109,59 +171,18 @@ classical class SourceEntryProducts {
       }
     }
 
-    boolean valid = -1 < firstCallable;
-    if (MAX_CLOSURE_CALLABLES < firstCallable) {
-      valid = false;
-    }
-
-    if (callableCount < 0) {
-      valid = false;
-    }
-
-    if (MAX_CALLABLES < callableCount) {
-      valid = false;
-    }
-
-    if (valid == false) {
-      return new SourceEntryPlan(targetKind, -1, false);
-    }
-
-    if (MAX_CLOSURE_CALLABLES - firstCallable < callableCount) {
-      valid = false;
-    }
-
-    if (bufferLength(nameStarts) != MAX_CLOSURE_CALLABLES) {
-      valid = false;
-    }
-
-    if (bufferLength(nameLengths) != MAX_CLOSURE_CALLABLES) {
-      valid = false;
-    }
-
-    if (bufferLength(effects) != MAX_CLOSURE_CALLABLES) {
-      valid = false;
-    }
-
-    if (bufferLength(firstParameters) != MAX_CLOSURE_CALLABLES) {
-      valid = false;
-    }
-
-    if (bufferLength(parameterCounts) != MAX_CLOSURE_CALLABLES) {
-      valid = false;
-    }
-
-    if (bufferLength(resultTypes) != MAX_CLOSURE_CALLABLES) {
-      valid = false;
-    }
-
-    if (bufferLength(parameterTypes) != MAX_CLOSURE_PARAMETERS) {
-      valid = false;
-    }
-
-    if (bufferLength(parameterModes) != MAX_CLOSURE_PARAMETERS) {
-      valid = false;
-    }
-
+    boolean valid = validWindow(
+      firstCallable,
+      callableCount,
+      nameStarts,
+      nameLengths,
+      effects,
+      firstParameters,
+      parameterCounts,
+      resultTypes,
+      parameterTypes,
+      parameterModes
+    );
     if (valid == false) {
       return new SourceEntryPlan(targetKind, -1, false);
     }
@@ -179,27 +200,7 @@ classical class SourceEntryProducts {
 
       long first = firstParameters[row];
       long count = parameterCounts[row];
-      if (first < 0) {
-        valid = false;
-      }
-
-      if (MAX_CLOSURE_PARAMETERS < first) {
-        valid = false;
-      }
-
-      if (count < 0) {
-        valid = false;
-      }
-
-      if (MAX_CALLABLE_PARAMETERS < count) {
-        valid = false;
-      }
-
-      if (valid == false) {
-        return new SourceEntryPlan(targetKind, -1, false);
-      }
-
-      if (MAX_CLOSURE_PARAMETERS - first < count) {
+      if (targetParametersValid(first, count, /* cursor= */ 0) == false) {
         return new SourceEntryPlan(targetKind, -1, false);
       }
 

@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 final class NativeCompilerSourceCallTargetTableExampleTest {
   @Test
   void joinsLocalAndImportedTargetProducts() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(false), new byte[0]);
+    VirtualMachine machine = new VirtualMachine(program(""), new byte[0]);
 
     machine.run();
 
@@ -27,21 +27,30 @@ final class NativeCompilerSourceCallTargetTableExampleTest {
     assertEquals(22, machine.global("importedIdentity"));
     assertEquals(7, machine.global("dependencyRank"));
     assertEquals(1, machine.global("dependencyTarget"));
+    assertEquals(96, machine.global("tail"));
   }
 
   @Test
-  void rejectsMalformedImportedResultsAtomically() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(true), new byte[0]);
+  void checksBothInputWindowsBeforeCopyingTheFirstLocal() throws Exception {
+    for (String mutation : new String[] {
+        "set(importedRows, 24576, 9);", "set(importedRows, 16384, -1);",
+        "set(localParameterStarts, 0, -1);", "set(importedRows, 20480, -9223372036854775808);",
+        "set(localNameLengths, 0, -9223372036854775808);", "set(importedParameterRows, 0, 0);",
+        "set(importedRows, 4096, 64);", "set(importedRows, 28672, 1);"
+    }) {
+      VirtualMachine machine = new VirtualMachine(program(mutation), new byte[0]);
+      machine.run();
 
-    machine.run();
-
-    assertEquals(0, machine.global("valid"));
-    assertEquals(99, machine.global("importedName"));
-    assertEquals(98, machine.global("importedType"));
-    assertEquals(97, machine.global("dependencyTarget"));
+      assertEquals(0, machine.global("valid"), mutation);
+      assertEquals(95, machine.global("firstName"));
+      assertEquals(99, machine.global("importedName"));
+      assertEquals(98, machine.global("importedType"));
+      assertEquals(97, machine.global("dependencyTarget"));
+      assertEquals(96, machine.global("tail"));
+    }
   }
 
-  private static Program program(boolean malformed) throws Exception {
+  private static Program program(String mutation) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.source_call_target_table"));
@@ -61,6 +70,8 @@ final class NativeCompilerSourceCallTargetTableExampleTest {
           state long importedIdentity = 0;
           state long dependencyRank = 0;
           state long dependencyTarget = 0;
+          state long firstName = 0;
+          state long tail = 0;
 
           entry void main(borrow utf8 input) {
             assert(bufferLength(input) == 0);
@@ -90,9 +101,11 @@ final class NativeCompilerSourceCallTargetTableExampleTest {
             set(importedRows, 4096, 7);
             set(importedRows, 12288, 3);
             set(importedRows, 20480, 1);
-            set(importedRows, 24576, IMPORTED_RESULT);
+            set(importedRows, 24576, 2);
             set(importedParameterRows, 0, 2);
             setByte(importedIdentities, 0, 22);
+            %s
+
             region output = new region(/* bytes= */ 1572864, /* allocations= */ 10);
             bytes targetNames = allocateBytes(output, /* length= */ 1048576);
             words targetNameStarts = allocate(output, /* length= */ 4096);
@@ -104,7 +117,9 @@ final class NativeCompilerSourceCallTargetTableExampleTest {
             words targetEffects = allocate(output, /* length= */ 4096);
             bytes targetIdentities = allocateBytes(output, /* length= */ 131072);
             words dependencyRows = allocate(output, /* length= */ 8192);
+            setByte(targetNames, 0, 95);
             setByte(targetNames, 3, 99);
+            setByte(targetNames, 6, 96);
             set(targetParameterTypes, 1, 98);
             set(dependencyRows, 4096, 97);
             SourceCallTargetTablePlan plan = materializeSourceCallTargetTable(
@@ -140,7 +155,9 @@ final class NativeCompilerSourceCallTargetTableExampleTest {
             targetCount = plan.targetCount;
             parameterCount = plan.parameterCount;
             nameBytes = plan.nameBytes;
+            firstName = targetNames[0];
             importedName = targetNames[3];
+            tail = targetNames[6];
             importedType = targetParameterTypes[1];
             importedResult = targetResultTypes[1];
             importedIdentity = targetIdentities[32];
@@ -175,7 +192,7 @@ final class NativeCompilerSourceCallTargetTableExampleTest {
             drop(rows);
           }
         }
-        """.replace("IMPORTED_RESULT", malformed ? "9" : "2"));
+        """.formatted(mutation));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.source_call_target_table");
   }
