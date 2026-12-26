@@ -2,8 +2,9 @@
 
 module wheeler.compiler.closure.linked_instruction_code;
 
+import wheeler.compiler.closure.source_call_relocation_link_products;
 import wheeler.compiler.compiler_program_limits;
-import wheeler.compiler.opcodes;
+import wheeler.compiler.encoding;
 import wheeler.core.encoding.binary;
 
 classical class LinkedInstructionCode {
@@ -15,48 +16,22 @@ classical class LinkedInstructionCode {
   private const long MAX_MODULES = 512;
   private const long RELOCATION_ROWS = 131072;
 
-  private boolean isCall(long opcode) {
-    boolean call = false;
-    if (opcode == OPCODE_CALL) {
-      call = true;
+  private void copyInstruction(
+    borrow byteview archive,
+    long start,
+    long length,
+    borrow mut bytes output,
+    long cursor
+  ) {
+    long offset = 0;
+    while (offset < length) limit 520 {
+      setByte(output, cursor + offset, archive[start + offset]);
+      offset += 1;
     }
-
-    if (opcode == OPCODE_UNCALL) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_CALL_VALUE) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_CALL_VOID) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_CALL_RESULT_SLOT) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_UNCALL_RESULT_SLOT) {
-      call = true;
-    }
-
-    return call;
   }
 
   private void writeSigned(long value, borrow mut bytes output, long cursor) {
-    long remaining = value;
-    long index = 0;
-    while (index < 8) limit 8 {
-      long octet = remaining % 256;
-      if (octet < 0) {
-        octet += 256;
-      }
-
-      setByte(output, cursor + index, octet);
-      remaining = (remaining - octet) / 256;
-      index += 1;
-    }
+    assert(writeSignedLittleEndian(output, cursor, value, 8) == cursor + 8);
   }
 
   /// Rewrites imported call operands at a caller-selected code-section offset.
@@ -89,7 +64,7 @@ classical class LinkedInstructionCode {
       assert(instruction < instructionCount);
       assert(-1 < target);
       assert(target < functionCount);
-      assert(isCall(closureInstructionRows[524288 + instruction]));
+      assert(isLinkedCall(closureInstructionRows[524288 + instruction]));
       previousInstruction = instruction;
       relocation += 1;
     }
@@ -134,6 +109,39 @@ classical class LinkedInstructionCode {
     );
   }
 
+  // The source window is relative to an artifact, which is itself a window
+  // in the archive. Check both before copying into the shared code section.
+  private long instructionWidth(
+    long archiveBytes,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words rows,
+    long instruction,
+    long used
+  ) {
+    long rank = rows[262144 + instruction];
+    assert(-1 < rank);
+    assert(rank < MAX_ARTIFACTS);
+    long base = starts[rank];
+    long length = lengths[rank];
+    assert(-1 < base);
+    assert(-1 < length);
+    assert(length < archiveBytes - base + 1);
+
+    long start = rows[393216 + instruction];
+    long width = rows[786432 + instruction];
+    assert(-1 < start);
+    assert(7 < width);
+    assert(width < 521);
+    assert(width < length - start + 1);
+    assert(width < MAX_LINKED_CODE_BYTES - used + 1);
+    if (isLinkedCall(rows[524288 + instruction])) {
+      assert(15 < width);
+    }
+
+    return width;
+  }
+
   /// Emits one linked code-section product at a caller-selected section offset.
   public long emitLinkedInstructionCodeAt(
     borrow byteview archive,
@@ -174,17 +182,14 @@ classical class LinkedInstructionCode {
       assert(function < functionCount);
       assert(previousFunction < function + 1);
       previousFunction = function;
-      long artifactRank = closureInstructionRows[262144 + instruction];
-      assert(-1 < artifactRank);
-      assert(artifactRank < MAX_ARTIFACTS);
-      long instructionStart = closureInstructionRows[393216 + instruction];
-      long instructionLength = closureInstructionRows[786432 + instruction];
-      assert(-1 < instructionStart);
-      assert(7 < instructionLength);
-      assert(instructionStart < artifactLengths[artifactRank] + 1);
-      assert(instructionLength < artifactLengths[artifactRank] - instructionStart + 1);
-      assert(instructionLength < MAX_LINKED_CODE_BYTES - outputBytes + 1);
-      outputBytes += instructionLength;
+      outputBytes += instructionWidth(
+        archiveBytes,
+        artifactStarts,
+        artifactLengths,
+        closureInstructionRows,
+        instruction,
+        outputBytes
+      );
       instruction += 1;
     }
 
@@ -197,18 +202,10 @@ classical class LinkedInstructionCode {
       long selectedStart = artifactStarts[selectedArtifact] + closureInstructionRows[393216
         + instruction];
       long selectedLength = closureInstructionRows[786432 + instruction];
-      long instructionByte = 0;
-      while (instructionByte < selectedLength) limit 520 {
-        setByte(
-          output,
-          outputCursor + instructionByte,
-          archive[selectedStart + instructionByte]
-        );
-        instructionByte += 1;
-      }
+      copyInstruction(archive, selectedStart, selectedLength, output, outputCursor);
 
       long selectedOpcode = closureInstructionRows[524288 + instruction];
-      if (isCall(selectedOpcode)) {
+      if (isLinkedCall(selectedOpcode)) {
         long moduleOwner = closureFunctionRows[selectedFunction];
         assert(-1 < moduleOwner);
         assert(moduleOwner < MAX_MODULES);
@@ -257,17 +254,15 @@ classical class LinkedInstructionCode {
     long outputBytes = 0;
     long instruction = 0;
     while (instruction < instructionCount) limit MAX_CLOSURE_INSTRUCTIONS {
-      long artifactRank = closureInstructionRows[262144 + instruction];
-      assert(-1 < artifactRank);
-      assert(artifactRank < MAX_ARTIFACTS);
-      long instructionStart = closureInstructionRows[393216 + instruction];
-      long instructionLength = closureInstructionRows[786432 + instruction];
-      assert(-1 < instructionStart);
-      assert(7 < instructionLength);
-      assert(instructionStart < artifactLengths[artifactRank] + 1);
-      assert(instructionLength < artifactLengths[artifactRank] - instructionStart + 1);
-      assert(instructionLength < MAX_LINKED_CODE_BYTES - outputBytes + 1);
-      if (isCall(closureInstructionRows[524288 + instruction])) {
+      long instructionLength = instructionWidth(
+        archiveBytes,
+        artifactStarts,
+        artifactLengths,
+        closureInstructionRows,
+        instruction,
+        outputBytes
+      );
+      if (isLinkedCall(closureInstructionRows[524288 + instruction])) {
         assert(-1 < resolvedCallTargets[instruction]);
         assert(resolvedCallTargets[instruction] < functionCount);
       }
@@ -284,17 +279,9 @@ classical class LinkedInstructionCode {
       long selectedStart = artifactStarts[selectedArtifact] + closureInstructionRows[393216
         + instruction];
       long selectedLength = closureInstructionRows[786432 + instruction];
-      long instructionByte = 0;
-      while (instructionByte < selectedLength) limit 520 {
-        setByte(
-          output,
-          outputCursor + instructionByte,
-          archive[selectedStart + instructionByte]
-        );
-        instructionByte += 1;
-      }
+      copyInstruction(archive, selectedStart, selectedLength, output, outputCursor);
 
-      if (isCall(closureInstructionRows[524288 + instruction])) {
+      if (isLinkedCall(closureInstructionRows[524288 + instruction])) {
         writeSigned(resolvedCallTargets[instruction], output, outputCursor + 8);
       }
 
@@ -304,6 +291,77 @@ classical class LinkedInstructionCode {
 
     assert(outputCursor == outputStart + outputBytes);
     return outputBytes;
+  }
+
+  // The source compiler appends stubs after all local functions. A stub
+  // must have a matching import identity, including a call to function zero.
+  private long moduleTarget(
+    borrow byteview artifact,
+    long start,
+    long first,
+    long count,
+    long imported
+  ) {
+    long local = readSigned(artifact, start + 8);
+    assert(-1 < local);
+    if (local < count) {
+      assert(imported == 0);
+      return first + local;
+    }
+
+    assert(0 < imported);
+    assert(imported < first + 1);
+    return imported - 1;
+  }
+
+  /// Appends the code of one decoded module to private link storage. Its
+  /// dependencies already have their final function IDs in leaf-first order.
+  public long appendModuleCode(
+    borrow byteview artifact,
+    long length,
+    long first,
+    long count,
+    long instructions,
+    borrow mut words rows,
+    borrow mut words imports,
+    borrow mut bytes code,
+    long cursor
+  ) {
+    assert(0 < length);
+    assert(length < bufferLength(artifact) + 1);
+    assert(-1 < first);
+    assert(0 < count);
+    assert(count < MAX_CLOSURE_FUNCTIONS - first + 1);
+    assert(0 < instructions);
+    assert(instructions < 4097);
+    assert(bufferLength(rows) == 24576);
+    assert(bufferLength(imports) == 4096);
+    assert(-1 < cursor);
+
+    long row = 0;
+    while (row < instructions) limit 4096 {
+      long start = rows[8192 + row];
+      long width = rows[20480 + row];
+      assert(-1 < start);
+      assert(7 < width);
+      assert(width < length - start + 1);
+      assert(width < MAX_LINKED_CODE_BYTES - cursor + 1);
+      assert(width < bufferLength(code) - cursor + 1);
+      copyInstruction(artifact, start, width, code, cursor);
+
+      if (isLinkedCall(rows[12288 + row])) {
+        assert(15 < width);
+        long target = moduleTarget(artifact, start, first, count, imports[row]);
+        writeSigned(target, code, cursor + 8);
+      } else {
+        assert(imports[row] == 0);
+      }
+
+      cursor += width;
+      row += 1;
+    }
+
+    return cursor;
   }
 
   /// Emits into the historical fixed-width section buffer.

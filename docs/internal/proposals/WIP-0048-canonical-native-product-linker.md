@@ -146,6 +146,7 @@ A linked native artifact does not set the bootstrap bit. Promotion still require
 - [x] `IdentityRelocationEmitter.w` resolves all relocation identities to final rows before changing one code operand.
 - [x] The complete mixed-owner fixture uses that production boundary. numeric source targets select fixture identities but never final rows.
 - [x] Physical callable signature identities feed the same complete pipeline.
+- [x] `ExecutableProducts.w` links one primitive module at a time through the compiler entry. Each source-local instruction map distinguishes an absent import from a call to final function zero. Local calls add the module base. The final manifest binds the qualified root entry. Tests compare the whole executable and reject a short output without changing any byte.
 - [ ] WIP-0049 publishes one source-local artifact for every physical compiler module.
   The retained subset already passes source-local comparison, counted framing,
   identity-based relocation, string/type/function emission, independent verification,

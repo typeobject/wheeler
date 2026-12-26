@@ -3,25 +3,102 @@
 module wheeler.compiler.closure.linked_function_section;
 
 import wheeler.compiler.compiler_program_limits;
+import wheeler.compiler.encoding;
 
 classical class LinkedFunctionSection {
   private const long CLOSURE_FUNCTION_ROWS = 49152;
   private const long FUNCTION_SECTION_BYTES = 4358152;
+  private const long DESCRIPTOR_BYTES = 40;
+  private const long NO_INVERSE = 4294967295;
 
-  private void writeUnsigned(long value, long width, borrow mut bytes output, long cursor) {
-    assert(-1 < value);
-    long remaining = value;
-    long outputByte = 0;
-    while (outputByte < width) limit 8 {
-      setByte(output, cursor + outputByte, remaining % 256);
-      remaining = remaining / 256;
-      outputByte += 1;
+  // Each source artifact uses its own offsets. Check the sum of the windows
+  // before the first write, then derive new offsets in final function order.
+  private void requireExtents(
+    long count,
+    borrow mut words rows,
+    long strings,
+    borrow mut words names,
+    long types,
+    long code
+  ) {
+    long function = 0;
+    while (function < count) limit MAX_CLOSURE_FUNCTIONS {
+      long name = names[function];
+      long flags = rows[8192 + function];
+      long forward = rows[20480 + function];
+      long inverse = rows[28672 + function];
+      long parameters = rows[32768 + function];
+      long locals = rows[36864 + function];
+      long width = rows[45056 + function];
+      assert(-1 < name);
+      assert(name < strings);
+      assert(-1 < flags);
+      assert(flags < 16);
+      assert(-1 < locals);
+      assert(locals < 257);
+      assert(-1 < parameters);
+      assert(parameters < locals + 1);
+
+      // A value result precedes the local types on disk. The frame itself
+      // excludes that prefix, even when all 256 local slots are live.
+      assert(width == locals + flags / 4 % 2);
+      assert(width < types + 1);
+      types -= width;
+      assert(-1 < forward);
+      assert(forward < code + 1);
+      code -= forward;
+      assert(-1 < inverse);
+      assert(inverse < code + 1);
+      code -= inverse;
+      function += 1;
     }
 
-    assert(remaining == 0);
+    assert(types == 0);
+    assert(code == 0);
   }
 
-  /// Emits a complete function section at a caller-selected section offset.
+  private long writeDescriptors(
+    long count,
+    borrow mut words rows,
+    borrow mut words names,
+    borrow mut bytes output,
+    long cursor
+  ) {
+    cursor = writeUnsignedLittleEndian(output, cursor, count, 4);
+    long code = 0;
+    long types = 0;
+    long function = 0;
+    while (function < count) limit MAX_CLOSURE_FUNCTIONS {
+      long forward = rows[20480 + function];
+      long inverse = rows[28672 + function];
+      long inverseStart = NO_INVERSE;
+      if (0 < inverse) {
+        inverseStart = code + forward;
+      }
+
+      cursor = writeFunctionDescriptor(
+        output,
+        cursor,
+        function,
+        names[function],
+        code,
+        forward,
+        rows[8192 + function],
+        inverseStart,
+        inverse,
+        rows[32768 + function],
+        rows[36864 + function],
+        types
+      );
+      code += forward + inverse;
+      types += rows[45056 + function];
+      function += 1;
+    }
+
+    return cursor;
+  }
+
+  /// Emits the complete function section at a caller-selected offset.
   public long emitLinkedFunctionSectionAt(
     long functionCount,
     borrow mut words closureFunctionRows,
@@ -34,101 +111,57 @@ classical class LinkedFunctionSection {
     long outputStart
   ) {
     assert(-1 < outputStart);
+    assert(outputStart < bufferLength(output) + 1);
     assert(0 < functionCount);
     assert(functionCount < MAX_CLOSURE_FUNCTIONS + 1);
     assert(bufferLength(closureFunctionRows) == CLOSURE_FUNCTION_ROWS);
     assert(0 < stringCount);
+    assert(stringCount < 16385);
     assert(bufferLength(functionNameIds) == MAX_CLOSURE_FUNCTIONS);
-    assert(-1 < linkedTypeCount);
-    assert(linkedTypeCount < MAX_CLOSURE_LOCAL_TYPES + 1);
-    assert(bufferLength(linkedTypes) == MAX_CLOSURE_LOCAL_TYPES);
     assert(-1 < linkedCodeBytes);
     assert(linkedCodeBytes < MAX_LINKED_CODE_BYTES + 1);
-    assert(outputStart < bufferLength(output) + 1);
 
-    long expectedTypes = 0;
-    long expectedCode = 0;
-    long function = 0;
-    while (function < functionCount) limit MAX_CLOSURE_FUNCTIONS {
-      long nameId = functionNameIds[function];
-      long flags = closureFunctionRows[8192 + function];
-      long forwardLength = closureFunctionRows[20480 + function];
-      long inverseLength = closureFunctionRows[28672 + function];
-      long parameterCount = closureFunctionRows[32768 + function];
-      long localCount = closureFunctionRows[36864 + function];
-      long typeCount = closureFunctionRows[45056 + function];
-      assert(-1 < nameId);
-      assert(nameId < stringCount);
-      assert(-1 < flags);
-      assert(flags < 16);
-      assert(-1 < forwardLength);
-      assert(-1 < inverseLength);
-      assert(-1 < parameterCount);
-      assert(parameterCount < localCount + 1);
-      assert(-1 < localCount);
-      assert(localCount < 257);
-      assert(typeCount == localCount + flags / 4 % 2);
-      assert(typeCount < MAX_CLOSURE_LOCAL_TYPES - expectedTypes + 1);
-      assert(forwardLength < MAX_LINKED_CODE_BYTES - expectedCode + 1);
-      expectedTypes += typeCount;
-      expectedCode += forwardLength;
-      if (0 < inverseLength) {
-        assert(inverseLength < MAX_LINKED_CODE_BYTES - expectedCode + 1);
-        expectedCode += inverseLength;
-      }
-
-      function += 1;
-    }
-
-    assert(expectedTypes == linkedTypeCount);
-    assert(expectedCode == linkedCodeBytes);
-    long sectionBytes = 4 + functionCount * 40 + linkedTypeCount * 4;
+    // The executable linker needs at most one type per four output bytes.
+    // Accept a shorter backing only when it covers every serialized word.
+    assert(-1 < linkedTypeCount);
+    assert(linkedTypeCount < bufferLength(linkedTypes) + 1);
+    assert(bufferLength(linkedTypes) < MAX_CLOSURE_LOCAL_TYPES + 1);
+    requireExtents(
+      functionCount,
+      closureFunctionRows,
+      stringCount,
+      functionNameIds,
+      linkedTypeCount,
+      linkedCodeBytes
+    );
+    long sectionBytes = 4 + functionCount * DESCRIPTOR_BYTES + linkedTypeCount * 4;
     assert(sectionBytes < bufferLength(output) - outputStart + 1);
 
-    writeUnsigned(functionCount, 4, output, outputStart);
-    long codeOffset = 0;
-    long typeOffset = 0;
-    function = 0;
-    while (function < functionCount) limit MAX_CLOSURE_FUNCTIONS {
-      long descriptor = outputStart + 4 + function * 40;
-      long selectedFlags = closureFunctionRows[8192 + function];
-      long selectedForwardLength = closureFunctionRows[20480 + function];
-      long selectedInverseLength = closureFunctionRows[28672 + function];
-      writeUnsigned(function, 4, output, descriptor);
-      writeUnsigned(functionNameIds[function], 4, output, descriptor + 4);
-      writeUnsigned(selectedFlags, 4, output, descriptor + 8);
-      writeUnsigned(codeOffset, 4, output, descriptor + 12);
-      writeUnsigned(selectedForwardLength, 4, output, descriptor + 16);
-      codeOffset += selectedForwardLength;
-      if (0 < selectedInverseLength) {
-        writeUnsigned(codeOffset, 4, output, descriptor + 20);
-        writeUnsigned(selectedInverseLength, 4, output, descriptor + 24);
-        codeOffset += selectedInverseLength;
-      } else {
-        writeUnsigned(4294967295, 4, output, descriptor + 20);
-        writeUnsigned(0, 4, output, descriptor + 24);
-      }
-
-      writeUnsigned(closureFunctionRows[32768 + function], 4, output, descriptor + 28);
-      writeUnsigned(closureFunctionRows[36864 + function], 4, output, descriptor + 32);
-      writeUnsigned(typeOffset, 4, output, descriptor + 36);
-      typeOffset += closureFunctionRows[45056 + function];
-      function += 1;
-    }
-
     long type = 0;
-    long typeStart = outputStart + 4 + functionCount * 40;
     while (type < linkedTypeCount) limit MAX_CLOSURE_LOCAL_TYPES {
-      writeUnsigned(linkedTypes[type], 4, output, typeStart + type * 4);
+      assert(-1 < linkedTypes[type]);
+      assert(linkedTypes[type] < 4294967296);
       type += 1;
     }
 
-    assert(codeOffset == linkedCodeBytes);
-    assert(typeOffset == linkedTypeCount);
+    long cursor = writeDescriptors(
+      functionCount,
+      closureFunctionRows,
+      functionNameIds,
+      output,
+      outputStart
+    );
+    type = 0;
+    while (type < linkedTypeCount) limit MAX_CLOSURE_LOCAL_TYPES {
+      cursor = writeUnsignedLittleEndian(output, cursor, linkedTypes[type], 4);
+      type += 1;
+    }
+
+    assert(cursor == outputStart + sectionBytes);
     return sectionBytes;
   }
 
-  /// Emits into the historical fixed-width section buffer.
+  /// Emits into a full-size standalone section buffer.
   public long emitLinkedFunctionSection(
     long functionCount,
     borrow mut words closureFunctionRows,

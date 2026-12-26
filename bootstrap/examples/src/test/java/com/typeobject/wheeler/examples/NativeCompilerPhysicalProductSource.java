@@ -350,6 +350,8 @@ final class NativeCompilerPhysicalProductSource {
                 0
               );
               if (PHYSICAL_COMPARABLE_COUNT < physicalProduct + 1) {
+                region bindings = new region(/* bytes= */ 32768, /* allocations= */ 1);
+                words instructionTargets = allocate(bindings, /* length= */ 4096);
                 directArtifact = compileStructuredArchiveModuleWithImportedTargets(
                   PACKAGE_TARGET_LIBRARY,
                   archive,
@@ -389,10 +391,13 @@ final class NativeCompilerPhysicalProductSource {
                   directRelocationRows,
                   directRelocationOwners,
                   directRelocationIdentities,
+                  instructionTargets,
                   compiledCallableArtifact,
                   compiledCallableIdentity
                 );
                 physicalDirectRelocationCount = directArtifact.relocationCount;
+                drop(instructionTargets);
+                drop(bindings);
               } else {
                 directArtifact = compileStructuredArchiveModuleProduct(
                   archive,

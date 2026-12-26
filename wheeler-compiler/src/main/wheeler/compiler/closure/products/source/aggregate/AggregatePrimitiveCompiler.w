@@ -116,7 +116,7 @@ classical class AggregatePrimitiveCompiler {
 
     utf8 sourceText = freezeUtf8(sourceBytes);
     assert(sourceClassicalClaimsAbsent(sourceText, kinds, starts, lengths, moduleRange));
-    long callableCount = stageSourceCallableProducts(
+    SourceCallableStage staged = stageSourceCallableProducts(
       sourceText,
       sourceStart,
       /* owner= */ 0,
@@ -144,7 +144,9 @@ classical class AggregatePrimitiveCompiler {
       parameterModes,
       parameterTotal
     );
+    long callableCount = staged.count;
     assert(-1 < callableCount);
+
     CallableTypeProductPlan types = materializePrimitiveCallableTypes(
       source,
       callableCount,

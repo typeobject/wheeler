@@ -164,14 +164,18 @@ final class NativeCodecProductFixture {
               cell += 1;
             }
             prepared = 1;
+            region bindings = new region(/* bytes= */ 32768, /* allocations= */ 1);
+            words instructionTargets = allocate(bindings, /* length= */ 4096);
             SourceProductArtifactPlan plan = compileStructuredArchiveModuleWithImportedTargets(
               PACKAGE_TARGET_LIBRARY, archive, 0, SOURCE_LENGTH, 1, CLASS_START, 13, 0, 1, bodyStarts, bodyLengths,
               0, importedRows, archive, importedStarts, 1, dependencies, firstParameters,
               parameterCounts, resultTypes, effects, parameterTypes, parameterModes,
               archive, nameStarts, nameLengths, identities, owners, archive,
               moduleStarts, moduleLengths, 2, identities, hashSlots, hashFunctions,
-              relocations, relocationOwners, relocationIdentities, artifact, identity
+              relocations, relocationOwners, relocationIdentities, instructionTargets, artifact, identity
             );
+            drop(instructionTargets);
+            drop(bindings);
             long cursor = 0;
             while (cursor < plan.length) limit 32768 {
               setByte(output, cursor, artifact[cursor]);

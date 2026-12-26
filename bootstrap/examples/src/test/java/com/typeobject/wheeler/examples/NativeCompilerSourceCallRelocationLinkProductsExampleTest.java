@@ -170,7 +170,8 @@ final class NativeCompilerSourceCallRelocationLinkProductsExampleTest {
               functionIdentities,
               hashSlots,
               hashFunctions,
-              resolvedTargets
+              resolvedTargets,
+              /* moduleMap= */ false
             );
             retainedFunctions = plan.functionCount;
             retainedInstructions = plan.instructionCount;

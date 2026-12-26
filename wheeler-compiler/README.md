@@ -39,9 +39,11 @@ caller-owned output buffer. It publishes the verified artifact length.
 The first four bytes give an unsigned little-endian archive length. Zero
 selects one strict UTF-8 source of up to 32,768 bytes after the length word.
 Otherwise the input holds the package archive followed by the rooted module
-manifest. The compiler checks the graph before it lowers the root. It can
-compile a single executable module or a root with scalar constant dependencies.
-An external import or another executable owner rejects the request.
+manifest. The compiler checks the graph before it lowers the root. It accepts
+single modules, scalar constant imports and local callable dependencies with
+primitive signatures and supported structured bodies. External imports and
+nominal declarations still need their own products. Only the root can carry
+globals and claims on this route.
 
 `wheeler.package.yaml`, its lock, and workspace sources define the closed build.
 Generated `vendor/` trees belong to exported offline bundles, not source control.
@@ -82,6 +84,14 @@ compiler tests and eight-module execution fixture use this path:
 7. The linker resolves stable callable and aggregate identities, rebases code
    and type windows, deduplicates strings, and emits a verified canonical
    container before publishing its identity.
+
+For a callable dependency, `CallableInputs.w` assigns function IDs in import
+order, visiting each dependency before its caller. `ExecutableCompiler.w`
+compiles one module at a time. `ExecutableProducts.w` copies the local functions,
+their types and their names before reusing the module buffer. A call to a local
+function adds the module base. An imported call uses its resolved identity.
+The last module binds the executable entry. The serialized compiler links and
+runs a chain of 25 helpers and one `main` with byte-for-byte stage-0 evidence.
 
 The final string table includes only names that the linked program uses.
 Source-local artifacts name their own classes and synthetic library entries.

@@ -22,6 +22,53 @@ classical class CountedFunctionProducts {
     long instructionCount
   ) {}
 
+  /// Keeps the descriptor prefix when a consumer links instructions one
+  /// module at a time. The archive rank follows the two identity columns.
+  public void appendFunctionDescriptors(
+    long owner,
+    long rank,
+    long first,
+    long count,
+    borrow mut words local,
+    borrow mut words functions
+  ) {
+    assert(-1 < owner);
+    assert(owner < MAX_MODULES);
+    assert(-1 < rank);
+    assert(-1 < first);
+    assert(0 < count);
+    assert(count < MAX_FUNCTIONS_PER_MODULE + 1);
+    assert(count < MAX_CLOSURE_FUNCTIONS - first + 1);
+    assert(bufferLength(local) == LOCAL_FUNCTION_ROWS);
+    assert(bufferLength(functions) == CLOSURE_FUNCTION_ROWS);
+
+    long row = 0;
+    while (row < count) limit MAX_FUNCTIONS_PER_MODULE {
+      assert(local[row] == row);
+      assert(-1 < local[512 + row]);
+      assert(-1 < local[576 + row]);
+      row += 1;
+    }
+
+    row = 0;
+    while (row < count) limit MAX_FUNCTIONS_PER_MODULE {
+      long target = first + row;
+      set(functions, target, owner);
+      set(functions, 4096 + target, row);
+      set(functions, 8192 + target, local[64 + row]);
+      set(functions, 12288 + target, rank);
+
+      long column = 2;
+      while (column < 10) limit 8 {
+        long value = local[column * MAX_FUNCTIONS_PER_MODULE + row];
+        set(functions, (column + 2) * MAX_CLOSURE_FUNCTIONS + target, value);
+        column += 1;
+      }
+
+      row += 1;
+    }
+  }
+
   /// Appends one source-local product after validating every source index and capacity.
   public CountedFunctionWindow appendFunctionProduct(
     long moduleOwner,
@@ -39,32 +86,15 @@ classical class CountedFunctionProducts {
   ) {
     assert(-1 < moduleOwner);
     assert(moduleOwner < MAX_MODULES);
-    assert(-1 < artifactRank);
-    assert(0 < functionCount);
-    assert(functionCount < MAX_FUNCTIONS_PER_MODULE + 1);
     assert(-1 < instructionCount);
     assert(instructionCount < MAX_INSTRUCTIONS_PER_MODULE + 1);
-    assert(-1 < closureFunctionCount);
-    assert(functionCount < MAX_CLOSURE_FUNCTIONS - closureFunctionCount + 1);
     assert(-1 < closureInstructionCount);
     assert(instructionCount < MAX_CLOSURE_INSTRUCTIONS - closureInstructionCount + 1);
-    assert(bufferLength(localFunctionRows) == LOCAL_FUNCTION_ROWS);
     assert(bufferLength(localInstructionRows) == LOCAL_INSTRUCTION_ROWS);
     assert(bufferLength(moduleFirstFunctions) == MAX_MODULES);
     assert(bufferLength(moduleFunctionCounts) == MAX_MODULES);
-    assert(bufferLength(closureFunctionRows) == CLOSURE_FUNCTION_ROWS);
     assert(bufferLength(closureInstructionRows) == CLOSURE_INSTRUCTION_ROWS);
     assert(moduleFunctionCounts[moduleOwner] == 0);
-
-    long function = 0;
-    while (function < functionCount) limit MAX_FUNCTIONS_PER_MODULE {
-      assert(localFunctionRows[function] == function);
-      long firstType = localFunctionRows[512 + function];
-      long typeCount = localFunctionRows[576 + function];
-      assert(-1 < firstType);
-      assert(-1 < typeCount);
-      function += 1;
-    }
 
     long instruction = 0;
     while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {
@@ -75,23 +105,14 @@ classical class CountedFunctionProducts {
       instruction += 1;
     }
 
-    function = 0;
-    while (function < functionCount) limit MAX_FUNCTIONS_PER_MODULE {
-      long functionTarget = closureFunctionCount + function;
-      set(closureFunctionRows, functionTarget, moduleOwner);
-      set(closureFunctionRows, 4096 + functionTarget, function);
-      set(closureFunctionRows, 8192 + functionTarget, localFunctionRows[64 + function]);
-      set(closureFunctionRows, 12288 + functionTarget, artifactRank);
-      set(closureFunctionRows, 16384 + functionTarget, localFunctionRows[128 + function]);
-      set(closureFunctionRows, 20480 + functionTarget, localFunctionRows[192 + function]);
-      set(closureFunctionRows, 24576 + functionTarget, localFunctionRows[256 + function]);
-      set(closureFunctionRows, 28672 + functionTarget, localFunctionRows[320 + function]);
-      set(closureFunctionRows, 32768 + functionTarget, localFunctionRows[384 + function]);
-      set(closureFunctionRows, 36864 + functionTarget, localFunctionRows[448 + function]);
-      set(closureFunctionRows, 40960 + functionTarget, localFunctionRows[512 + function]);
-      set(closureFunctionRows, 45056 + functionTarget, localFunctionRows[576 + function]);
-      function += 1;
-    }
+    appendFunctionDescriptors(
+      moduleOwner,
+      artifactRank,
+      closureFunctionCount,
+      functionCount,
+      localFunctionRows,
+      closureFunctionRows
+    );
 
     instruction = 0;
     while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {

@@ -4,6 +4,7 @@ module wheeler.compiler.closure.compiler_execution;
 
 import wheeler.compiler.closure.compiler_inputs;
 import wheeler.compiler.closure.counted_constant_executor;
+import wheeler.compiler.closure.executable_compiler;
 import wheeler.compiler.closure.module_symbols;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.compiler_core;
@@ -43,9 +44,12 @@ classical class CompilerExecution {
     return result;
   }
 
-  private CoreCompilation compileScalarRoot(
+  private CoreCompilation compileModules(
     borrow byteview archive,
+    borrow byteview manifest,
     CountedClosurePlan plan,
+    boolean callableDependencies,
+    borrow mut words identityStarts,
     borrow mut words targets,
     borrow mut words firstImports,
     borrow mut words directCounts,
@@ -109,29 +113,62 @@ classical class CompilerExecution {
       symbol += 1;
     }
 
-    CountedConstantExecution result = compileCountedConstantRoot(
-      archive,
-      plan.rootModule,
-      1,
-      starts,
-      lengths,
-      firstImports,
-      directCounts,
-      targets,
-      edgeCounts,
-      firstSymbols,
-      symbolCounts,
-      moduleStarts,
-      moduleLengths,
-      names,
-      sizes,
-      visibility,
-      types,
-      values,
-      resolved,
-      output
-    );
-    assert(result.attempted);
+    CoreCompilation result = new CoreCompilation(0, 0);
+    if (callableDependencies) {
+      long length = compileExecutableArchive(
+        archive,
+        manifest,
+        plan,
+        identityStarts,
+        targets,
+        firstImports,
+        directCounts,
+        order,
+        starts,
+        lengths,
+        firstSymbols,
+        symbolCounts,
+        moduleStarts,
+        moduleLengths,
+        classStarts,
+        classLengths,
+        names,
+        sizes,
+        visibility,
+        types,
+        values,
+        resolved,
+        output
+      );
+
+      // Section six starts at the offset in the verified code directory row.
+      result = new CoreCompilation(length, readUnsigned(output, 208, 8));
+    } else {
+      CountedConstantExecution scalar = compileCountedConstantRoot(
+        archive,
+        plan.rootModule,
+        1,
+        starts,
+        lengths,
+        firstImports,
+        directCounts,
+        targets,
+        edgeCounts,
+        firstSymbols,
+        symbolCounts,
+        moduleStarts,
+        moduleLengths,
+        names,
+        sizes,
+        visibility,
+        types,
+        values,
+        resolved,
+        output
+      );
+      assert(scalar.attempted);
+      result = new CoreCompilation(scalar.length, scalar.codeStart);
+    }
 
     drop(resolved);
     drop(values);
@@ -150,12 +187,14 @@ classical class CompilerExecution {
     drop(symbolCounts);
     drop(firstSymbols);
     drop(arena);
-    return new CoreCompilation(result.length, result.codeStart);
+    return result;
   }
 
   private CoreCompilation compilePlan(
     borrow byteview archive,
+    borrow byteview manifest,
     CountedClosurePlan plan,
+    borrow mut words identityStarts,
     borrow mut words targets,
     borrow mut words starts,
     borrow mut words lengths,
@@ -173,21 +212,27 @@ classical class CompilerExecution {
       return compileSourceRange(archive, starts[root], lengths[root], output);
     }
 
-    // Scalar substitution cannot preserve a dependency function or type.
-    // Reject the whole request before lowering the root in that case.
+    // A dependency with code needs its own descriptor and linked calls.
+    // Select the product path before attempting any scalar substitution.
+    boolean callableDependencies = false;
     long module = 0;
     while (module < plan.moduleCount) limit MAX_MODULES {
       if (module != root) {
-        assert(executable[module] == 0);
+        if (executable[module] == 1) {
+          callableDependencies = true;
+        }
       }
 
       module += 1;
 
     }
 
-    return compileScalarRoot(
+    return compileModules(
       archive,
+      manifest,
       plan,
+      callableDependencies,
+      identityStarts,
       targets,
       firstImports,
       directCounts,
@@ -233,7 +278,9 @@ classical class CompilerExecution {
       case CompilerInputResult.Value(CompilerInputPlan plan) {
         compiled = compilePlan(
           archive,
+          manifest,
           plan.closure,
+          identities,
           targets,
           starts,
           lengths,
