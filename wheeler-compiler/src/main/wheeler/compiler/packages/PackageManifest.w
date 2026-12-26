@@ -1,4 +1,4 @@
-//! Parses bounded canonical-YAML package manifests.
+//! Parses canonical YAML package manifests in section order.
 
 module wheeler.compiler.packages.manifest;
 
@@ -65,7 +65,7 @@ classical class Manifest {
     long capabilityCount
   ) {}
 
-  /// Defines the closed parse result; malformed YAML never returns a model.
+  /// A malformed section prevents the caller from receiving a model.
   public variant ManifestResult {
     case Value(ManifestModel manifest);
     case Error(long offset);
@@ -77,7 +77,214 @@ classical class Manifest {
     return new QuotedRange(start, length);
   }
 
-  /// Parses every canonical collection row that fits the caller-owned tables.
+  // An error offset can be zero. Keep it separate from the next token,
+  // which is negative only if this section failed.
+  private record CollectionEnd(long next, long rows, long sources, long error) {}
+
+  private long errorOffset(borrow mut words starts, long count, long token) {
+    if (token < count) {
+      return starts[token];
+    }
+
+    return 0;
+  }
+
+  private CollectionEnd failure(borrow mut words starts, long count, long token) {
+    return new CollectionEnd(-1, 0, 0, errorOffset(starts, count, token));
+  }
+
+  // The header occupies sixteen tokens. Each target owns the next run of
+  // source selectors, so advance the two row counts together after its tail.
+  private CollectionEnd targets(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    borrow mut words targetRows,
+    borrow mut words sourceRows
+  ) {
+    long cursor = 16;
+    long targetCount = 0;
+    long sourceCount = 0;
+    long previous = -1;
+    while (targetCount < 512) limit 512 {
+      if (cursor == count) {
+        break;
+      }
+
+      if (dashAt(source, kinds, starts, cursor) == false) {
+        break;
+      }
+
+      if (manifestTargetRowCapacity(targetRows, targetCount) == false) {
+        return failure(starts, count, cursor);
+      }
+
+      long tail = manifestTargetAdmissionProduct(
+        source,
+        kinds,
+        starts,
+        lengths,
+        count,
+        cursor,
+        sourceRows,
+        sourceCount
+      );
+      if (tail < 0) {
+        return failure(starts, count, cursor);
+      }
+
+      long name = manifestTargetNameToken(cursor);
+      if (-1 < previous) {
+        if (
+          manifestTargetNamesOrdered(source, starts, lengths, previous, name) == false
+        ) {
+          return failure(starts, count, name);
+        }
+      }
+
+      long kind = manifestTargetKind(
+        source,
+        kinds,
+        starts,
+        lengths,
+        manifestTargetKindToken(cursor)
+      );
+      long root = manifestTargetRootToken(cursor);
+      long row = manifestTargetHeadRowProduct(
+        starts,
+        lengths,
+        targetRows,
+        targetCount,
+        kind,
+        name,
+        root
+      );
+      long test = manifestBooleanToken(source, starts, lengths, manifestTargetTestToken(tail));
+      long width = manifestTargetSourceCount(cursor, tail);
+      if (width == 0) {
+        targetCount = manifestNonmodularTargetTailRowProduct(
+          targetRows,
+          row,
+          sourceCount,
+          width,
+          test
+        );
+      } else {
+        targetCount = manifestModularTargetTailRowProduct(
+          starts,
+          lengths,
+          targetRows,
+          row,
+          manifestTargetModuleToken(cursor),
+          sourceCount,
+          width,
+          test
+        );
+      }
+
+      sourceCount += width;
+      previous = name;
+      cursor = manifestTargetNextToken(tail);
+    }
+
+    if (targetCount == 0) {
+      return failure(starts, count, count);
+    }
+
+    return new CollectionEnd(cursor, targetCount, sourceCount, 0);
+  }
+
+  // Dependencies and capabilities both allow an empty bracket pair. In
+  // a nonempty list the row parser distinguishes bad syntax from a name
+  // that repeats or precedes its predecessor.
+  private CollectionEnd entries(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long first,
+    borrow mut words rows,
+    boolean dependencies
+  ) {
+    long cursor = first;
+    if (count < cursor + 1) {
+      return failure(starts, count, count);
+    }
+
+    long empty = manifestEmptySectionKind(source, kinds, starts, count, cursor);
+    if (empty < 0) {
+      return failure(starts, count, cursor);
+    }
+
+    if (empty == 1) {
+      return new CollectionEnd(cursor + 2, 0, 0, 0);
+    }
+
+    long row = 0;
+    while (row < 512) limit 512 {
+      if (cursor == count) {
+        break;
+      }
+
+      long next = 0;
+      if (dependencies) {
+        if (dashAt(source, kinds, starts, cursor) == false) {
+          break;
+        }
+
+        next = manifestDependencyEntryProduct(
+          source,
+          kinds,
+          starts,
+          lengths,
+          count,
+          cursor,
+          rows,
+          row
+        );
+        if (next == 0) {
+          return failure(starts, count, manifestDependencyNameToken(cursor));
+        }
+      } else {
+        next = manifestCapabilityEntryProduct(
+          source,
+          kinds,
+          starts,
+          lengths,
+          count,
+          cursor,
+          rows,
+          row
+        );
+        if (next == 0) {
+          return failure(starts, count, manifestCapabilityNameToken(cursor));
+        }
+      }
+
+      if (next < 0) {
+        return failure(starts, count, cursor);
+      }
+
+      row = next;
+      if (dependencies) {
+        cursor = manifestDependencyNextToken(cursor);
+      } else {
+        cursor = manifestCapabilityNextToken(cursor);
+      }
+    }
+
+    if (row == 0) {
+      return failure(starts, count, count);
+    }
+
+    return new CollectionEnd(cursor, row, 0, 0);
+  }
+
+  /// Check each section key at the preceding section's first unread token.
+  /// Missing keys at EOF have no token whose source offset we can read.
   public ManifestResult parseManifest(
     borrow utf8 source,
     borrow mut words kinds,
@@ -93,225 +300,73 @@ classical class Manifest {
       return new ManifestResult.Error(0);
     }
 
-    long cursor = 16;
-    long targetCount = 0;
-    long sourceCount = 0;
-    long previousTargetToken = -1;
-    boolean parsingTargets = true;
-    while (parsingTargets) limit 512 {
-      if (cursor < count) {
-        if (dashAt(source, kinds, starts, cursor)) {
-          if (manifestTargetRowCapacity(targetRows, targetCount) == false) {
-            return new ManifestResult.Error(starts[cursor]);
-          }
-
-          long tail = manifestTargetAdmissionProduct(
-            source,
-            kinds,
-            starts,
-            lengths,
-            count,
-            cursor,
-            sourceRows,
-            sourceCount
-          );
-          if (tail < 0) {
-            return new ManifestResult.Error(starts[cursor]);
-          }
-
-          long nameToken = manifestTargetNameToken(cursor);
-          if (-1 < previousTargetToken) {
-            boolean targetsOrdered = manifestTargetNamesOrdered(
-              source,
-              starts,
-              lengths,
-              previousTargetToken,
-              nameToken
-            );
-            if (targetsOrdered == false) {
-              return new ManifestResult.Error(starts[nameToken]);
-            }
-          }
-
-          long kindToken = manifestTargetKindToken(cursor);
-          long kind = manifestTargetKind(source, kinds, starts, lengths, kindToken);
-          long rootToken = manifestTargetRootToken(cursor);
-          long targetSourceCount = manifestTargetSourceCount(cursor, tail);
-          long testToken = manifestTargetTestToken(tail);
-          long test = manifestBooleanToken(source, starts, lengths, testToken);
-          long targetRow = manifestTargetHeadRowProduct(
-            starts,
-            lengths,
-            targetRows,
-            targetCount,
-            kind,
-            nameToken,
-            rootToken
-          );
-          if (targetSourceCount != 0) {
-            long moduleToken = manifestTargetModuleToken(cursor);
-            targetCount = manifestModularTargetTailRowProduct(
-              starts,
-              lengths,
-              targetRows,
-              targetRow,
-              moduleToken,
-              sourceCount,
-              targetSourceCount,
-              test
-            );
-          } else {
-            targetCount = manifestNonmodularTargetTailRowProduct(
-              targetRows,
-              targetRow,
-              sourceCount,
-              targetSourceCount,
-              test
-            );
-          }
-
-          sourceCount += targetSourceCount;
-          previousTargetToken = nameToken;
-          cursor = manifestTargetNextToken(tail);
-        } else {
-          parsingTargets = false;
-        }
-      } else {
-        parsingTargets = false;
-      }
+    CollectionEnd selected = targets(
+      source,
+      kinds,
+      starts,
+      lengths,
+      count,
+      targetRows,
+      sourceRows
+    );
+    if (selected.next < 0) {
+      return new ManifestResult.Error(selected.error);
     }
 
-    if (targetCount == 0) {
-      return new ManifestResult.Error(0);
-    }
-
+    long cursor = selected.next;
     if (
       manifestDependenciesPresent(source, kinds, starts, lengths, count, cursor) == false
     ) {
-      return new ManifestResult.Error(starts[cursor]);
+      return new ManifestResult.Error(errorOffset(starts, count, cursor));
     }
 
-    cursor += 2;
-    long dependencyCount = 0;
-    if (cursor == count) {
-      return new ManifestResult.Error(0);
+    CollectionEnd required = entries(
+      source,
+      kinds,
+      starts,
+      lengths,
+      count,
+      cursor + 2,
+      dependencyRows,
+      /* dependencies= */ true
+    );
+    if (required.next < 0) {
+      return new ManifestResult.Error(required.error);
     }
 
-    boolean emptyDependencies = false;
-    long dependencySectionKind = manifestEmptySectionKind(source, kinds, starts, count, cursor);
-    if (dependencySectionKind < 0) {
-      return new ManifestResult.Error(starts[cursor]);
-    }
-
-    if (dependencySectionKind == 1) {
-      cursor += 2;
-      emptyDependencies = true;
-    }
-
-    if (emptyDependencies == false) {
-      boolean parsingDependencies = true;
-      while (parsingDependencies) limit 512 {
-        if (cursor < count) {
-          if (dashAt(source, kinds, starts, cursor)) {
-            long nextDependencyRow = manifestDependencyEntryProduct(
-              source,
-              kinds,
-              starts,
-              lengths,
-              count,
-              cursor,
-              dependencyRows,
-              dependencyCount
-            );
-            if (nextDependencyRow < 0) {
-              return new ManifestResult.Error(starts[cursor]);
-            }
-
-            if (nextDependencyRow == 0) {
-              long dependencyNameToken = manifestDependencyNameToken(cursor);
-              return new ManifestResult.Error(starts[dependencyNameToken]);
-            }
-
-            dependencyCount = nextDependencyRow;
-            cursor = manifestDependencyNextToken(cursor);
-          } else {
-            parsingDependencies = false;
-          }
-        } else {
-          parsingDependencies = false;
-        }
-      }
-
-      if (dependencyCount == 0) {
-        return new ManifestResult.Error(0);
-      }
-    }
-
+    cursor = required.next;
     if (
       manifestCapabilitiesPresent(source, kinds, starts, lengths, count, cursor) == false
     ) {
-      return new ManifestResult.Error(starts[cursor]);
+      return new ManifestResult.Error(errorOffset(starts, count, cursor));
     }
 
-    cursor += 2;
-    long capabilityCount = 0;
-    if (cursor == count) {
-      return new ManifestResult.Error(0);
+    CollectionEnd allowed = entries(
+      source,
+      kinds,
+      starts,
+      lengths,
+      count,
+      cursor + 2,
+      capabilityRows,
+      /* dependencies= */ false
+    );
+    if (allowed.next < 0) {
+      return new ManifestResult.Error(allowed.error);
     }
 
-    boolean emptyCapabilities = false;
-    long capabilitySectionKind = manifestEmptySectionKind(source, kinds, starts, count, cursor);
-    if (capabilitySectionKind < 0) {
-      return new ManifestResult.Error(starts[cursor]);
-    }
-
-    if (capabilitySectionKind == 1) {
-      cursor += 2;
-      emptyCapabilities = true;
-    }
-
-    if (emptyCapabilities == false) {
-      while (cursor < count) limit 512 {
-        long nextCapabilityRow = manifestCapabilityEntryProduct(
-          source,
-          kinds,
-          starts,
-          lengths,
-          count,
-          cursor,
-          capabilityRows,
-          capabilityCount
-        );
-        if (nextCapabilityRow < 0) {
-          return new ManifestResult.Error(starts[cursor]);
-        }
-
-        if (nextCapabilityRow == 0) {
-          long capabilityNameToken = manifestCapabilityNameToken(cursor);
-          return new ManifestResult.Error(starts[capabilityNameToken]);
-        }
-
-        capabilityCount = nextCapabilityRow;
-        cursor = manifestCapabilityNextToken(cursor);
-      }
-
-      if (capabilityCount == 0) {
-        return new ManifestResult.Error(0);
-      }
-    }
-
-    if (cursor < count) {
-      return new ManifestResult.Error(starts[cursor]);
+    if (allowed.next != count) {
+      return new ManifestResult.Error(errorOffset(starts, count, allowed.next));
     }
 
     ManifestModel manifest = new ManifestModel(
       range(starts, lengths, 7),
       range(starts, lengths, 10),
       range(starts, lengths, 13),
-      targetCount,
-      sourceCount,
-      dependencyCount,
-      capabilityCount
+      selected.rows,
+      selected.sources,
+      required.rows,
+      allowed.rows
     );
     return new ManifestResult.Value(manifest);
   }

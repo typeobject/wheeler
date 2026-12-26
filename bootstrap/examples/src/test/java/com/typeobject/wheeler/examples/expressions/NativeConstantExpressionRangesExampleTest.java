@@ -79,7 +79,7 @@ final class NativeConstantExpressionRangesExampleTest {
   @ValueSource(strings = {
       "1 2", "BASE BASE", "BASE +", "1 = 1", "1 = = 1", "1 = /* gap */ = 1",
       "1 ==", "1 < 2 < 3", "true & false", "true ^ false", "true + 1", "1 == true",
-      "!1", "-BASE", "(1 + 2", "1 + 2)", "unknown", "private.bounds::BASE",
+      "!1", "-", "1 + -", "-BASE", "(1 + 2", "1 + 2)", "unknown", "private.bounds::BASE",
       "rotateRight32(1, -1)", "rotateRight32(1, 32)", "rotateRight32(true, 1)",
       "rotateRight32(1, true)", "rotateRight32(1)", "1 / 0", "1 % 0",
       "9223372036854775808", "-9223372036854775809"

@@ -90,11 +90,47 @@ final class NativeManifestIdentityExampleTest {
     assertNoIdentity(program, new byte[1025]);
   }
 
+  @Test
+  void missingSectionAtTheLastTokenDoesNotReadAnOffsetPastTheEnd() throws Exception {
+    // Give the scanner exactly enough rows for the truncated input. A read
+    // from starts[count] traps before the parser can return its diagnostic.
+    // A modular target keeps even the shorter prefix above the 35-token
+    // header minimum. Check that the parser reached the first target row.
+    String manifest = MANIFEST.replace("    test: false", """
+            module: "demo.main"
+            sources:
+              - "src"
+            test: false
+        """.stripTrailing());
+    for (String section : new String[] {"dependencies:", "capabilities:"}) {
+      String input = manifest.substring(0, manifest.indexOf(section));
+      int tokens = section.equals("dependencies:") ? 36 : 40;
+      var fixture = Files.readString(FIXTURE)
+          .replace("allocate(arena, 256)", "allocate(arena, " + tokens + ")")
+          .replace("state long diagnosticOffset = 0;", "state long diagnosticOffset = -1;")
+          .replace("diagnosticOffset = offset;", """
+              assert(count == bufferLength(starts));
+              assert(targetRows[TARGET_SOURCE_COUNT] == 1);
+              diagnosticOffset = offset;
+              """);
+      var machine = vm(program(fixture), input.getBytes(StandardCharsets.UTF_8));
+
+      assertThrows(VmTrap.class, machine::run);
+      assertEquals(0, machine.global("diagnosticOffset"), section);
+      assertEquals(0, machine.global("published"));
+      assertArrayEquals(new byte[32], machine.hostOutput());
+    }
+  }
+
   private static Program program() throws Exception {
+    return program(Files.readString(FIXTURE));
+  }
+
+  private static Program program(String fixture) throws Exception {
     Map<String, String> modules = new LinkedHashMap<>(
         CompilerSources.moduleClosure("wheeler.compiler.packages.manifest"));
     modules.put("ContentIdentity.w", CoreSources.read("crypto/ContentIdentity.w"));
-    modules.put("NativeManifestIdentity.w", Files.readString(FIXTURE));
+    modules.put("NativeManifestIdentity.w", fixture);
     modules.put("Scanner.w", CompilerSources.read("lexer/Scanner.w"));
     modules.put("Sha256.w", CoreSources.read("crypto/Sha256.w"));
     return new WheelerCompiler().compileModuleFiles(
