@@ -35,8 +35,10 @@ fresh product archive, resets the counters and assigns ranks from zero. The
 harness checks every owner and frame before sharing the results within that
 test worker. JUnit runs up to two classes at once in that worker. Methods in
 each class run in sequence. The graph, callable-free and linked closure tests
-each run a separate VM. The linked closure test compares the complete selected
-artifact prefix with stage 0 and checks each relocated callable body.
+each run a separate VM. JUnit schedules these independent passes first so
+that the final link can run alongside the batch tests. The linked closure
+test compares the complete selected artifact prefix with stage 0 and checks
+each relocated callable body. The ordinary tests own the coverage report.
 
 ## Trust boundary
 

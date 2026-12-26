@@ -18,10 +18,12 @@ import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** Compares every callable-free owner in the rooted compiler target, not just its first authority. */
+@Order(3)
 final class NativeCompilerCallableFreePhysicalProductExampleTest {
   private record Reference(PhysicalModule module, int owner, byte[] artifact) {}
 
