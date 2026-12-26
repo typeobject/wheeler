@@ -124,8 +124,10 @@ final class SourceProofFixture {
       int tokenCapacity = 4_096;
       int moduleRangeWords = 2;
       int nameCapacity = CAPACITY * 256;
+      // The binder consumes each claim as the member front closes. Only
+      // the claim, origin and callable columns outlive that visit.
       var wordLengths = List.of(tokenCapacity, tokenCapacity, tokenCapacity, moduleRangeWords,
-          CAPACITY, CAPACITY, CAPACITY * (COLUMNS + ORIGIN_COLUMNS), CAPACITY, CAPACITY, CAPACITY);
+          CAPACITY * (COLUMNS + ORIGIN_COLUMNS), CAPACITY, CAPACITY, CAPACITY);
       long scratchBytes = wordLengths.stream().mapToLong(Integer::longValue).sum() * Long.BYTES + nameCapacity;
       int scratchBuffers = wordLengths.size() + 1;
       long stepClaims = claims.stream().filter(claim -> claim.rule() == 4).count();

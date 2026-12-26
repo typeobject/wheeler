@@ -163,7 +163,7 @@ final class NativeCompilerCallStatementWindowExampleTest {
     int bodyStart = source.indexOf('{', source.indexOf("recurse("));
     int bodyLength = source.indexOf('}', bodyStart) - bodyStart + 1;
     String body = """
-        region products = new region(PRODUCT_BYTES, /* allocations= */ 9);
+        region products = new region(PRODUCT_BYTES, /* allocations= */ 10);
         bytes emptyNames = allocateBytes(products, EMPTY_NAME_BYTES);
         words bodies = allocate(products, 4096);
         words bodyLengths = allocate(products, 4096);
@@ -171,6 +171,7 @@ final class NativeCompilerCallStatementWindowExampleTest {
         words calls = allocate(products, 1024);
         words callStatements = allocate(products, 256);
         words values = allocate(products, 7168);
+        words effects = allocate(products, 64);
         words functionLocals = allocate(products, 64);
         words statementLocals = allocate(products, 8192);
         set(bodies, 0, %d);
@@ -191,7 +192,7 @@ final class NativeCompilerCallStatementWindowExampleTest {
           cell += 1;
         }
         SourceValueProductPlan valuesPlan = materializeSourceValueProductsWithCalls(
-          source, emptyNames, 0, 0, bodyLengths, 0, 0, 1, 0, bodies, 1, statements, 16384, 20480,
+          source, emptyNames, 0, 0, bodyLengths, 0, 0, 1, effects, bodies, 1, statements, 16384, 20480,
           1, calls, callStatements, values, functionLocals, statementLocals
         );
         assert(valuesPlan.valid == false);
@@ -204,6 +205,7 @@ final class NativeCompilerCallStatementWindowExampleTest {
         }
         drop(statementLocals);
         drop(functionLocals);
+        drop(effects);
         drop(values);
         drop(callStatements);
         drop(calls);
@@ -217,7 +219,7 @@ final class NativeCompilerCallStatementWindowExampleTest {
         "wheeler.compiler.closure.source_statement_products",
         "wheeler.compiler.closure.source_value_products"), 4096, """
         const long EMPTY_NAME_BYTES = 1;
-        const long PRODUCT_WORDS = 4096 * 2 + 24576 + 1024 + 256 + 7168 + 64 + 8192;
+        const long PRODUCT_WORDS = 4096 * 2 + 24576 + 1024 + 256 + 7168 + 64 * 2 + 8192;
         const long PRODUCT_BYTES = PRODUCT_WORDS * 8 + EMPTY_NAME_BYTES;
         """, body);
     NativeSourceFrontFixture.check(program, source, machine -> {});

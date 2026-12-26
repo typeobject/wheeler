@@ -208,6 +208,7 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 - [x] Counted aggregate archival validates retained descriptor ranges, then removes exact generated aggregate, case, and member suffixes before closure publication.
 - [x] Instruction-local create, move, loan, release, and drop owner rows map atomically to aggregate and member projections.
 - [x] Final callable local types consume validated temporary nominal projections and exact function-local carrier projections. Aggregate construction operands consume stable aggregate projections.
+- [x] The compiler entry links ordinary and reversible callables in the same module. Declaration effects select inverse bodies and result slots. Tests compare complete artifacts with repeated inverse subjects, a claim-free reversible helper, imported calls and a root entry. Module verification covers 64 descriptors, including stubs and any synthetic entry.
 - [x] Proof and result-slot products compile through the counted path. `ProofRules.w` is retained as its physical semantic owner, `ResultSlotVerifier.w` compiles byte for byte without dependency source, and linked proof rows share the verified product container.
 - [x] WIP-0052 publishes bounded multi-statement block and loop products. Physical loops remain source control flow and are not rewritten as recursion. Physical adoption remains tracked by WIP-0052.
 - [x] `NativeCompilerPhysicalBatch` checks the physical graph once for individual
@@ -359,11 +360,13 @@ remain open. Initializer retention is not their acceptance evidence.
 
 ### Scoped constants and ordinary claim composition
 
-`SourceClassicalCoverage.w` joins ordinary claims with the existing homogeneous
-reversible policy. It rejects mixed or unsupported effects before composition.
-Claim-free ordinary modules reuse the empty scanner and module-range scratch.
-Claim-bearing modules stage a local effect column and call the shared binder.
-The old inverse-named coverage plan and duplicate policy path are removed.
+`SourceClassicalCoverage.w` checks the entry and counts reversible declarations.
+Each callable keeps its own effect through local planning, statement lowering
+and descriptor emission. Claims bind independently of that count. An inverse
+claim needs a reversible subject. The compiler generates its inverse once,
+even if several claims name it. Claim-free ordinary modules reuse scanner
+scratch. The binder visits each claim at its member front and stages its
+origin beside the claim rows.
 
 `ArchiveStructuredSourceModuleCompiler.w` validates the complete detached scalar
 packet before copying body columns. The table count and redundant body-name
@@ -387,8 +390,8 @@ the constant is unused. Publication storage survives each rejection.
 The archive fixture rewinds and replays the complete coverage phase for accepted
 claims, rejected subjects, and claim absence. It checks phase snapshots rather
 than claiming a full compiler-run rewind. Absence adds no owned buffer or region.
-The claim-bearing effect arena is `64 * 8` bytes with one allocation. The shared
-proof arena has `64 * 5` words and `64 * 256` copied-name bytes, for
+The effect and origin arena uses `64 * 3 * 8` bytes in two allocations.
+The shared proof arena has `64 * 5` words and `64 * 256` copied-name bytes, for
 `64 * 5 * 8 + 64 * 256` bytes and two allocations. These bounds do not widen the
 scanner, lifetime-buffer, or final-proof limits.
 

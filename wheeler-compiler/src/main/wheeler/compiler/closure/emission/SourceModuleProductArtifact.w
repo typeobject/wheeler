@@ -2,172 +2,499 @@
 
 module wheeler.compiler.closure.source_module_product_artifact;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.closure.source_global_section;
 import wheeler.compiler.closure.source_product_artifact;
 import wheeler.compiler.encoding;
 import wheeler.compiler.encoding_widths;
-import wheeler.compiler.instruction_forms;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
+import wheeler.compiler.source_member_modifiers;
 import wheeler.compiler.type_codes;
 
 classical class SourceModuleProductArtifact {
   private const long ARTIFACT_BYTES = 32768;
-  private const long CALLABLE_ROWS = 320;
   private const long MAX_CALLABLES = 64;
-  private const long MAX_CODE_BYTES = 262144;
   private const long MAX_STRINGS = 256;
-  private const long TYPE_ROWS = 12288;
-  private const long FUNCTION_DESCRIPTOR_FIELDS = 10;
-  private const long FUNCTION_DESCRIPTOR_BYTES = FUNCTION_DESCRIPTOR_FIELDS * ENCODING_WIDTH_U32;
   private const long SECTION_ROWS = 64;
-  private const long SECTION_COLUMNS = 2;
-  private const long SECTION_BUFFERS = 1 + SECTION_COLUMNS;
-  private const long SECTION_BYTES = ARTIFACT_BYTES + SECTION_ROWS * SECTION_COLUMNS
-    * ENCODING_WIDTH_U64;
+  private const long SECTION_BYTES = ARTIFACT_BYTES + SECTION_ROWS * 2 * ENCODING_WIDTH_U64;
+  private const long NO_INVERSE = 4294967295;
 
-  private void writeUnsigned(borrow mut bytes output, long cursor, long width, long value) {
-    assert(-1 < value);
-    long remaining = value;
-    long outputByte = 0;
-    while (outputByte < width) limit 8 {
-      setByte(output, cursor + outputByte, remaining % 256);
-      remaining = remaining / 256;
-      outputByte += 1;
+  // Local descriptors precede verifier stubs. A library also needs a final
+  // synthetic entry. The linker drops this whole suffix after verification.
+  private record Layout(long locals, long targets, long functions, long entry) {}
+
+  private record Cursor(long types, long code) {}
+
+  private Layout layout(long count, long stubs, long entry, borrow mut words results) {
+    assert(-1 < count);
+    assert(count < MAX_CALLABLES + 1);
+    assert(-1 < stubs);
+    assert(stubs < MAX_CALLABLES - count + 1);
+    assert(-2 < entry);
+    assert(entry < count);
+    assert(bufferLength(results) == MAX_CALLABLES);
+
+    long targets = count + stubs;
+    if (entry < 0) {
+      // The synthetic library entry also occupies one local descriptor.
+      assert(targets < MAX_CALLABLES);
+      return new Layout(count, targets, targets + 1, targets);
     }
 
-    assert(remaining == 0);
+    assert(results[entry] == 0);
+    return new Layout(count, targets, targets, entry);
   }
 
-  private long stubCodeLength(long resultType) {
-    if (resultType == 0) {
-      return ENCODING_INSTRUCTION_HEADER_BYTES;
-    }
-
-    long constantOperands = expectedOperandCount(OPCODE_LOCAL_CONST);
-    long returnOperands = expectedOperandCount(OPCODE_RETURN_VALUE);
-    if (resultType == TYPE_SIGNED) {
-      return ENCODING_INSTRUCTION_HEADER_BYTES * 2 + (constantOperands + returnOperands)
-        * ENCODING_WIDTH_U64;
-    }
-
-    assert(resultType == TYPE_BOOLEAN);
-    long comparisonOperands = expectedOperandCount(OPCODE_LOCAL_EQ);
-    return ENCODING_INSTRUCTION_HEADER_BYTES * 4 + (
-      constantOperands * 2 + comparisonOperands + returnOperands
-    ) * ENCODING_WIDTH_U64;
+  private void word(borrow mut bytes output, long cursor, long value) {
+    assert(writeUnsignedLittleEndian(output, cursor, value, 4) == cursor + 4);
   }
 
-  private long writeStubCode(
-    borrow mut bytes output,
-    long cursor,
-    long parameterCount,
-    long resultType
-  ) {
-    if (resultType == 0) {
-      return writeInstructionHeader(output, cursor, OPCODE_RETURN, INSTRUCTION_FORM_NULLARY);
+  private long hexDigit(long value) {
+    if (value < 10) {
+      return value + 48;
     }
 
-    if (resultType == TYPE_SIGNED) {
-      cursor = writeInstructionHeader(
-        output,
-        cursor,
-        OPCODE_LOCAL_CONST,
-        INSTRUCTION_FORM_BINARY
-      );
-      cursor = writeUnsignedLittleEndian(output, cursor, parameterCount, 8);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, /* width= */ 8);
-      cursor = writeInstructionHeader(
-        output,
-        cursor,
-        OPCODE_RETURN_VALUE,
-        INSTRUCTION_FORM_UNARY
-      );
-      return writeUnsignedLittleEndian(output, cursor, parameterCount, 8);
-    }
-
-    assert(resultType == TYPE_BOOLEAN);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, parameterCount, 8);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, /* width= */ 8);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, parameterCount + 1, 8);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, /* width= */ 8);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_EQ, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, parameterCount + 2, 8);
-    cursor = writeUnsignedLittleEndian(output, cursor, parameterCount, 8);
-    cursor = writeUnsignedLittleEndian(output, cursor, parameterCount + 1, 8);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, INSTRUCTION_FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, parameterCount + 2, 8);
+    return value + 87;
   }
 
-  private long writeStringSection(
+  private long writeStrings(
     borrow byteview strings,
-    long stringBytes,
-    long stringCount,
-    long stubCount,
-    borrow mut words stringStarts,
-    borrow mut words stringLengths,
+    long bytesUsed,
+    long count,
+    long stubs,
+    borrow mut words starts,
+    borrow mut words lengths,
     borrow mut bytes output,
-    long outputStart
+    long start
   ) {
-    assert(-1 < stringBytes);
-    assert(stringBytes < bufferLength(strings) + 1);
-    assert(0 < stringCount);
-    assert(-1 < stubCount);
-    assert(stubCount < MAX_CALLABLES + 1);
-    assert(stringCount < MAX_STRINGS - stubCount + 1);
-    assert(bufferLength(stringStarts) == MAX_STRINGS);
-    assert(bufferLength(stringLengths) == MAX_STRINGS);
-    long cursor = outputStart;
-    writeUnsigned(output, cursor, 4, stringCount + stubCount);
-    cursor += 4;
-    long string = 0;
-    while (string < stringCount) limit MAX_STRINGS {
-      long start = stringStarts[string];
-      long length = stringLengths[string];
-      assert(-1 < start);
-      assert(-1 < length);
-      assert(start < stringBytes + 1);
-      assert(length < stringBytes - start + 1);
-      writeUnsigned(output, cursor, 4, length);
+    assert(-1 < bytesUsed);
+    assert(bytesUsed < bufferLength(strings) + 1);
+    assert(0 < count);
+    assert(count < MAX_STRINGS - stubs + 1);
+    assert(bufferLength(starts) == MAX_STRINGS);
+    assert(bufferLength(lengths) == MAX_STRINGS);
+
+    word(output, start, count + stubs);
+    long cursor = start + 4;
+    long row = 0;
+    while (row < count) limit MAX_STRINGS {
+      long offset = starts[row];
+      long length = lengths[row];
+      assert(artifactRange(offset, length, bytesUsed));
+      word(output, cursor, length);
       cursor += 4;
-      long stringByte = 0;
-      while (stringByte < length) limit ARTIFACT_BYTES {
-        setByte(output, cursor, strings[start + stringByte]);
+
+      long index = 0;
+      while (index < length) limit ARTIFACT_BYTES {
+        setByte(output, cursor, strings[offset + index]);
         cursor += 1;
-        stringByte += 1;
+        index += 1;
       }
 
-      string += 1;
+      row += 1;
     }
 
-    // `~xx` is unique per verifier stub and sorts after every source identifier.
+    // The stub suffix ~00 through ~3f sorts after all source identifiers.
     long stub = 0;
-    while (stub < stubCount) limit MAX_CALLABLES {
-      writeUnsigned(output, cursor, 4, 3);
-      cursor += 4;
-      setByte(output, cursor, 126);
-      long high = stub / 16;
-      long low = stub % 16;
-      long highScalar = high + 48;
-      long lowScalar = low + 48;
-      if (9 < high) {
-        highScalar = high + 87;
-      }
-
-      if (9 < low) {
-        lowScalar = low + 87;
-      }
-
-      setByte(output, cursor + 1, highScalar);
-      setByte(output, cursor + 2, lowScalar);
-      cursor += 3;
+    while (stub < stubs) limit MAX_CALLABLES {
+      word(output, cursor, 3);
+      setByte(output, cursor + 4, 126);
+      setByte(output, cursor + 5, hexDigit(stub / 16));
+      setByte(output, cursor + 6, hexDigit(stub % 16));
+      cursor += 7;
       stub += 1;
     }
 
-    return cursor - outputStart;
+    return cursor - start;
+  }
+
+  private long preamble(
+    Layout plan,
+    long name,
+    long globalCount,
+    long firstGlobal,
+    borrow mut words globals,
+    borrow byteview strings,
+    long stringBytes,
+    long stringCount,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut bytes output,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    assert(-1 < name);
+    assert(name < stringCount);
+    ModuleManifestProduct manifest = new ModuleManifestProduct(
+      name,
+      plan.entry,
+      /* maxHistory= */ 4000000,
+      /* kind= */ 0,
+      /* maxStepsLow= */ 4000000,
+      /* maxStepsHigh= */ 0
+    );
+    long cursor = writeModuleManifestProduct(manifest, output, 0);
+    set(starts, 0, 0);
+    set(lengths, 0, cursor);
+
+    long names = writeStrings(
+      strings,
+      stringBytes,
+      stringCount,
+      plan.targets - plan.locals,
+      stringStarts,
+      stringLengths,
+      output,
+      cursor
+    );
+    set(starts, 1, cursor);
+    set(lengths, 1, names);
+    cursor += names;
+
+    long types = writeSourceGlobalTypeSection(
+      globalCount,
+      firstGlobal,
+      globals,
+      stringCount,
+      output,
+      cursor
+    );
+    set(starts, 2, cursor);
+    set(lengths, 2, types);
+    cursor += types;
+
+    // This pass handles primitive signatures, so the variant table is empty.
+    word(output, cursor, 0);
+    set(starts, 3, cursor);
+    set(lengths, 3, 4);
+    return cursor + 4;
+  }
+
+  private long resultFlags(long result, long effect) {
+    if (effect != 0) {
+      assert(effect == MEMBER_REV);
+    }
+
+    if (result == 0) {
+      return 0;
+    }
+
+    if (result != TYPE_SIGNED) {
+      assert(result == TYPE_BOOLEAN);
+    }
+
+    // Forward verification sees the result slot first. The inverse pass
+    // sets the reversible flag when it inserts the matching inverse body.
+    if (effect == MEMBER_REV) {
+      return 12;
+    }
+
+    return 4;
+  }
+
+  private Cursor writeLocals(
+    Layout plan,
+    long start,
+    long stringCount,
+    borrow mut words effects,
+    borrow mut words callables,
+    borrow mut words parameters,
+    borrow mut words results,
+    borrow mut words names,
+    long typeCount,
+    borrow mut words types,
+    long codeLength,
+    borrow mut bytes output
+  ) {
+    assert(bufferLength(callables) == 5 * MAX_CALLABLES);
+    assert(bufferLength(parameters) == MAX_CALLABLES);
+    assert(bufferLength(names) == MAX_CALLABLES);
+    assert(-1 < typeCount);
+    assert(typeCount < 4097);
+    assert(bufferLength(types) == 12288);
+
+    long base = start + plan.functions * DESCRIPTOR_BYTES;
+    long code = 0;
+    long localRow = 0;
+    long type = 0;
+    long row = 0;
+    while (row < plan.locals) limit MAX_CALLABLES {
+      long length = callables[64 + row];
+      long locals = callables[256 + row];
+      assert(callables[row] == code);
+      assert(0 < length);
+      assert(length < codeLength - code + 1);
+      assert(callables[192 + row] == localRow);
+      assert(-1 < parameters[row]);
+      assert(parameters[row] < locals + 1);
+      assert(locals < 257);
+      assert(locals < typeCount - localRow + 1);
+      assert(-1 < names[row]);
+      assert(names[row] < stringCount);
+
+      long result = results[row];
+      long flags = resultFlags(result, effects[row]);
+      long descriptor = start + row * DESCRIPTOR_BYTES;
+      assert(
+        writeFunctionDescriptor(
+          output,
+          descriptor,
+          row,
+          names[row],
+          code,
+          length,
+          flags,
+          NO_INVERSE,
+          0,
+          parameters[row],
+          locals,
+          type
+        ) == descriptor + DESCRIPTOR_BYTES
+      );
+      code += length;
+
+      // Results prefix the serialized types. Only frame locals consume
+      // source type rows, which are numbered separately in each function.
+      if (0 < result) {
+        word(output, base + type * 4, result);
+        type += 1;
+      }
+
+      long local = 0;
+      while (local < locals) limit 256 {
+        assert(types[localRow] == row);
+        assert(types[4096 + localRow] == local);
+        word(output, base + type * 4, types[8192 + localRow]);
+        type += 1;
+        localRow += 1;
+        local += 1;
+      }
+
+      row += 1;
+    }
+
+    assert(code == codeLength);
+    assert(localRow == typeCount);
+    return new Cursor(type, code);
+  }
+
+  // A stub needs a type-correct return. Signed results use one constant.
+  // Boolean results compare two constants in three generated locals.
+  private long stubLocals(long result) {
+    if (result == 0) {
+      return 0;
+    }
+
+    if (result == TYPE_SIGNED) {
+      return 1;
+    }
+
+    assert(result == TYPE_BOOLEAN);
+    return 3;
+  }
+
+  private long stubBytes(long result) {
+    if (result == 0) {
+      return 8;
+    }
+
+    if (result == TYPE_SIGNED) {
+      return 24 + 16;
+    }
+
+    assert(result == TYPE_BOOLEAN);
+    return 24 * 2 + 32 + 16;
+  }
+
+  private Cursor writeStub(
+    long row,
+    long name,
+    long first,
+    long count,
+    borrow mut words types,
+    long result,
+    long effect,
+    Cursor before,
+    long start,
+    long base,
+    borrow mut bytes output
+  ) {
+    assert(-1 < first);
+    assert(-1 < count);
+    assert(count < SOURCE_CALL_ARITY_LIMIT + 1);
+    assert(count < 16384 - first + 1);
+
+    long flags = resultFlags(result, effect);
+    long length = stubBytes(result);
+    long generated = stubLocals(result);
+    long inverse = NO_INVERSE;
+    long inverseBytes = 0;
+    if (effect == MEMBER_REV) {
+      assert(result == 0);
+      flags = 1;
+      inverse = before.code + length;
+      inverseBytes = length;
+    }
+
+    long descriptor = start + row * DESCRIPTOR_BYTES;
+    assert(
+      writeFunctionDescriptor(
+        output,
+        descriptor,
+        row,
+        name,
+        before.code,
+        length,
+        flags,
+        inverse,
+        inverseBytes,
+        count,
+        count + generated,
+        before.types
+      ) == descriptor + DESCRIPTOR_BYTES
+    );
+
+    long type = before.types;
+    if (0 < result) {
+      word(output, base + type * 4, result);
+      type += 1;
+    }
+
+    long parameter = 0;
+    while (parameter < count) limit SOURCE_CALL_ARITY_LIMIT {
+      word(output, base + type * 4, types[first + parameter]);
+      type += 1;
+      parameter += 1;
+    }
+
+    long local = 0;
+    while (local < generated) limit 3 {
+      long code = TYPE_SIGNED;
+      if (local == 2) {
+        code = TYPE_BOOLEAN;
+      }
+
+      word(output, base + type * 4, code);
+      type += 1;
+      local += 1;
+    }
+
+    return new Cursor(type, before.code + length + inverseBytes);
+  }
+
+  private Cursor writeSuffix(
+    Layout plan,
+    Cursor before,
+    long start,
+    long stringCount,
+    borrow mut words first,
+    borrow mut words counts,
+    borrow mut words parameters,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow mut bytes output
+  ) {
+    assert(bufferLength(first) == 4096);
+    assert(bufferLength(counts) == 4096);
+    assert(bufferLength(parameters) == 16384);
+    assert(bufferLength(results) == 4096);
+    long base = start + plan.functions * DESCRIPTOR_BYTES;
+    long row = plan.locals;
+    Cursor cursor = before;
+    while (row < plan.targets) limit MAX_CALLABLES {
+      cursor = writeStub(
+        row,
+        stringCount + row - plan.locals,
+        first[row],
+        counts[row],
+        parameters,
+        results[row],
+        effects[row],
+        cursor,
+        start,
+        base,
+        output
+      );
+      row += 1;
+    }
+
+    if (plan.targets < plan.functions) {
+      long descriptor = start + plan.entry * DESCRIPTOR_BYTES;
+      assert(
+        writeFunctionDescriptor(
+          output,
+          descriptor,
+          plan.entry,
+          /* name= */ 0,
+          cursor.code,
+          /* forwardLength= */ 8,
+          /* flags= */ 0,
+          NO_INVERSE,
+          /* inverseLength= */ 0,
+          /* parameterCount= */ 0,
+          /* localCount= */ 0,
+          cursor.types
+        ) == descriptor + DESCRIPTOR_BYTES
+      );
+      return new Cursor(cursor.types, cursor.code + 8);
+    }
+
+    return cursor;
+  }
+
+  private long writeStubCode(borrow mut bytes output, long cursor, long base, long result) {
+    if (result == 0) {
+      return writeInstructionHeader(output, cursor, OPCODE_RETURN, INSTRUCTION_FORM_NULLARY);
+    }
+
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, base, 0);
+    if (result == TYPE_BOOLEAN) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, base + 1, 0);
+      cursor = writeTernary(output, cursor, OPCODE_LOCAL_EQ, base + 2, base, base + 1);
+    }
+
+    return writeUnary(output, cursor, OPCODE_RETURN_VALUE, base + stubLocals(result) - 1);
+  }
+
+  private void writeCode(
+    Layout plan,
+    long start,
+    long length,
+    borrow byteview code,
+    long codeLength,
+    borrow mut words counts,
+    borrow mut words results,
+    borrow mut words effects,
+    borrow mut bytes output
+  ) {
+    assert(artifactRange(start, length, bufferLength(output)));
+    long index = 0;
+    while (index < codeLength) limit ARTIFACT_BYTES {
+      setByte(output, start + index, code[index]);
+      index += 1;
+    }
+
+    long cursor = start + codeLength;
+    long row = plan.locals;
+    while (row < plan.targets) limit MAX_CALLABLES {
+      long next = writeStubCode(output, cursor, counts[row], results[row]);
+      assert(next == cursor + stubBytes(results[row]));
+      cursor = next;
+      if (effects[row] == MEMBER_REV) {
+        cursor = writeStubCode(output, cursor, counts[row], results[row]);
+      }
+
+      row += 1;
+    }
+
+    if (plan.targets < plan.functions) {
+      cursor = writeInstructionHeader(output, cursor, OPCODE_HALT, INSTRUCTION_FORM_NULLARY);
+    }
+
+    assert(cursor == start + length);
   }
 
   /// Builds one local-only canonical artifact.
@@ -195,11 +522,11 @@ classical class SourceModuleProductArtifact {
     borrow mut bytes identity
   ) {
     region emptyStubs = new region(/* bytes= */ 262144, /* allocations= */ 5);
-    words stubParameterStarts = allocate(emptyStubs, /* length= */ 4096);
-    words stubParameterCounts = allocate(emptyStubs, /* length= */ 4096);
-    words stubParameterTypes = allocate(emptyStubs, /* length= */ 16384);
-    words stubResultTypes = allocate(emptyStubs, /* length= */ 4096);
-    words stubEffects = allocate(emptyStubs, /* length= */ 4096);
+    words first = allocate(emptyStubs, 4096);
+    words counts = allocate(emptyStubs, 4096);
+    words types = allocate(emptyStubs, 16384);
+    words results = allocate(emptyStubs, 4096);
+    words effects = allocate(emptyStubs, 4096);
     SourceProductArtifactPlan result = publishClassicalSourceModuleArtifactWithStubs(
       entryCallable,
       /* relocationCount= */ 0,
@@ -208,13 +535,12 @@ classical class SourceModuleProductArtifact {
       globalProductStart,
       globals,
       callableCount,
-      /* reversibleCallableCount= */ 0,
       /* stubCount= */ 0,
-      stubParameterStarts,
-      stubParameterCounts,
-      stubParameterTypes,
-      stubResultTypes,
-      stubEffects,
+      first,
+      counts,
+      types,
+      results,
+      effects,
       callableRows,
       parameterCounts,
       functionResultTypes,
@@ -231,16 +557,18 @@ classical class SourceModuleProductArtifact {
       output,
       identity
     );
-    drop(stubEffects);
-    drop(stubResultTypes);
-    drop(stubParameterTypes);
-    drop(stubParameterCounts);
-    drop(stubParameterStarts);
+
+    drop(effects);
+    drop(results);
+    drop(types);
+    drop(counts);
+    drop(first);
     drop(emptyStubs);
     return result;
   }
 
-  /// Builds canonical sections with verifier-only imported signature stubs.
+  /// Writes the verified forward artifact. The effect table contains the
+  /// local prefix followed by the imported targets this module calls.
   public SourceProductArtifactPlan publishClassicalSourceModuleArtifactWithStubs(
     long entryCallable,
     long relocationCount,
@@ -249,13 +577,12 @@ classical class SourceModuleProductArtifact {
     long globalProductStart,
     borrow mut words globals,
     long callableCount,
-    long reversibleCallableCount,
     long stubCount,
     borrow mut words stubParameterStarts,
     borrow mut words stubParameterCounts,
     borrow mut words stubParameterTypes,
     borrow mut words stubResultTypes,
-    borrow mut words stubEffects,
+    borrow mut words effects,
     borrow mut words callableRows,
     borrow mut words parameterCounts,
     borrow mut words functionResultTypes,
@@ -272,371 +599,94 @@ classical class SourceModuleProductArtifact {
     borrow mut bytes output,
     borrow mut bytes identity
   ) {
-    assert(-1 < callableCount);
-    assert(callableCount < MAX_CALLABLES + 1);
-    assert(-2 < entryCallable);
-    assert(entryCallable < callableCount);
-    assert(-1 < reversibleCallableCount);
-    if (0 < reversibleCallableCount) {
-      assert(reversibleCallableCount == callableCount);
-      assert(entryCallable < 0);
+    Layout plan = layout(callableCount, stubCount, entryCallable, functionResultTypes);
+    assert(bufferLength(effects) == 4096);
+    assert(artifactRange(0, codeLength, bufferLength(code)));
+    assert(codeLength < ARTIFACT_BYTES);
+    if (-1 < entryCallable) {
+      assert(effects[entryCallable] == 0);
     }
 
-    assert(-1 < stubCount);
-    assert(stubCount < MAX_CALLABLES - callableCount + 1);
-    assert(bufferLength(stubParameterStarts) == 4096);
-    assert(bufferLength(stubParameterCounts) == 4096);
-    assert(bufferLength(stubParameterTypes) == 16384);
-    assert(bufferLength(stubResultTypes) == 4096);
-    assert(bufferLength(stubEffects) == 4096);
-    assert(bufferLength(callableRows) == CALLABLE_ROWS);
-    assert(bufferLength(parameterCounts) == MAX_CALLABLES);
-    assert(bufferLength(functionResultTypes) == MAX_CALLABLES);
-    assert(bufferLength(functionNameIds) == MAX_CALLABLES);
-    assert(-1 < localTypeCount);
-    assert(localTypeCount < 4097);
-    assert(bufferLength(localTypes) == TYPE_ROWS);
-    assert(-1 < codeLength);
-    assert(codeLength < MAX_CODE_BYTES);
-    assert(codeLength < bufferLength(code) + 1);
-    assert(bufferLength(output) == ARTIFACT_BYTES);
-    assert(bufferLength(identity) == 32);
-
-    assert(-1 < classNameId);
-    assert(classNameId < stringCount);
-    long libraryCount = 0;
-    long entryFunction = entryCallable;
-    if (entryCallable < 0) {
-      libraryCount = 1;
-      entryFunction = callableCount + stubCount;
-    } else {
-      assert(functionResultTypes[entryCallable] == 0);
-    }
-
-    region sections = new region(/* bytes= */ SECTION_BYTES, /* allocations= */ SECTION_BUFFERS);
-    bytes sectionArchive = allocateBytes(sections, ARTIFACT_BYTES);
-    words sectionStarts = allocate(sections, SECTION_ROWS);
-    words sectionLengths = allocate(sections, SECTION_ROWS);
-    long cursor = 0;
-
-    set(sectionStarts, 0, cursor);
-    ModuleManifestProduct manifest = new ModuleManifestProduct(
-      /* nameString= */ classNameId,
-      entryFunction,
-      /* maxHistory= */ 4000000,
-      /* kind= */ 0,
-      /* maxStepsLow= */ 4000000,
-      /* maxStepsHigh= */ 0
-    );
-    long manifestBytes = writeModuleManifestProduct(manifest, sectionArchive, cursor);
-    set(sectionLengths, 0, manifestBytes);
-    cursor += manifestBytes;
-
-    set(sectionStarts, 1, cursor);
-    long stringSectionLength = writeStringSection(
-      strings,
-      stringBytes,
-      stringCount,
-      stubCount,
-      stringStarts,
-      stringLengths,
-      sectionArchive,
-      cursor
-    );
-    set(sectionLengths, 1, stringSectionLength);
-    cursor += stringSectionLength;
-
-    set(sectionStarts, 2, cursor);
-    long typeSectionBytes = writeSourceGlobalTypeSection(
+    region work = new region(/* bytes= */ SECTION_BYTES, /* allocations= */ 3);
+    bytes sections = allocateBytes(work, ARTIFACT_BYTES);
+    words starts = allocate(work, SECTION_ROWS);
+    words lengths = allocate(work, SECTION_ROWS);
+    long start = preamble(
+      plan,
+      classNameId,
       globalCount,
       globalProductStart,
       globals,
+      strings,
+      stringBytes,
       stringCount,
-      sectionArchive,
-      cursor
+      stringStarts,
+      stringLengths,
+      sections,
+      starts,
+      lengths
     );
-    set(sectionLengths, 2, typeSectionBytes);
-    cursor += typeSectionBytes;
 
-    set(sectionStarts, 3, cursor);
-    writeUnsigned(sectionArchive, cursor, 4, 0);
-    set(sectionLengths, 3, 4);
-    cursor += 4;
+    word(sections, start, plan.functions);
+    Cursor local = writeLocals(
+      plan,
+      start + 4,
+      stringCount,
+      effects,
+      callableRows,
+      parameterCounts,
+      functionResultTypes,
+      functionNameIds,
+      localTypeCount,
+      localTypes,
+      codeLength,
+      sections
+    );
+    Cursor end = writeSuffix(
+      plan,
+      local,
+      start + 4,
+      stringCount,
+      stubParameterStarts,
+      stubParameterCounts,
+      stubParameterTypes,
+      stubResultTypes,
+      effects,
+      sections
+    );
+    long length = 4 + plan.functions * DESCRIPTOR_BYTES + end.types * 4;
+    set(starts, 4, start);
+    set(lengths, 4, length);
 
-    set(sectionStarts, 4, cursor);
-    long functionCount = callableCount + stubCount + libraryCount;
-    writeUnsigned(sectionArchive, cursor, 4, functionCount);
-    long descriptorStart = cursor + 4;
-    long functionTypeStart = descriptorStart + functionCount * FUNCTION_DESCRIPTOR_BYTES;
-    long codeOffset = 0;
-    long typeOffset = 0;
-    long resultTypeCount = 0;
-    long function = 0;
-    while (function < callableCount) limit MAX_CALLABLES {
-      long descriptor = descriptorStart + function * FUNCTION_DESCRIPTOR_BYTES;
-      long functionCodeStart = callableRows[function];
-      long functionCodeLength = callableRows[64 + function];
-      long functionLocalCount = callableRows[256 + function];
-      long functionLocalTypeStart = callableRows[192 + function];
-      assert(functionCodeStart == codeOffset);
-      assert(0 < functionCodeLength);
-      assert(functionCodeLength < codeLength - codeOffset + 1);
-      assert(parameterCounts[function] < functionLocalCount + 1);
-      assert(functionLocalTypeStart == typeOffset - resultTypeCount);
-      assert(functionNameIds[function] < stringCount);
-      long resultType = functionResultTypes[function];
-      boolean resultTypeValid = resultType == 0;
-      if (resultType == TYPE_SIGNED) {
-        resultTypeValid = true;
-      }
-
-      if (resultType == TYPE_BOOLEAN) {
-        resultTypeValid = true;
-      }
-
-      assert(resultTypeValid);
-      writeUnsigned(sectionArchive, descriptor, 4, function);
-      writeUnsigned(sectionArchive, descriptor + 4, 4, functionNameIds[function]);
-      long functionFlags = 0;
-      if (0 < resultType) {
-        functionFlags = 4;
-        if (0 < reversibleCallableCount) {
-          functionFlags += 8;
-        }
-      }
-
-      writeUnsigned(sectionArchive, descriptor + 8, 4, functionFlags);
-      writeUnsigned(sectionArchive, descriptor + 12, 4, codeOffset);
-      writeUnsigned(sectionArchive, descriptor + 16, 4, functionCodeLength);
-      writeUnsigned(sectionArchive, descriptor + 20, 4, 4294967295);
-      writeUnsigned(sectionArchive, descriptor + 24, 4, 0);
-      writeUnsigned(sectionArchive, descriptor + 28, 4, parameterCounts[function]);
-      writeUnsigned(sectionArchive, descriptor + 32, 4, functionLocalCount);
-      writeUnsigned(sectionArchive, descriptor + 36, 4, typeOffset);
-      if (0 < resultType) {
-        writeUnsigned(sectionArchive, functionTypeStart + typeOffset * 4, 4, resultType);
-        typeOffset += 1;
-        resultTypeCount += 1;
-      }
-
-      long local = 0;
-      while (local < functionLocalCount) limit 256 {
-        long type = functionLocalTypeStart + local;
-        assert(type < localTypeCount);
-        assert(localTypes[type] == function);
-        assert(localTypes[4096 + type] == local);
-        writeUnsigned(
-          sectionArchive,
-          functionTypeStart + typeOffset * 4,
-          4,
-          localTypes[8192 + type]
-        );
-        typeOffset += 1;
-        local += 1;
-      }
-
-      codeOffset += functionCodeLength;
-      function += 1;
-    }
-
-    assert(codeOffset == codeLength);
-    long stubParameterTypeCount = 0;
-    long stub = 0;
-    while (stub < stubCount) limit MAX_CALLABLES {
-      long stubDescriptor = descriptorStart + (callableCount + stub) * FUNCTION_DESCRIPTOR_BYTES;
-      long stubTarget = callableCount + stub;
-      long stubFirstParameter = stubParameterStarts[stubTarget];
-      long stubParameterCount = stubParameterCounts[stubTarget];
-      long stubResultType = stubResultTypes[stubTarget];
-      long stubEffect = stubEffects[stubTarget];
-      assert(-1 < stubFirstParameter);
-      assert(-1 < stubParameterCount);
-      assert(stubParameterCount < SOURCE_CALL_ARITY_LIMIT + 1);
-      assert(stubFirstParameter < 16384 - stubParameterCount + 1);
-      boolean stubResultTypeValid = stubResultType == 0;
-      if (stubResultType == TYPE_SIGNED) {
-        stubResultTypeValid = true;
-      }
-
-      if (stubResultType == TYPE_BOOLEAN) {
-        stubResultTypeValid = true;
-      }
-
-      assert(stubResultTypeValid);
-      boolean stubEffectValid = stubEffect == 0;
-      if (stubEffect == 2) {
-        assert(stubResultType == 0);
-        stubEffectValid = true;
-      }
-
-      assert(stubEffectValid);
-      writeUnsigned(sectionArchive, stubDescriptor, 4, callableCount + stub);
-      writeUnsigned(sectionArchive, stubDescriptor + 4, 4, stringCount + stub);
-      long stubFlags = 0;
-      if (0 < stubResultType) {
-        stubFlags = 4;
-      }
-
-      if (stubEffect == 2) {
-        stubFlags = 1;
-      }
-
-      writeUnsigned(sectionArchive, stubDescriptor + 8, 4, stubFlags);
-      long stubLength = stubCodeLength(stubResultType);
-      writeUnsigned(sectionArchive, stubDescriptor + 12, 4, codeOffset);
-      writeUnsigned(sectionArchive, stubDescriptor + 16, 4, stubLength);
-      long stubInverseOffset = 4294967295;
-      long stubInverseLength = 0;
-      if (stubEffect == 2) {
-        stubInverseOffset = codeOffset + stubLength;
-        stubInverseLength = stubLength;
-      }
-
-      writeUnsigned(sectionArchive, stubDescriptor + 20, 4, stubInverseOffset);
-      writeUnsigned(sectionArchive, stubDescriptor + 24, 4, stubInverseLength);
-      writeUnsigned(sectionArchive, stubDescriptor + 28, 4, stubParameterCount);
-      long stubGeneratedLocals = 0;
-      if (stubResultType == TYPE_SIGNED) {
-        stubGeneratedLocals = 1;
-      }
-
-      if (stubResultType == TYPE_BOOLEAN) {
-        stubGeneratedLocals = 3;
-      }
-
-      writeUnsigned(
-        sectionArchive,
-        stubDescriptor + 32,
-        4,
-        stubParameterCount + stubGeneratedLocals
-      );
-      writeUnsigned(sectionArchive, stubDescriptor + 36, 4, typeOffset);
-      if (0 < stubResultType) {
-        writeUnsigned(sectionArchive, functionTypeStart + typeOffset * 4, 4, stubResultType);
-        typeOffset += 1;
-        resultTypeCount += 1;
-      }
-
-      long stubParameter = 0;
-      while (stubParameter < stubParameterCount) limit SOURCE_CALL_ARITY_LIMIT {
-        writeUnsigned(
-          sectionArchive,
-          functionTypeStart + typeOffset * 4,
-          4,
-          stubParameterTypes[stubFirstParameter + stubParameter]
-        );
-        typeOffset += 1;
-        stubParameterTypeCount += 1;
-        stubParameter += 1;
-      }
-
-      long generatedStubLocal = 0;
-      while (generatedStubLocal < stubGeneratedLocals) limit 3 {
-        long generatedStubType = TYPE_SIGNED;
-        if (generatedStubLocal == 2) {
-          generatedStubType = TYPE_BOOLEAN;
-        }
-
-        writeUnsigned(sectionArchive, functionTypeStart + typeOffset * 4, 4, generatedStubType);
-        typeOffset += 1;
-        stubParameterTypeCount += 1;
-        generatedStubLocal += 1;
-      }
-
-      codeOffset += stubLength;
-      if (stubEffect == 2) {
-        codeOffset += stubLength;
-      }
-
-      stub += 1;
-    }
-
-    assert(typeOffset == localTypeCount + resultTypeCount + stubParameterTypeCount);
-    if (0 < libraryCount) {
-      long libraryDescriptor = descriptorStart + entryFunction * FUNCTION_DESCRIPTOR_BYTES;
-      writeUnsigned(sectionArchive, libraryDescriptor, 4, entryFunction);
-      writeUnsigned(sectionArchive, libraryDescriptor + 4, 4, 0);
-      writeUnsigned(sectionArchive, libraryDescriptor + 8, 4, 0);
-      writeUnsigned(sectionArchive, libraryDescriptor + 12, 4, codeOffset);
-      writeUnsigned(
-        sectionArchive,
-        libraryDescriptor + 16,
-        ENCODING_WIDTH_U32,
-        ENCODING_INSTRUCTION_HEADER_BYTES
-      );
-      writeUnsigned(sectionArchive, libraryDescriptor + 20, 4, 4294967295);
-      writeUnsigned(sectionArchive, libraryDescriptor + 24, 4, 0);
-      writeUnsigned(sectionArchive, libraryDescriptor + 28, 4, 0);
-      writeUnsigned(sectionArchive, libraryDescriptor + 32, 4, 0);
-      writeUnsigned(sectionArchive, libraryDescriptor + 36, 4, typeOffset);
-    }
-
-    long functionSectionLength = ENCODING_WIDTH_U32 + functionCount * FUNCTION_DESCRIPTOR_BYTES
-      + typeOffset * ENCODING_WIDTH_U32;
-    set(sectionLengths, 4, functionSectionLength);
-    cursor += functionSectionLength;
-
-    set(sectionStarts, 5, cursor);
-    long codeByte = 0;
-    while (codeByte < codeLength) limit MAX_CODE_BYTES {
-      setByte(sectionArchive, cursor + codeByte, code[codeByte]);
-      codeByte += 1;
-    }
-
-    long emittedCodeCursor = codeLength;
-    long emittedStub = 0;
-    while (emittedStub < stubCount) limit MAX_CALLABLES {
-      long emittedTarget = callableCount + emittedStub;
-      long emittedStubEnd = writeStubCode(
-        sectionArchive,
-        cursor + emittedCodeCursor,
-        stubParameterCounts[emittedTarget],
-        stubResultTypes[emittedTarget]
-      );
-      emittedCodeCursor = emittedStubEnd - cursor;
-      if (stubEffects[emittedTarget] == 2) {
-        emittedStubEnd = writeStubCode(
-          sectionArchive,
-          cursor + emittedCodeCursor,
-          stubParameterCounts[emittedTarget],
-          stubResultTypes[emittedTarget]
-        );
-        emittedCodeCursor = emittedStubEnd - cursor;
-      }
-
-      emittedStub += 1;
-    }
-
-    assert(emittedCodeCursor == codeOffset);
-
-    if (0 < libraryCount) {
-      long terminalEnd = writeInstructionHeader(
-        sectionArchive,
-        cursor + codeOffset,
-        OPCODE_HALT,
-        INSTRUCTION_FORM_NULLARY
-      );
-      assert(terminalEnd == cursor + codeOffset + ENCODING_INSTRUCTION_HEADER_BYTES);
-    }
-
-    long publishedCodeLength = codeOffset + libraryCount * ENCODING_INSTRUCTION_HEADER_BYTES;
-    set(sectionLengths, 5, publishedCodeLength);
-    cursor += publishedCodeLength;
+    start += length;
+    writeCode(
+      plan,
+      start,
+      end.code,
+      code,
+      codeLength,
+      stubParameterCounts,
+      stubResultTypes,
+      effects,
+      sections
+    );
+    set(starts, 5, start);
+    set(lengths, 5, end.code);
 
     SourceProductArtifactPlan result = publishSourceProductArtifact(
       relocationCount,
-      sectionArchive,
-      cursor,
+      sections,
+      start + end.code,
       /* sectionCount= */ 6,
-      sectionStarts,
-      sectionLengths,
+      starts,
+      lengths,
       output,
       identity
     );
-    drop(sectionLengths);
-    drop(sectionStarts);
-    drop(sectionArchive);
+    drop(lengths);
+    drop(starts);
     drop(sections);
+    drop(work);
     return result;
   }
 }

@@ -363,9 +363,8 @@ classical class SourceCallableFrontProducts {
           if (front.kind == TOKEN_STATE) {
             rootOnly = true;
           } else {
-            if (front.kind == TOKEN_THEOREM) {
-              rootOnly = true;
-            } else {
+            // Claims travel with their subject. Only the root owns state.
+            if (front.kind != TOKEN_THEOREM) {
               primitive = false;
             }
           }

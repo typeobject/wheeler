@@ -47,7 +47,7 @@ classical class SourceValueProducts {
     boolean valid
   ) {}
 
-  /// Publishes named locals for one source product that contains no calls.
+  /// Publishes named locals for ordinary bodies that contain no calls.
   public SourceValueProductPlan materializeSourceValueProducts(
     borrow utf8 source,
     borrow byteview globalNames,
@@ -57,7 +57,6 @@ classical class SourceValueProducts {
     long archiveSourceStart,
     long firstCallable,
     long callableCount,
-    long reversibleCallableCount,
     borrow mut words bodyStarts,
     long statementCount,
     borrow mut words statementRows,
@@ -67,7 +66,8 @@ classical class SourceValueProducts {
     borrow mut words functionLocalCounts,
     borrow mut words statementLocalRows
   ) {
-    region noCalls = new region(/* bytes= */ 10240, /* allocations= */ 2);
+    region noCalls = new region(/* bytes= */ 10752, /* allocations= */ 3);
+    words effects = allocate(noCalls, MAX_LOCAL_CALLABLES);
     words callRows = allocate(noCalls, /* length= */ 1024);
     words callStatements = allocate(noCalls, /* length= */ 256);
     SourceValueProductPlan plan = materializeSourceValueProductsWithCalls(
@@ -79,7 +79,7 @@ classical class SourceValueProducts {
       archiveSourceStart,
       firstCallable,
       callableCount,
-      reversibleCallableCount,
+      effects,
       bodyStarts,
       statementCount,
       statementRows,
@@ -94,6 +94,7 @@ classical class SourceValueProducts {
     );
     drop(callStatements);
     drop(callRows);
+    drop(effects);
     drop(noCalls);
     return plan;
   }
@@ -108,7 +109,7 @@ classical class SourceValueProducts {
     long archiveSourceStart,
     long firstCallable,
     long callableCount,
-    long reversibleCallableCount,
+    borrow mut words effects,
     borrow mut words bodyStarts,
     long statementCount,
     borrow mut words statementRows,
@@ -127,11 +128,7 @@ classical class SourceValueProducts {
     assert(-1 < callableCount);
     assert(callableCount < MAX_LOCAL_CALLABLES + 1);
     assert(callableCount < MAX_CALLABLES - firstCallable + 1);
-    assert(-1 < reversibleCallableCount);
-    assert(reversibleCallableCount < callableCount + 1);
-    if (0 < reversibleCallableCount) {
-      assert(reversibleCallableCount == callableCount);
-    }
+    assert(callableCount < bufferLength(effects) + 1);
 
     assert(bufferLength(bodyStarts) == MAX_CALLABLES);
     assert(-1 < statementCount);
@@ -673,7 +670,7 @@ classical class SourceValueProducts {
                     if (relation.valid == false) {
                       valid = false;
                     } else {
-                      if (reversibleCallableCount == 0) {
+                      if (effects[localFunction] == 0) {
                         localWidth = 1;
                         if (relation.kind != RESULT_RELATION_SOURCE) {
                           localWidth = 3;

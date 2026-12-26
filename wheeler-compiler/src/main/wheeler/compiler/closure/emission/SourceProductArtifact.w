@@ -2,6 +2,7 @@
 
 module wheeler.compiler.closure.source_product_artifact;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.closure.linked_container;
 import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.verifier;
@@ -71,19 +72,21 @@ classical class SourceProductArtifact {
     );
     assert(0 < artifactLength);
     assert(artifactLength < ARTIFACT_BYTES + 1);
-    assert(verifyArtifact(stagedArtifact, artifactLength) == 1);
+    // A module can fill all 64 callable rows. Verify the serialized bytes
+    // without installing descriptors in the interpreter's smaller table.
+    assert(verifyLinkedArtifact(stagedArtifact, artifactLength) == 1);
     region hashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
     hashSha256Range(stagedArtifact, 0, artifactLength, stagedIdentity, hashArena);
 
-    long functionDirectory = 40 + 4 * 32;
-    long functionStart = readUnsigned(stagedArtifact, functionDirectory + 8, 8);
+    Section functions = sectionAt(stagedArtifact, 4);
+    long functionStart = functions.start;
     long functionCount = readUnsigned(stagedArtifact, functionStart, 4);
     assert(0 < functionCount);
     assert(functionCount < MAX_FUNCTIONS + 1);
     long maxLocalCount = 0;
     long function = 0;
     while (function < functionCount) limit MAX_FUNCTIONS {
-      long descriptor = functionStart + 4 + function * 40;
+      long descriptor = functionStart + 4 + function * DESCRIPTOR_BYTES;
       long localCount = readUnsigned(stagedArtifact, descriptor + 32, 4);
       if (maxLocalCount < localCount) {
         maxLocalCount = localCount;
@@ -92,11 +95,10 @@ classical class SourceProductArtifact {
       function += 1;
     }
 
-    long codeDirectory = 40 + 5 * 32;
-    long codeStart = readUnsigned(stagedArtifact, codeDirectory + 8, 8);
+    Section code = sectionAt(stagedArtifact, 5);
     SourceProductArtifactPlan result = new SourceProductArtifactPlan(
       artifactLength,
-      codeStart,
+      code.start,
       functionCount,
       maxLocalCount,
       relocationCount

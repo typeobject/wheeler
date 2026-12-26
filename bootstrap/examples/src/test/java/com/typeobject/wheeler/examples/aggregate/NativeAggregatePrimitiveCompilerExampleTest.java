@@ -67,7 +67,8 @@ class NativeAggregatePrimitiveCompilerExampleTest {
 
   @Test
   void fillsTheSourceAndCallableNameWindowsAtTheFinalFunctionBound() throws Exception {
-    int functionCapacity = nativeFunctionCapacity();
+    // The module decoder counts the synthetic entry alongside its helpers.
+    int functionCapacity = 64;
     int libraryEntryFunctions = 1;
     StringBuilder members = new StringBuilder();
     for (int function = 0; function < functionCapacity - libraryEntryFunctions; function++) {
@@ -125,20 +126,6 @@ class NativeAggregatePrimitiveCompilerExampleTest {
         set(constants, finalScalar + CONSTANT_RESOLVED, /* invalid flag= */ 2);
         phase = 1;
         """));
-  }
-
-  private static int nativeFunctionCapacity() throws Exception {
-    var modules = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.opcodes"));
-    modules.put("Limit.w", """
-        module example.primitive_limit;
-        import wheeler.compiler.opcodes;
-        classical class Limit {
-          state long capacity = INTERPRETER_FUNCTION_COUNT;
-          entry void main() {}
-        }
-        """);
-    Program program = new WheelerCompiler().compileModuleFiles(modules, "example.primitive_limit");
-    return Math.toIntExact(program.globals().getFirst().initialValue());
   }
 
   @Test

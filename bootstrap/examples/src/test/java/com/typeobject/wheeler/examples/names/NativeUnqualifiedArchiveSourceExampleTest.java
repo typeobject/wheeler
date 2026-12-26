@@ -115,14 +115,19 @@ final class NativeUnqualifiedArchiveSourceExampleTest {
     check(UnqualifiedArchiveFixture.fixture(members.toString(), 1, List.of(), UnaryOperator.identity()), false);
     String library = members.toString().replace("entry void main() {}\n", "");
     check(UnqualifiedArchiveFixture.fixture(library, 2, List.of(), UnaryOperator.identity()), false);
-    // Callable staging admits 64 rows. The existing verifier admits fewer final functions.
+
+    // Serialized verification does not install the interpreter's function table.
+    // Check its first excess and the full source-local window.
     int callableBound = 64;
     for (int helper = publicationFunctions; helper < callableBound; helper++) {
       members.append("long helper").append(helper).append("() { return 7; }\n");
       if (helper == publicationFunctions || helper == callableBound - 1) {
-        reject(UnqualifiedArchiveFixture.fixture(members.toString(), 1, List.of(), UnaryOperator.identity()), false, false);
+        check(UnqualifiedArchiveFixture.fixture(members.toString(), 1, List.of(), UnaryOperator.identity()), false);
       }
     }
+
+    check(UnqualifiedArchiveFixture.fixture(members + "theorem Limit proves steps(helper63, 8);",
+        1, List.of(), UnaryOperator.identity()), false);
     reject(UnqualifiedArchiveFixture.fixture(members.toString(), 1, List.of(), driver -> driver.replace(
         "phase = 1;", "callableCount = " + (callableBound + 1) + "; phase = 1;")), false, false);
     String fullName = "long " + "n".repeat(256) + "() { return 7; }";

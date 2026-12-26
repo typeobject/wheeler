@@ -143,6 +143,7 @@ A linked native artifact does not set the bootstrap bit. Promotion still require
 - [x] A local-call, global, and aggregate fixture flows through counted strings, globals, layouts, functions, types, code, manifest, and container emission and matches stage 0 byte for byte.
 - [x] `CompiledProofProducts.w` rebases counted certificate names and subjects. `LinkedProofSection.w` emits canonical split arguments.
 - [x] The complete reversible result-slot and optional proof product fixture matches stage 0 byte for byte.
+- [x] The compiler appends claims in module and declaration order. It rebases subjects and copies qualified dependency names without changing any shared string. Three modules can each name a claim `Limit`. The executable matches stage 0 byte for byte. An invalid dependency or root claim leaves the caller output and publication metadata untouched.
 - [x] A complete mixed-owner fixture applies validated imported relocation rows and matches stage 0 byte for byte.
 - [x] `IdentityRelocationEmitter.w` resolves all relocation identities to final rows before changing one code operand.
 - [x] The complete mixed-owner fixture uses that production boundary. numeric source targets select fixture identities but never final rows.

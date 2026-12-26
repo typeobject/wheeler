@@ -3,22 +3,19 @@
 module wheeler.compiler.closure.generated_inverse_products;
 
 import wheeler.compiler.closure.generated_inverse_relocations;
+import wheeler.compiler.instruction_forms;
 import wheeler.compiler.opcodes;
+import wheeler.compiler.source_member_modifiers;
 import wheeler.core.encoding.binary;
 
 classical class GeneratedInverseProducts {
-  private const long CALLABLE_CODE_LENGTH_ROW = 192;
-  private const long CALLABLE_CODE_START_ROW = 128;
-  private const long CALLABLE_INSTRUCTION_COUNT_ROW = 64;
   private const long CALLABLE_ROWS = 320;
-  private const long INVERSE_CODE_LENGTH_ROW = 64;
-  private const long INVERSE_INSTRUCTION_COUNT_ROW = 128;
   private const long INVERSE_ROWS = 192;
   private const long MAX_CALLABLES = 64;
   private const long MAX_CODE_BYTES = 262144;
   private const long MAX_INSTRUCTIONS = 32768;
 
-  /// Reports complete generated inverse instruction and byte extents.
+  /// Reports generated bodies only. Ordinary callables keep their row IDs.
   public record GeneratedInversePlan(
     long callableCount,
     long instructionCount,
@@ -26,7 +23,7 @@ classical class GeneratedInverseProducts {
     boolean valid
   ) {}
 
-  /// Returns the sole generated inverse opcode for the admitted reversible profile.
+  /// Returns the inverse opcode shared by generation and proof checking.
   public long inverseGeneratedOpcode(long opcode) {
     if (opcode == OPCODE_ADD_CONST) {
       return OPCODE_SUB_CONST;
@@ -34,10 +31,6 @@ classical class GeneratedInverseProducts {
 
     if (opcode == OPCODE_SUB_CONST) {
       return OPCODE_ADD_CONST;
-    }
-
-    if (opcode == OPCODE_XOR_CONST) {
-      return OPCODE_XOR_CONST;
     }
 
     if (opcode == OPCODE_CALL) {
@@ -48,67 +41,199 @@ classical class GeneratedInverseProducts {
       return OPCODE_CALL;
     }
 
+    if (opcode == OPCODE_XOR_CONST) {
+      return opcode;
+    }
+
     if (opcode == OPCODE_EXPECT_EQ) {
-      return OPCODE_EXPECT_EQ;
+      return opcode;
     }
 
     if (opcode == OPCODE_EXPECT_TRUE) {
-      return OPCODE_EXPECT_TRUE;
+      return opcode;
     }
 
     if (opcode == OPCODE_RESULT_FILL_CONSTANT) {
-      return OPCODE_RESULT_FILL_CONSTANT;
+      return opcode;
     }
 
     if (opcode == OPCODE_RESULT_FILL_SOURCE) {
-      return OPCODE_RESULT_FILL_SOURCE;
+      return opcode;
     }
 
     if (opcode == OPCODE_RESULT_FILL_BINARY) {
-      return OPCODE_RESULT_FILL_BINARY;
+      return opcode;
     }
 
     if (opcode == OPCODE_RESULT_FILL_BINARY_SOURCES) {
-      return OPCODE_RESULT_FILL_BINARY_SOURCES;
+      return opcode;
     }
 
     return -1;
   }
 
-  private boolean terminalOpcode(long opcode) {
-    if (opcode == OPCODE_RETURN) {
-      return true;
+  private GeneratedInversePlan invalid() {
+    return new GeneratedInversePlan(0, 0, 0, false);
+  }
+
+  // Find the terminal before writing backwards. It stays last even when
+  // instructions have different widths. Check every header on the way.
+  private long terminal(borrow byteview code, long start, long end, long count) {
+    long cursor = start;
+    long index = 0;
+    while (index < count) limit MAX_INSTRUCTIONS {
+      if (end - cursor < 8) {
+        return -1;
+      }
+
+      long opcode = readUnsigned(code, cursor, 2);
+      long operands = readUnsigned(code, cursor + 2, 2);
+      long length = readUnsigned(code, cursor + 4, 4);
+      if (expectedOperandCount(opcode) != operands) {
+        return -1;
+      }
+
+      if (length != 8 + operands * 8) {
+        return -1;
+      }
+
+      if (end - cursor < length) {
+        return -1;
+      }
+
+      index += 1;
+      if (index == count) {
+        if (cursor + length != end) {
+          return -1;
+        }
+
+        if (opcode == OPCODE_RETURN) {
+          return cursor;
+        }
+
+        if (opcode == OPCODE_RETURN_RESULT_SLOT) {
+          return cursor;
+        }
+
+        return -1;
+      }
+
+      if (inverseGeneratedOpcode(opcode) < 0) {
+        return -1;
+      }
+
+      cursor += length;
     }
 
-    return opcode == OPCODE_RETURN_RESULT_SLOT;
+    return -1;
   }
 
-  private void writeOpcode(long opcode, borrow mut bytes output, long start) {
-    setByte(output, start, opcode % 256);
-    setByte(output, start + 1, opcode / 256);
-  }
-
-  private void copyInstruction(
-    borrow byteview forwardCode,
-    long forwardStart,
-    long length,
-    borrow mut bytes inverseCode,
-    long inverseStart
+  private void reverseBody(
+    borrow byteview source,
+    long start,
+    long last,
+    borrow mut bytes output,
+    long base
   ) {
-    long instructionByte = 0;
-    while (instructionByte < length) limit 520 {
-      setByte(
-        inverseCode,
-        inverseStart + instructionByte,
-        forwardCode[forwardStart + instructionByte]
-      );
-      instructionByte += 1;
+    long cursor = start;
+    long target = base + last - start;
+    while (cursor < last) limit MAX_INSTRUCTIONS {
+      long length = readUnsigned(source, cursor + 4, 4);
+      long opcode = inverseGeneratedOpcode(readUnsigned(source, cursor, 2));
+      target -= length;
+      setByte(output, target, opcode % 256);
+      setByte(output, target + 1, opcode / 256);
+
+      long offset = 2;
+      while (offset < length) limit 40 {
+        setByte(output, target + offset, source[cursor + offset]);
+        offset += 1;
+      }
+
+      cursor += length;
+    }
+
+    assert(target == base);
+    long width = readUnsigned(source, last + 4, 4);
+    long copied = 0;
+    while (copied < width) limit 16 {
+      setByte(output, base + last - start + copied, source[last + copied]);
+      copied += 1;
     }
   }
 
-  /// Adapts composed descriptor rows to the shared callable coordinate layout.
+  // Validate the whole forward partition before publishing a single byte.
+  // Only reversible bodies contribute to the packed inverse stream.
+  private GeneratedInversePlan measure(
+    long count,
+    borrow mut words effects,
+    borrow mut words callables,
+    borrow byteview code,
+    long length,
+    borrow mut words terminals
+  ) {
+    long functions = 0;
+    long instructions = 0;
+    long bytesUsed = 0;
+    long cursor = 0;
+    long row = 0;
+    while (row < count) limit MAX_CALLABLES {
+      long extent = callables[64 + row];
+      long steps = callables[128 + row];
+      if (callables[row] != cursor) {
+        return invalid();
+      }
+
+      if (extent < 8) {
+        return invalid();
+      }
+
+      if (length - cursor < extent) {
+        return invalid();
+      }
+
+      if (steps < 1) {
+        return invalid();
+      }
+
+      if (extent / 8 < steps) {
+        return invalid();
+      }
+
+      if (effects[row] == MEMBER_REV) {
+        long last = terminal(code, cursor, cursor + extent, steps);
+        if (last < 0) {
+          return invalid();
+        }
+
+        set(terminals, row, last);
+        functions += 1;
+        instructions += steps;
+        bytesUsed += extent;
+      } else {
+        if (effects[row] != 0) {
+          return invalid();
+        }
+
+        set(terminals, row, -1);
+      }
+
+      cursor += extent;
+      row += 1;
+    }
+
+    if (cursor != length) {
+      return invalid();
+    }
+
+    return new GeneratedInversePlan(functions, instructions, bytesUsed, true);
+  }
+
+  /// Keeps the correspondence with local descriptors, including empty rows
+  /// for ordinary functions between two generated bodies.
   public GeneratedInversePlan materializeGeneratedInverseCompositionProducts(
     long callableCount,
+    borrow mut words effects,
     borrow mut words composedCallables,
     borrow byteview forwardCode,
     long forwardCodeLength,
@@ -117,35 +242,56 @@ classical class GeneratedInverseProducts {
   ) {
     assert(0 < callableCount);
     assert(callableCount < MAX_CALLABLES + 1);
+    assert(callableCount < bufferLength(effects) + 1);
     assert(bufferLength(composedCallables) == CALLABLE_ROWS);
-    region coordinates = new region(/* bytes= */ 2560, /* allocations= */ 1);
-    words callableRows = allocate(coordinates, CALLABLE_ROWS);
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      set(
-        callableRows,
-        CALLABLE_INSTRUCTION_COUNT_ROW + callable,
-        composedCallables[128 + callable]
-      );
-      set(callableRows, CALLABLE_CODE_START_ROW + callable, composedCallables[callable]);
-      set(callableRows, CALLABLE_CODE_LENGTH_ROW + callable, composedCallables[64 + callable]);
-      callable += 1;
-    }
+    assert(-1 < forwardCodeLength);
+    assert(forwardCodeLength < MAX_CODE_BYTES + 1);
+    assert(forwardCodeLength < bufferLength(forwardCode) + 1);
+    assert(bufferLength(inverseRows) == INVERSE_ROWS);
+    assert(bufferLength(inverseCode) == MAX_CODE_BYTES);
 
-    GeneratedInversePlan result = materializeGeneratedInverseProducts(
+    region work = new region(/* bytes= */ 512, /* allocations= */ 1);
+    words terminals = allocate(work, MAX_CALLABLES);
+    GeneratedInversePlan result = measure(
       callableCount,
-      callableRows,
+      effects,
+      composedCallables,
       forwardCode,
       forwardCodeLength,
-      inverseRows,
-      inverseCode
+      terminals
     );
-    drop(callableRows);
-    drop(coordinates);
+    if (result.valid) {
+      long cursor = 0;
+      long row = 0;
+      while (row < callableCount) limit MAX_CALLABLES {
+        long bytesUsed = 0;
+        long steps = 0;
+        if (-1 < terminals[row]) {
+          reverseBody(
+            forwardCode,
+            composedCallables[row],
+            terminals[row],
+            inverseCode,
+            cursor
+          );
+          bytesUsed = composedCallables[64 + row];
+          steps = composedCallables[128 + row];
+        }
+
+        set(inverseRows, row, cursor);
+        set(inverseRows, 64 + row, bytesUsed);
+        set(inverseRows, 128 + row, steps);
+        cursor += bytesUsed;
+        row += 1;
+      }
+    }
+
+    drop(terminals);
+    drop(work);
     return result;
   }
 
-  /// Reverses each callable window without deriving another local or type coordinate.
+  /// Converts an all-reversible source coordinate table to composed rows.
   public GeneratedInversePlan materializeGeneratedInverseProducts(
     long callableCount,
     borrow mut words callableRows,
@@ -157,194 +303,31 @@ classical class GeneratedInverseProducts {
     assert(0 < callableCount);
     assert(callableCount < MAX_CALLABLES + 1);
     assert(bufferLength(callableRows) == CALLABLE_ROWS);
-    assert(-1 < forwardCodeLength);
-    assert(forwardCodeLength < MAX_CODE_BYTES + 1);
-    assert(forwardCodeLength < bufferLength(forwardCode) + 1);
-    assert(bufferLength(inverseRows) == INVERSE_ROWS);
-    assert(bufferLength(inverseCode) == MAX_CODE_BYTES);
 
-    region staging = new region(/* bytes= */ 525824, /* allocations= */ 3);
-    words instructionStarts = allocate(staging, MAX_INSTRUCTIONS);
-    words stagedRows = allocate(staging, INVERSE_ROWS);
-    bytes stagedCode = allocateBytes(staging, MAX_CODE_BYTES);
-    boolean valid = true;
-    long expectedCodeStart = 0;
-    long instructionBase = 0;
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long codeStart = callableRows[CALLABLE_CODE_START_ROW + callable];
-      long codeLength = callableRows[CALLABLE_CODE_LENGTH_ROW + callable];
-      long expectedInstructionCount = callableRows[CALLABLE_INSTRUCTION_COUNT_ROW + callable];
-      if (codeStart != expectedCodeStart) {
-        valid = false;
-      }
-
-      if (codeLength < 8) {
-        valid = false;
-      }
-
-      if (codeStart < 0) {
-        valid = false;
-      }
-
-      if (forwardCodeLength < codeStart) {
-        valid = false;
-      }
-
-      if (valid) {
-        if (forwardCodeLength - codeStart < codeLength) {
-          valid = false;
-        }
-      }
-
-      if (expectedInstructionCount < 1) {
-        valid = false;
-      }
-
-      if (MAX_INSTRUCTIONS - instructionBase < expectedInstructionCount) {
-        valid = false;
-      }
-
-      long cursor = codeStart;
-      long end = codeStart + codeLength;
-      long instructionCount = 0;
-      if (valid) {
-        while (cursor < end) limit MAX_INSTRUCTIONS {
-          if (end - cursor < 8) {
-            valid = false;
-            cursor = end;
-          } else {
-            long instructionLength = readUnsigned(forwardCode, cursor + 4, 4);
-            if (instructionLength < 8) {
-              valid = false;
-              cursor = end;
-            } else {
-              if (end - cursor < instructionLength) {
-                valid = false;
-                cursor = end;
-              } else {
-                if (519 < instructionLength) {
-                  valid = false;
-                  cursor = end;
-                } else {
-                  if (MAX_INSTRUCTIONS - instructionBase < instructionCount + 1) {
-                    valid = false;
-                    cursor = end;
-                  } else {
-                    set(instructionStarts, instructionBase + instructionCount, cursor);
-                    instructionCount += 1;
-                    cursor += instructionLength;
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      if (cursor != end) {
-        valid = false;
-      }
-
-      if (instructionCount != expectedInstructionCount) {
-        valid = false;
-      }
-
-      if (valid) {
-        long terminal = instructionStarts[instructionBase + instructionCount - 1];
-        if (terminalOpcode(readUnsigned(forwardCode, terminal, 2)) == false) {
-          valid = false;
-        }
-
-        long reversible = 0;
-        while (reversible < instructionCount - 1) limit MAX_INSTRUCTIONS {
-          long selected = instructionStarts[instructionBase + reversible];
-          if (inverseGeneratedOpcode(readUnsigned(forwardCode, selected, 2)) < 0) {
-            valid = false;
-          }
-
-          reversible += 1;
-        }
-      }
-
-      set(stagedRows, callable, expectedCodeStart);
-      set(stagedRows, INVERSE_CODE_LENGTH_ROW + callable, codeLength);
-      set(stagedRows, INVERSE_INSTRUCTION_COUNT_ROW + callable, expectedInstructionCount);
-      expectedCodeStart += codeLength;
-      instructionBase += instructionCount;
-      callable += 1;
+    region work = new region(/* bytes= */ 3072, /* allocations= */ 2);
+    words effects = allocate(work, MAX_CALLABLES);
+    words composed = allocate(work, CALLABLE_ROWS);
+    long row = 0;
+    while (row < callableCount) limit MAX_CALLABLES {
+      set(effects, row, MEMBER_REV);
+      set(composed, row, callableRows[128 + row]);
+      set(composed, 64 + row, callableRows[192 + row]);
+      set(composed, 128 + row, callableRows[64 + row]);
+      row += 1;
     }
 
-    if (expectedCodeStart != forwardCodeLength) {
-      valid = false;
-    }
-
-    long inverseCursor = 0;
-    long forwardInstructionBase = 0;
-    if (valid) {
-      callable = 0;
-      while (callable < callableCount) limit MAX_CALLABLES {
-        long callableInstructionCount = callableRows[CALLABLE_INSTRUCTION_COUNT_ROW + callable];
-        long inverseInstruction = 0;
-        while (inverseInstruction < callableInstructionCount - 1) limit MAX_INSTRUCTIONS {
-          long forwardInstruction = callableInstructionCount - 2 - inverseInstruction;
-          long forwardStart = instructionStarts[forwardInstructionBase + forwardInstruction];
-          long emittedLength = readUnsigned(forwardCode, forwardStart + 4, 4);
-          copyInstruction(forwardCode, forwardStart, emittedLength, stagedCode, inverseCursor);
-          writeOpcode(
-            inverseGeneratedOpcode(readUnsigned(forwardCode, forwardStart, 2)),
-            stagedCode,
-            inverseCursor
-          );
-          inverseCursor += emittedLength;
-          inverseInstruction += 1;
-        }
-
-        long terminalStart = instructionStarts[forwardInstructionBase + callableInstructionCount
-          - 1];
-        long terminalLength = readUnsigned(forwardCode, terminalStart + 4, 4);
-        copyInstruction(forwardCode, terminalStart, terminalLength, stagedCode, inverseCursor);
-        inverseCursor += terminalLength;
-        forwardInstructionBase += callableInstructionCount;
-        callable += 1;
-      }
-    }
-
-    if (inverseCursor != forwardCodeLength) {
-      valid = false;
-    }
-
-    if (valid) {
-      long column = 0;
-      while (column < 3) limit 3 {
-        long row = 0;
-        while (row < callableCount) limit MAX_CALLABLES {
-          set(
-            inverseRows,
-            column * MAX_CALLABLES + row,
-            stagedRows[column * MAX_CALLABLES + row]
-          );
-          row += 1;
-        }
-
-        column += 1;
-      }
-
-      long codeByte = 0;
-      while (codeByte < forwardCodeLength) limit MAX_CODE_BYTES {
-        setByte(inverseCode, codeByte, stagedCode[codeByte]);
-        codeByte += 1;
-      }
-    }
-
-    drop(stagedCode);
-    drop(stagedRows);
-    drop(instructionStarts);
-    drop(staging);
-    if (valid == false) {
-      return new GeneratedInversePlan(0, 0, 0, false);
-    }
-
-    return new GeneratedInversePlan(callableCount, instructionBase, inverseCursor, true);
+    GeneratedInversePlan result = materializeGeneratedInverseCompositionProducts(
+      callableCount,
+      effects,
+      composed,
+      forwardCode,
+      forwardCodeLength,
+      inverseRows,
+      inverseCode
+    );
+    drop(composed);
+    drop(effects);
+    drop(work);
+    return result;
   }
 }

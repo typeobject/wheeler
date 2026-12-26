@@ -1,4 +1,4 @@
-//! Applies homogeneous reversible coverage to shared source classical proof products.
+//! Checks callable effects and coverage of generated inverses.
 
 module wheeler.compiler.closure.source_generated_inverse_proofs;
 
@@ -23,6 +23,46 @@ classical class SourceGeneratedInverseProofs {
 
   /// Reports one complete generated-inverse coverage table.
   public record SourceGeneratedInverseProofPlan(long proofCount, boolean valid) {}
+
+  /// Counts the bodies that need an inverse. A theorem may describe an
+  /// inverse, but only the declaration determines whether to generate one.
+  public long countReversibleCallables(
+    long entryCallable,
+    long firstCallable,
+    long callableCount,
+    borrow mut words effects
+  ) {
+    assert(-1 < firstCallable);
+    assert(0 < callableCount);
+    assert(callableCount < MAX_CALLABLES + 1);
+    assert(-2 < entryCallable);
+    assert(entryCallable < callableCount);
+    assert(bufferLength(effects) == 4096);
+    assert(callableCount < bufferLength(effects) - firstCallable + 1);
+
+    long reversible = 0;
+    long callable = 0;
+    while (callable < callableCount) limit MAX_CALLABLES {
+      long effect = effects[firstCallable + callable];
+      if (callable == entryCallable) {
+        if (effect != MEMBER_ENTRY) {
+          return -1;
+        }
+      } else {
+        if (effect == MEMBER_REV) {
+          reversible += 1;
+        } else {
+          if (effect != 0) {
+            return -1;
+          }
+        }
+      }
+
+      callable += 1;
+    }
+
+    return reversible;
+  }
 
   /// Checks complete, unique inverse coverage without publishing or rebinding source claims.
   public boolean generatedInverseCoverageValid(

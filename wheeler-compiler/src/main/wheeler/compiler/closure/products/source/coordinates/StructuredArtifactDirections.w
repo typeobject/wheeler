@@ -62,6 +62,7 @@ classical class StructuredArtifactDirections {
       ReversibleResultCompositionPlan resultComposition
         = materializeReversibleResultCompositionProducts(
         callableCount,
+        stubEffects,
         functionResultTypes,
         composedCallables,
         composedTypes,
@@ -87,7 +88,6 @@ classical class StructuredArtifactDirections {
       globalProductStart,
       globals,
       callableCount,
-      reversibleCallableCount,
       stubCount,
       stubParameterStarts,
       stubParameterCounts,
@@ -131,9 +131,11 @@ classical class StructuredArtifactDirections {
       words inverseRows = allocate(inverses, inverseRowCapacity);
       bytes inverseCode = allocateBytes(inverses, inverseCodeCapacity);
       if (0 < reversibleCallableCount) {
-        assert(reversibleCallableCount == callableCount);
+        // The referenced target table starts with every local callable.
+        // Imported stubs already carry their own inverse windows.
         GeneratedInversePlan inverse = materializeGeneratedInverseCompositionProducts(
           callableCount,
+          stubEffects,
           composedCallables,
           composedCode,
           codeLength,
@@ -141,6 +143,7 @@ classical class StructuredArtifactDirections {
           inverseCode
         );
         assert(inverse.valid);
+        assert(inverse.callableCount == reversibleCallableCount);
       }
 
       result = publishClassicalSourceProductArtifact(
