@@ -2,6 +2,7 @@
 
 module wheeler.compiler.verifier;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.function_verifier;
 import wheeler.compiler.instruction_verifier;
@@ -12,12 +13,8 @@ import wheeler.compiler.type_kinds;
 import wheeler.core.encoding.binary;
 
 classical class Verifier {
-  private const long HEADER_BYTES = 40;
-  private const long DIRECTORY_BYTES = 32;
   private const long MANIFEST_BYTES = 24;
   private const long DEFAULT_LIMIT = 4000000;
-
-  private record Section(long start, long length) {}
 
   private record TypeCounts(
     long globals,
@@ -27,41 +24,6 @@ classical class Verifier {
     long arrayTable,
     long members
   ) {}
-
-  private Section sectionAt(borrow byteview artifact, long index) {
-    long start = HEADER_BYTES + index * DIRECTORY_BYTES;
-    return new Section(readSigned(artifact, start + 8), readSigned(artifact, start + 16));
-  }
-
-  private boolean validHeader(borrow byteview artifact, long length) {
-    // The magic is WHEELBC followed by a zero byte. Read the version
-    // pair together since this verifier accepts only major 1, minor 0.
-    if (readUnsigned(artifact, 0, 4) != 0x45454857) {
-      return false;
-    }
-
-    if (readUnsigned(artifact, 4, 4) != 0x0043424c) {
-      return false;
-    }
-
-    if (readUnsigned(artifact, 8, 4) != 1) {
-      return false;
-    }
-
-    if (readUnsigned(artifact, 12, 4) != 0) {
-      return false;
-    }
-
-    if (readSigned(artifact, 16) != length) {
-      return false;
-    }
-
-    if (readUnsigned(artifact, 28, 4) != DIRECTORY_BYTES) {
-      return false;
-    }
-
-    return readSigned(artifact, 32) == HEADER_BYTES;
-  }
 
   private boolean validDirectory(borrow byteview artifact, long length, long count) {
     if (count != 6) {
@@ -79,15 +41,7 @@ classical class Verifier {
         kind = 10;
       }
 
-      if (readUnsigned(artifact, start, 4) != kind) {
-        return false;
-      }
-
-      if (readUnsigned(artifact, start + 4, 4) != 1) {
-        return false;
-      }
-
-      if (readSigned(artifact, start + 24) != 8) {
+      if (validSectionHeader(artifact, start, kind) == false) {
         return false;
       }
 
@@ -646,10 +600,6 @@ classical class Verifier {
 
   private long verify(borrow byteview artifact, long length, boolean linked) {
     if (length < 320) {
-      return 0;
-    }
-
-    if (bufferLength(artifact) < length) {
       return 0;
     }
 

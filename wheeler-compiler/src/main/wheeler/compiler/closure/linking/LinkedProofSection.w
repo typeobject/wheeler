@@ -3,22 +3,32 @@
 module wheeler.compiler.closure.linked_proof_section;
 
 import wheeler.compiler.closure.classical_proof_products;
+import wheeler.compiler.encoding;
 
 classical class LinkedProofSection {
   private const long MAX_FUNCTIONS = 4096;
   private const long MAX_STRINGS = 16384;
 
-  private void writeUnsigned(borrow mut bytes output, long cursor, long width, long value) {
-    assert(-1 < value);
-    long remaining = value;
-    long outputByte = 0;
-    while (outputByte < width) limit PROOF_WORD_BYTES {
-      setByte(output, cursor + outputByte, remaining % 256);
-      remaining = remaining / 256;
-      outputByte += 1;
-    }
-
-    assert(remaining == 0);
+  /// Source and closure writers use the same six words. The caller checks
+  /// the argument and maps the name and subject into the output tables.
+  public void writeProofDescriptor(
+    borrow mut bytes output,
+    long table,
+    long index,
+    long name,
+    long rule,
+    long subject,
+    long low,
+    long high
+  ) {
+    long start = table + PROOF_WORD_BYTES + index * CLASSICAL_PROOF_DESCRIPTOR_BYTES;
+    long cursor = writeUnsignedLittleEndian(output, start, index, PROOF_WORD_BYTES);
+    cursor = writeUnsignedLittleEndian(output, cursor, name, PROOF_WORD_BYTES);
+    cursor = writeUnsignedLittleEndian(output, cursor, rule, PROOF_WORD_BYTES);
+    cursor = writeUnsignedLittleEndian(output, cursor, subject, PROOF_WORD_BYTES);
+    cursor = writeUnsignedLittleEndian(output, cursor, low, PROOF_WORD_BYTES);
+    cursor = writeUnsignedLittleEndian(output, cursor, high, PROOF_WORD_BYTES);
+    assert(cursor == start + CLASSICAL_PROOF_DESCRIPTOR_BYTES);
   }
 
   /// Emits section type 10 after validating all final names and subjects.
@@ -40,6 +50,7 @@ classical class LinkedProofSection {
     assert(bufferLength(proofRows) == CLASSICAL_PROOF_ROWS);
     assert(bufferLength(finalStringRows) == MAX_STRINGS);
     assert(-1 < outputStart);
+
     long sectionBytes = PROOF_WORD_BYTES + proofCount * CLASSICAL_PROOF_DESCRIPTOR_BYTES;
     assert(outputStart < bufferLength(output) + 1);
     assert(sectionBytes < bufferLength(output) - outputStart + 1);
@@ -64,39 +75,20 @@ classical class LinkedProofSection {
       proof += 1;
     }
 
-    writeUnsigned(output, outputStart, PROOF_WORD_BYTES, proofCount);
+    assert(
+      writeUnsignedLittleEndian(output, outputStart, proofCount, PROOF_WORD_BYTES) == outputStart
+        + PROOF_WORD_BYTES
+    );
     proof = 0;
     while (proof < proofCount) limit MAX_CLASSICAL_PROOFS {
-      long descriptor = outputStart + PROOF_WORD_BYTES + proof * CLASSICAL_PROOF_DESCRIPTOR_BYTES;
-      writeUnsigned(output, descriptor, PROOF_WORD_BYTES, proof);
-      writeUnsigned(
+      writeProofDescriptor(
         output,
-        descriptor + PROOF_WORD_BYTES,
-        PROOF_WORD_BYTES,
-        finalStringRows[proofRows[PROOF_NAME_ROW + proof]]
-      );
-      writeUnsigned(
-        output,
-        descriptor + PROOF_WORD_BYTES * 2,
-        PROOF_WORD_BYTES,
-        proofRows[PROOF_RULE_ROW + proof]
-      );
-      writeUnsigned(
-        output,
-        descriptor + PROOF_WORD_BYTES * 3,
-        PROOF_WORD_BYTES,
-        proofRows[PROOF_SUBJECT_ROW + proof]
-      );
-      writeUnsigned(
-        output,
-        descriptor + PROOF_WORD_BYTES * 4,
-        PROOF_WORD_BYTES,
-        proofRows[PROOF_ARGUMENT_LOW_ROW + proof]
-      );
-      writeUnsigned(
-        output,
-        descriptor + PROOF_WORD_BYTES * 5,
-        PROOF_WORD_BYTES,
+        outputStart,
+        proof,
+        finalStringRows[proofRows[PROOF_NAME_ROW + proof]],
+        proofRows[PROOF_RULE_ROW + proof],
+        proofRows[PROOF_SUBJECT_ROW + proof],
+        proofRows[PROOF_ARGUMENT_LOW_ROW + proof],
         proofRows[PROOF_ARGUMENT_HIGH_ROW + proof]
       );
       proof += 1;

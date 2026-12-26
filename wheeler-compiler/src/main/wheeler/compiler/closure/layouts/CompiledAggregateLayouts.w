@@ -1,188 +1,260 @@
-//! Decodes bounded aggregate layouts from validated source-local bytecode products.
+//! Indexes aggregate layouts without exposing rows from an incomplete artifact.
 
 module wheeler.compiler.closure.compiled_aggregate_layouts;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.core.encoding.binary;
 
 classical class CompiledAggregateLayouts {
-  private const long AGGREGATE_ROWS = 576;
-  private const long CASE_ROWS = 512;
-  private const long MEMBER_ROWS = 1024;
-  private const long MAX_AGGREGATES_PER_MODULE = 64;
-  private const long MAX_CASES_PER_MODULE = 128;
-  private const long MAX_MEMBERS_PER_MODULE = 256;
-  private const long MAX_SECTIONS = 64;
+  private const long MAX_AGGREGATES = 64;
+  private const long MAX_CASES = 128;
+  private const long MAX_MEMBERS = 256;
+  private const long AGGREGATE_ROWS = 9 * MAX_AGGREGATES;
+  private const long CASE_ROWS = 4 * MAX_CASES;
+  private const long MEMBER_ROWS = 4 * MAX_MEMBERS;
+  private const long STAGING_BYTES = (AGGREGATE_ROWS + CASE_ROWS + MEMBER_ROWS) * 8;
 
-  /// Names a validated bytecode section range.
-  private record SectionRange(boolean valid, long start, long length) {}
-
-  /// Reports the aggregate rows published for one compiled module product.
+  /// The three active prefixes share local aggregate and case coordinates.
   public record CompiledAggregatePlan(long aggregateCount, long caseCount, long memberCount) {}
 
-  private boolean rangeValid(long start, long length, long artifactLength) {
-    boolean valid = true;
-    if (start < 0) {
-      valid = false;
-    }
+  private record LayoutCursor(long offset, long aggregates, long cases, long members) {}
 
-    if (length < 0) {
-      valid = false;
-    }
-
-    if (artifactLength < start) {
-      valid = false;
-    }
-
-    if (valid) {
-      if (artifactLength - start < length) {
-        valid = false;
-      }
-    }
-
-    return valid;
-  }
-
-  private SectionRange sectionRange(
-    borrow byteview artifact,
-    long artifactLength,
-    long wantedType
+  private void descriptor(
+    borrow mut words rows,
+    LayoutCursor first,
+    long kind,
+    long owner,
+    long typeId,
+    long name,
+    long cases,
+    long members,
+    long extent
   ) {
-    if (artifactLength < 40) {
-      return new SectionRange(false, 0, 0);
-    }
-
-    boolean headerValid = true;
-    if (artifact[0] != 87) {
-      headerValid = false;
-    }
-
-    if (artifact[1] != 72) {
-      headerValid = false;
-    }
-
-    if (artifact[2] != 69) {
-      headerValid = false;
-    }
-
-    if (artifact[3] != 69) {
-      headerValid = false;
-    }
-
-    if (artifact[4] != 76) {
-      headerValid = false;
-    }
-
-    if (artifact[5] != 66) {
-      headerValid = false;
-    }
-
-    if (artifact[6] != 67) {
-      headerValid = false;
-    }
-
-    if (artifact[7] != 0) {
-      headerValid = false;
-    }
-
-    if (readUnsigned(artifact, 8, 2) != 1) {
-      headerValid = false;
-    }
-
-    if (readUnsigned(artifact, 10, 2) != 0) {
-      headerValid = false;
-    }
-
-    if (readUnsigned(artifact, 16, 8) != artifactLength) {
-      headerValid = false;
-    }
-
-    if (readUnsigned(artifact, 28, 4) != 32) {
-      headerValid = false;
-    }
-
-    if (readUnsigned(artifact, 32, 8) != 40) {
-      headerValid = false;
-    }
-
-    if (headerValid == false) {
-      return new SectionRange(false, 0, 0);
-    }
-
-    long sectionCount = readUnsigned(artifact, 24, 4);
-    if (sectionCount < 6) {
-      return new SectionRange(false, 0, 0);
-    }
-
-    if (MAX_SECTIONS < sectionCount) {
-      return new SectionRange(false, 0, 0);
-    }
-
-    long previousType = 0;
-    long previousEnd = 40 + sectionCount * 32;
-    long foundStart = 0;
-    long foundLength = 0;
-    boolean found = false;
-    long section = 0;
-    while (section < sectionCount) limit MAX_SECTIONS {
-      long directory = 40 + section * 32;
-      long sectionType = readUnsigned(artifact, directory, 4);
-      long flags = readUnsigned(artifact, directory + 4, 4);
-      long start = readUnsigned(artifact, directory + 8, 8);
-      long length = readUnsigned(artifact, directory + 16, 8);
-      long alignment = readUnsigned(artifact, directory + 24, 4);
-      long reserved = readUnsigned(artifact, directory + 28, 4);
-      boolean entryValid = true;
-      if (sectionType < previousType + 1) {
-        entryValid = false;
-      }
-
-      if (flags != 1) {
-        entryValid = false;
-      }
-
-      if (alignment != 8) {
-        entryValid = false;
-      }
-
-      if (reserved != 0) {
-        entryValid = false;
-      }
-
-      if (start % 8 != 0) {
-        entryValid = false;
-      }
-
-      if (rangeValid(start, length, artifactLength) == false) {
-        entryValid = false;
-      }
-
-      if (start < previousEnd) {
-        entryValid = false;
-      }
-
-      if (entryValid == false) {
-        return new SectionRange(false, 0, 0);
-      }
-
-      previousType = sectionType;
-      previousEnd = start + length;
-      if (sectionType == wantedType) {
-        found = true;
-        foundStart = start;
-        foundLength = length;
-      }
-
-      section += 1;
-    }
-
-    return new SectionRange(found, foundStart, foundLength);
+    long row = first.aggregates;
+    set(rows, row, kind);
+    set(rows, 64 + row, owner);
+    set(rows, 128 + row, typeId);
+    set(rows, 192 + row, name);
+    set(rows, 256 + row, first.cases);
+    set(rows, 320 + row, cases);
+    set(rows, 384 + row, first.members);
+    set(rows, 448 + row, members);
+    set(rows, 512 + row, extent);
   }
 
-  private boolean readable(long cursor, long width, long end) {
-    return rangeValid(cursor, width, end);
+  // Records and variant cases serialize the same name/type pairs. A case
+  // index of -1 distinguishes a record field from the first variant arm.
+  private long fields(
+    borrow byteview artifact,
+    long cursor,
+    long end,
+    long strings,
+    long aggregate,
+    long arm,
+    long first,
+    long count,
+    borrow mut words members
+  ) {
+    assert(count < MAX_MEMBERS - first + 1);
+    assert(artifactRange(cursor, count * 8, end));
+    long index = 0;
+    while (index < count) limit MAX_MEMBERS {
+      long name = readUnsigned(artifact, cursor, 4);
+      assert(name < strings);
+      long row = first + index;
+      set(members, row, aggregate);
+      set(members, 256 + row, arm);
+      set(members, 512 + row, name);
+      set(members, 768 + row, readUnsigned(artifact, cursor + 4, 4));
+      cursor += 8;
+      index += 1;
+    }
+
+    return cursor;
   }
 
-  /// Decodes record, array, slice, variant, case, and member layout rows.
+  private LayoutCursor records(
+    borrow byteview artifact,
+    Section types,
+    long owner,
+    long strings,
+    borrow mut words aggregates,
+    borrow mut words members
+  ) {
+    // The globals prefix is separate from every local type ID space.
+    long end = types.start + types.length;
+    assert(3 < types.length);
+    long globals = readUnsigned(artifact, types.start, 4);
+    assert(globals < 4097);
+    long cursor = types.start + 4 + globals * 16;
+    assert(artifactRange(cursor, 4, end));
+    long count = readUnsigned(artifact, cursor, 4);
+    assert(count < MAX_AGGREGATES + 1);
+    cursor += 4;
+
+    long row = 0;
+    long member = 0;
+    while (row < count) limit MAX_AGGREGATES {
+      assert(artifactRange(cursor, 12, end));
+      long typeId = readUnsigned(artifact, cursor, 4);
+      long name = readUnsigned(artifact, cursor + 4, 4);
+      long size = readUnsigned(artifact, cursor + 8, 4);
+      assert(name < strings);
+
+      LayoutCursor first = new LayoutCursor(cursor, row, 0, member);
+      cursor = fields(artifact, cursor + 12, end, strings, row, -1, member, size, members);
+      descriptor(aggregates, first, 1, owner, typeId, name, 0, size, 0);
+      member += size;
+      row += 1;
+    }
+
+    return new LayoutCursor(cursor, row, 0, member);
+  }
+
+  // Each array or slice contributes one unnamed element type. Only an
+  // array has a serialized extent. Both tables follow the record fields.
+  private LayoutCursor sequences(
+    borrow byteview artifact,
+    LayoutCursor first,
+    long end,
+    long owner,
+    long kind,
+    borrow mut words aggregates,
+    borrow mut words members
+  ) {
+    long cursor = first.offset;
+    assert(artifactRange(cursor, 4, end));
+    long count = readUnsigned(artifact, cursor, 4);
+    assert(count < MAX_AGGREGATES - first.aggregates + 1);
+    assert(count < MAX_MEMBERS - first.members + 1);
+    cursor += 4;
+
+    long width = 8;
+    if (kind == 2) {
+      width = 12;
+    }
+
+    assert(artifactRange(cursor, count * width, end));
+    long index = 0;
+    while (index < count) limit MAX_AGGREGATES {
+      long row = first.aggregates + index;
+      long member = first.members + index;
+      long typeId = readUnsigned(artifact, cursor, 4);
+      long extent = -1;
+      if (kind == 2) {
+        extent = readUnsigned(artifact, cursor + 8, 4);
+      }
+
+      LayoutCursor position = new LayoutCursor(cursor, row, 0, member);
+      descriptor(aggregates, position, kind, owner, typeId, -1, 0, 1, extent);
+      set(members, member, row);
+      set(members, 256 + member, -1);
+      set(members, 512 + member, -1);
+      set(members, 768 + member, readUnsigned(artifact, cursor + 4, 4));
+      cursor += width;
+      index += 1;
+    }
+
+    return new LayoutCursor(cursor, first.aggregates + count, 0, first.members + count);
+  }
+
+  private LayoutCursor variant(
+    borrow byteview artifact,
+    LayoutCursor first,
+    long end,
+    long owner,
+    long strings,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    long cursor = first.offset;
+    assert(artifactRange(cursor, 12, end));
+    long typeId = readUnsigned(artifact, cursor, 4);
+    long name = readUnsigned(artifact, cursor + 4, 4);
+    long count = readUnsigned(artifact, cursor + 8, 4);
+    assert(name < strings);
+    assert(count < MAX_CASES - first.cases + 1);
+    cursor += 12;
+
+    long member = first.members;
+    long index = 0;
+    while (index < count) limit MAX_CASES {
+      assert(artifactRange(cursor, 8, end));
+      long armName = readUnsigned(artifact, cursor, 4);
+      long size = readUnsigned(artifact, cursor + 4, 4);
+      assert(armName < strings);
+
+      long row = first.cases + index;
+      cursor = fields(
+        artifact,
+        cursor + 8,
+        end,
+        strings,
+        first.aggregates,
+        row,
+        member,
+        size,
+        members
+      );
+      set(cases, row, first.aggregates);
+      set(cases, 128 + row, armName);
+      set(cases, 256 + row, member);
+      set(cases, 384 + row, size);
+      member += size;
+      index += 1;
+    }
+
+    descriptor(aggregates, first, 4, owner, typeId, name, count, member - first.members, 0);
+    return new LayoutCursor(cursor, first.aggregates + 1, first.cases + count, member);
+  }
+
+  private CompiledAggregatePlan stageLayouts(
+    borrow byteview artifact,
+    long length,
+    long owner,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    Section names = artifactSection(artifact, length, 6, 2);
+    Section types = artifactSection(artifact, length, 6, 3);
+    Section variants = artifactSection(artifact, length, 6, 4);
+    assert(3 < names.length);
+    long strings = readUnsigned(artifact, names.start, 4);
+    long end = types.start + types.length;
+    LayoutCursor position = records(artifact, types, owner, strings, aggregates, members);
+    position = sequences(artifact, position, end, owner, 2, aggregates, members);
+    position = sequences(artifact, position, end, owner, 3, aggregates, members);
+    assert(position.offset == end);
+
+    // Variant bytes begin in their own section. Aggregate and member IDs
+    // continue where the slices ended, while the first case starts at zero.
+    assert(3 < variants.length);
+    end = variants.start + variants.length;
+    long count = readUnsigned(artifact, variants.start, 4);
+    assert(count < MAX_AGGREGATES - position.aggregates + 1);
+    position = new LayoutCursor(variants.start + 4, position.aggregates, 0, position.members);
+    long index = 0;
+    while (index < count) limit MAX_AGGREGATES {
+      position = variant(
+        artifact,
+        position,
+        end,
+        owner,
+        strings,
+        aggregates,
+        cases,
+        members
+      );
+      index += 1;
+    }
+
+    assert(position.offset == end);
+    return new CompiledAggregatePlan(position.aggregates, position.cases, position.members);
+  }
+
+  /// Stages all layouts before a late case can invalidate an earlier record.
   public CompiledAggregatePlan indexCompiledAggregateLayouts(
     borrow byteview artifact,
     long artifactLength,
@@ -196,184 +268,22 @@ classical class CompiledAggregateLayouts {
     assert(bufferLength(caseRows) == CASE_ROWS);
     assert(bufferLength(memberRows) == MEMBER_ROWS);
 
-    SectionRange strings = sectionRange(artifact, artifactLength, 2);
-    SectionRange types = sectionRange(artifact, artifactLength, 3);
-    SectionRange variants = sectionRange(artifact, artifactLength, 4);
-    assert(strings.valid);
-    assert(types.valid);
-    assert(variants.valid);
-    assert(3 < strings.length);
-    long stringCount = readUnsigned(artifact, strings.start, 4);
-
-    long aggregateCount = 0;
-    long caseCount = 0;
-    long memberCount = 0;
-    long cursor = types.start;
-    long typesEnd = types.start + types.length;
-    assert(readable(cursor, 4, typesEnd));
-    long globalCount = readUnsigned(artifact, cursor, 4);
-    cursor += 4;
-    assert(globalCount < 4097);
-    assert(readable(cursor, globalCount * 16, typesEnd));
-    cursor += globalCount * 16;
-    assert(readable(cursor, 4, typesEnd));
-    long recordCount = readUnsigned(artifact, cursor, 4);
-    cursor += 4;
-    assert(recordCount < MAX_AGGREGATES_PER_MODULE + 1);
-    long record = 0;
-    while (record < recordCount) limit MAX_AGGREGATES_PER_MODULE {
-      assert(readable(cursor, 12, typesEnd));
-      long typeId = readUnsigned(artifact, cursor, 4);
-      long name = readUnsigned(artifact, cursor + 4, 4);
-      long fields = readUnsigned(artifact, cursor + 8, 4);
-      cursor += 12;
-      assert(name < stringCount);
-      assert(fields < MAX_MEMBERS_PER_MODULE - memberCount + 1);
-      assert(readable(cursor, fields * 8, typesEnd));
-      set(aggregateRows, 0 + aggregateCount, 1);
-      set(aggregateRows, 64 + aggregateCount, owner);
-      set(aggregateRows, 128 + aggregateCount, typeId);
-      set(aggregateRows, 192 + aggregateCount, name);
-      set(aggregateRows, 256 + aggregateCount, 0);
-      set(aggregateRows, 320 + aggregateCount, 0);
-      set(aggregateRows, 384 + aggregateCount, memberCount);
-      set(aggregateRows, 448 + aggregateCount, fields);
-      set(aggregateRows, 512 + aggregateCount, 0);
-      long field = 0;
-      while (field < fields) limit MAX_MEMBERS_PER_MODULE {
-        long fieldName = readUnsigned(artifact, cursor, 4);
-        assert(fieldName < stringCount);
-        set(memberRows, 0 + memberCount, aggregateCount);
-        set(memberRows, 256 + memberCount, -1);
-        set(memberRows, 512 + memberCount, fieldName);
-        set(memberRows, 768 + memberCount, readUnsigned(artifact, cursor + 4, 4));
-        memberCount += 1;
-        cursor += 8;
-        field += 1;
-      }
-
-      aggregateCount += 1;
-      record += 1;
-    }
-
-    assert(readable(cursor, 4, typesEnd));
-    long arrayCount = readUnsigned(artifact, cursor, 4);
-    cursor += 4;
-    assert(arrayCount < MAX_AGGREGATES_PER_MODULE - aggregateCount + 1);
-    long array = 0;
-    while (array < arrayCount) limit MAX_AGGREGATES_PER_MODULE {
-      assert(readable(cursor, 12, typesEnd));
-      set(aggregateRows, 0 + aggregateCount, 2);
-      set(aggregateRows, 64 + aggregateCount, owner);
-      set(aggregateRows, 128 + aggregateCount, readUnsigned(artifact, cursor, 4));
-      set(aggregateRows, 192 + aggregateCount, -1);
-      set(aggregateRows, 256 + aggregateCount, 0);
-      set(aggregateRows, 320 + aggregateCount, 0);
-      set(aggregateRows, 384 + aggregateCount, memberCount);
-      set(aggregateRows, 448 + aggregateCount, 1);
-      set(aggregateRows, 512 + aggregateCount, readUnsigned(artifact, cursor + 8, 4));
-      assert(memberCount < MAX_MEMBERS_PER_MODULE);
-      set(memberRows, 0 + memberCount, aggregateCount);
-      set(memberRows, 256 + memberCount, -1);
-      set(memberRows, 512 + memberCount, -1);
-      set(memberRows, 768 + memberCount, readUnsigned(artifact, cursor + 4, 4));
-      memberCount += 1;
-      aggregateCount += 1;
-      cursor += 12;
-      array += 1;
-    }
-
-    assert(readable(cursor, 4, typesEnd));
-    long sliceCount = readUnsigned(artifact, cursor, 4);
-    cursor += 4;
-    assert(sliceCount < MAX_AGGREGATES_PER_MODULE - aggregateCount + 1);
-    long slice = 0;
-    while (slice < sliceCount) limit MAX_AGGREGATES_PER_MODULE {
-      assert(readable(cursor, 8, typesEnd));
-      set(aggregateRows, 0 + aggregateCount, 3);
-      set(aggregateRows, 64 + aggregateCount, owner);
-      set(aggregateRows, 128 + aggregateCount, readUnsigned(artifact, cursor, 4));
-      set(aggregateRows, 192 + aggregateCount, -1);
-      set(aggregateRows, 256 + aggregateCount, 0);
-      set(aggregateRows, 320 + aggregateCount, 0);
-      set(aggregateRows, 384 + aggregateCount, memberCount);
-      set(aggregateRows, 448 + aggregateCount, 1);
-      set(aggregateRows, 512 + aggregateCount, -1);
-      assert(memberCount < MAX_MEMBERS_PER_MODULE);
-      set(memberRows, 0 + memberCount, aggregateCount);
-      set(memberRows, 256 + memberCount, -1);
-      set(memberRows, 512 + memberCount, -1);
-      set(memberRows, 768 + memberCount, readUnsigned(artifact, cursor + 4, 4));
-      memberCount += 1;
-      aggregateCount += 1;
-      cursor += 8;
-      slice += 1;
-    }
-
-    assert(cursor == typesEnd);
-
-    cursor = variants.start;
-    long variantsEnd = variants.start + variants.length;
-    assert(readable(cursor, 4, variantsEnd));
-    long variantCount = readUnsigned(artifact, cursor, 4);
-    cursor += 4;
-    assert(variantCount < MAX_AGGREGATES_PER_MODULE - aggregateCount + 1);
-    long variant = 0;
-    while (variant < variantCount) limit MAX_AGGREGATES_PER_MODULE {
-      assert(readable(cursor, 12, variantsEnd));
-      long aggregate = aggregateCount;
-      long variantTypeId = readUnsigned(artifact, cursor, 4);
-      long variantName = readUnsigned(artifact, cursor + 4, 4);
-      long variantCases = readUnsigned(artifact, cursor + 8, 4);
-      cursor += 12;
-      assert(variantName < stringCount);
-      assert(variantCases < MAX_CASES_PER_MODULE - caseCount + 1);
-      set(aggregateRows, 0 + aggregate, 4);
-      set(aggregateRows, 64 + aggregate, owner);
-      set(aggregateRows, 128 + aggregate, variantTypeId);
-      set(aggregateRows, 192 + aggregate, variantName);
-      set(aggregateRows, 256 + aggregate, caseCount);
-      set(aggregateRows, 320 + aggregate, variantCases);
-      set(aggregateRows, 384 + aggregate, memberCount);
-      long variantFirstMember = memberCount;
-      set(aggregateRows, 512 + aggregate, 0);
-      long nextCase = 0;
-      while (nextCase < variantCases) limit MAX_CASES_PER_MODULE {
-        assert(readable(cursor, 8, variantsEnd));
-        long variantCaseName = readUnsigned(artifact, cursor, 4);
-        long variantFields = readUnsigned(artifact, cursor + 4, 4);
-        cursor += 8;
-        assert(variantCaseName < stringCount);
-        assert(variantFields < MAX_MEMBERS_PER_MODULE - memberCount + 1);
-        assert(readable(cursor, variantFields * 8, variantsEnd));
-        set(caseRows, 0 + caseCount, aggregate);
-        set(caseRows, 128 + caseCount, variantCaseName);
-        set(caseRows, 256 + caseCount, memberCount);
-        set(caseRows, 384 + caseCount, variantFields);
-        long variantField = 0;
-        while (variantField < variantFields) limit MAX_MEMBERS_PER_MODULE {
-          long variantFieldName = readUnsigned(artifact, cursor, 4);
-          assert(variantFieldName < stringCount);
-          set(memberRows, 0 + memberCount, aggregate);
-          set(memberRows, 256 + memberCount, caseCount);
-          set(memberRows, 512 + memberCount, variantFieldName);
-          set(memberRows, 768 + memberCount, readUnsigned(artifact, cursor + 4, 4));
-          memberCount += 1;
-          cursor += 8;
-          variantField += 1;
-        }
-
-        caseCount += 1;
-        nextCase += 1;
-      }
-
-      set(aggregateRows, 448 + aggregate, memberCount - variantFirstMember);
-      aggregateCount += 1;
-      variant += 1;
-    }
-
-    assert(cursor == variantsEnd);
-
-    return new CompiledAggregatePlan(aggregateCount, caseCount, memberCount);
+    region scratch = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 3);
+    words aggregates = allocate(scratch, AGGREGATE_ROWS);
+    words cases = allocate(scratch, CASE_ROWS);
+    words members = allocate(scratch, MEMBER_ROWS);
+    CompiledAggregatePlan plan = stageLayouts(
+      artifact,
+      artifactLength,
+      owner,
+      aggregates,
+      cases,
+      members
+    );
+    publishArtifactColumns(aggregates, aggregateRows, MAX_AGGREGATES, plan.aggregateCount);
+    publishArtifactColumns(cases, caseRows, MAX_CASES, plan.caseCount);
+    publishArtifactColumns(members, memberRows, MAX_MEMBERS, plan.memberCount);
+    drop(scratch);
+    return plan;
   }
 }

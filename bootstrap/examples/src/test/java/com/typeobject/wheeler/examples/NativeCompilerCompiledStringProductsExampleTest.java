@@ -42,6 +42,24 @@ final class NativeCompilerCompiledStringProductsExampleTest {
     assertEquals(0, machine.global("published"));
   }
 
+  @Test
+  void rejectsReservedHeaderBitsAndBrokenLaterSectionsBeforeWritingAnyString() throws Exception {
+    Program decoder = program();
+    byte[] valid = artifact();
+    int code = sectionDirectory(valid, 6);
+
+    // The strings precede code. Finding them cannot end the directory walk.
+    for (int offset : new int[] {12, code + 4, code + 28, code + 15, code + 23}) {
+      byte[] damaged = valid.clone();
+      damaged[offset] ^= (byte) 0x80;
+      var machine = VirtualMachine.withBinaryInput(decoder, damaged, 1_048_576);
+
+      assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(machine));
+      assertEquals(0, machine.global("stringCount"), "changed byte " + offset);
+      assertEquals(0, machine.global("published"));
+    }
+  }
+
   private static byte[] artifact() {
     String source = """
         module fixture.compiled_strings;
