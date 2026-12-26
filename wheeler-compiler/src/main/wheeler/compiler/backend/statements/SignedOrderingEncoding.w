@@ -2,12 +2,11 @@
 
 module wheeler.compiler.signed_ordering_encoding;
 
-import wheeler.compiler.encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.signed_ordering_kinds;
 
 classical class SignedOrderingEncoding {
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
   private const long ORDERING_CODE_BYTES = 96;
 
   private long writeOperand(
@@ -26,9 +25,7 @@ classical class SignedOrderingEncoding {
       load = OPCODE_LOCAL_LOAD_GLOBAL;
     }
 
-    cursor = writeInstructionHeader(output, cursor, load, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, local, U64);
-    return writeSignedLittleEndian(output, cursor, value, U64);
+    return writeBinary(output, cursor, load, local, value);
   }
 
   private boolean operandBeforeTemporaries(long kind, long value, long localBase) {
@@ -80,11 +77,14 @@ classical class SignedOrderingEncoding {
 
     cursor = writeOperand(output, cursor, localBase, leftKind, left);
     cursor = writeOperand(output, cursor, localBase + 1, rightKind, right);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LT, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_EXPECT_TRUE, INSTRUCTION_FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
+    cursor = writeTernary(
+      output,
+      cursor,
+      OPCODE_LOCAL_LT,
+      localBase + 2,
+      localBase,
+      localBase + 1
+    );
+    return writeUnary(output, cursor, OPCODE_EXPECT_TRUE, localBase + 2);
   }
 }

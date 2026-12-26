@@ -6,8 +6,8 @@ import wheeler.compiler.call_argument_sources;
 import wheeler.compiler.call_forms;
 import wheeler.compiler.codegen;
 import wheeler.compiler.compiler_program_limits;
-import wheeler.compiler.encoding;
 import wheeler.compiler.encoding_widths;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.local_opcodes;
 import wheeler.compiler.local_type_encoding;
 import wheeler.compiler.named_return_arithmetic_kinds;
@@ -16,9 +16,7 @@ import wheeler.compiler.opcodes;
 import wheeler.compiler.resolved_local_copy_kinds;
 import wheeler.compiler.resolved_local_pair_assertions;
 import wheeler.compiler.resolved_local_returns;
-import wheeler.compiler.resolved_long_operations;
 import wheeler.compiler.resolved_statements;
-import wheeler.compiler.signed_return_statements;
 import wheeler.compiler.statement_kinds;
 import wheeler.compiler.statement_local_types;
 import wheeler.compiler.statement_opcodes;
@@ -26,10 +24,6 @@ import wheeler.compiler.two_argument_call_kinds;
 import wheeler.compiler.type_codes;
 
 classical class ResultSlotCodegen {
-  private const long FORM_UNARY = INSTRUCTION_FORM_UNARY;
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  private const long FORM_QUATERNARY = INSTRUCTION_FORM_QUATERNARY;
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
   private const long RESULT_SLOT_TAG_OFFSET = 0;
   private const long RESULT_SLOT_PAYLOAD_OFFSET = 1;
   private const long RESULT_VALUE_OFFSET = 2;
@@ -171,122 +165,8 @@ classical class ResultSlotCodegen {
     long resultSlot,
     long value
   ) {
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RESULT_FILL_CONSTANT, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
-    cursor = writeSignedLittleEndian(output, cursor, value, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_RESULT_SLOT, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
-  }
-
-  /// Maps one result expression to its canonical binary operation.
-  public long resultBinaryOperation(long opcode) {
-    if (opcode == STATEMENT_RETURN_LOCAL_SUB_NAMED) {
-      return OPCODE_LOCAL_SUB;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_SUB_LOCAL_NAMED) {
-      return OPCODE_LOCAL_SUB;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_MUL_NAMED) {
-      return OPCODE_LOCAL_MUL;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_MUL_LOCAL_NAMED) {
-      return OPCODE_LOCAL_MUL;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_DIV_NAMED) {
-      return OPCODE_LOCAL_DIV;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_DIV_LOCAL_NAMED) {
-      return OPCODE_LOCAL_DIV;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_MOD_NAMED) {
-      return OPCODE_LOCAL_MOD;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_MOD_LOCAL_NAMED) {
-      return OPCODE_LOCAL_MOD;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_XOR_NAMED) {
-      return OPCODE_LOCAL_XOR;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_XOR_LOCAL_NAMED) {
-      return OPCODE_LOCAL_XOR;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_AND_NAMED) {
-      return OPCODE_LOCAL_AND;
-    }
-
-    if (opcode == STATEMENT_RETURN_LOCAL_AND_LOCAL_NAMED) {
-      return OPCODE_LOCAL_AND;
-    }
-
-    return OPCODE_LOCAL_ADD;
-  }
-
-  /// Maps one result expression to the operation used by its checked prelude.
-  public long resultPreludeOperation(long opcode) {
-    long operation = OPCODE_LOCAL_ADD;
-    if (resolvedLocalLongPair(opcode)) {
-      if (STATEMENT_LOCAL_LONG_SUB_LOCALS_BASE - 1 < opcode) {
-        operation = OPCODE_LOCAL_SUB;
-      }
-
-      if (STATEMENT_LOCAL_LONG_XOR_LOCALS_BASE - 1 < opcode) {
-        operation = OPCODE_LOCAL_XOR;
-      }
-
-      if (STATEMENT_LOCAL_LONG_MUL_LOCALS_BASE - 1 < opcode) {
-        operation = OPCODE_LOCAL_MUL;
-      }
-
-      if (STATEMENT_LOCAL_LONG_DIV_LOCALS_BASE - 1 < opcode) {
-        operation = OPCODE_LOCAL_DIV;
-      }
-
-      if (STATEMENT_LOCAL_LONG_MOD_LOCALS_BASE - 1 < opcode) {
-        operation = OPCODE_LOCAL_MOD;
-      }
-
-      if (STATEMENT_LOCAL_LONG_AND_LOCALS_BASE - 1 < opcode) {
-        operation = OPCODE_LOCAL_AND;
-      }
-
-      return operation;
-    }
-
-    if (STATEMENT_LOCAL_LONG_SUB_BASE - 1 < opcode) {
-      operation = OPCODE_LOCAL_SUB;
-    }
-
-    if (STATEMENT_LOCAL_LONG_XOR_BASE - 1 < opcode) {
-      operation = OPCODE_LOCAL_XOR;
-    }
-
-    if (STATEMENT_LOCAL_LONG_MUL_BASE - 1 < opcode) {
-      operation = OPCODE_LOCAL_MUL;
-    }
-
-    if (STATEMENT_LOCAL_LONG_DIV_BASE - 1 < opcode) {
-      operation = OPCODE_LOCAL_DIV;
-    }
-
-    if (STATEMENT_LOCAL_LONG_MOD_BASE - 1 < opcode) {
-      operation = OPCODE_LOCAL_MOD;
-    }
-
-    if (STATEMENT_LOCAL_LONG_AND_BASE - 1 < opcode) {
-      operation = OPCODE_LOCAL_AND;
-    }
-
-    return operation;
+    cursor = writeBinary(output, cursor, OPCODE_RESULT_FILL_CONSTANT, resultSlot, value);
+    return writeUnary(output, cursor, OPCODE_RETURN_RESULT_SLOT, resultSlot);
   }
 
   /// Writes one reversible result copied from a preserved source local.
@@ -296,11 +176,8 @@ classical class ResultSlotCodegen {
     long resultSlot,
     long source
   ) {
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RESULT_FILL_SOURCE, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, source, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_RESULT_SLOT, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
+    cursor = writeBinary(output, cursor, OPCODE_RESULT_FILL_SOURCE, resultSlot, source);
+    return writeUnary(output, cursor, OPCODE_RETURN_RESULT_SLOT, resultSlot);
   }
 
   /// Writes one reversible result computed from a source and immediate.
@@ -312,13 +189,16 @@ classical class ResultSlotCodegen {
     long operation,
     long immediate
   ) {
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RESULT_FILL_BINARY, FORM_QUATERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, source, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, operation, U64);
-    cursor = writeSignedLittleEndian(output, cursor, immediate, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_RESULT_SLOT, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
+    cursor = writeQuaternary(
+      output,
+      cursor,
+      OPCODE_RESULT_FILL_BINARY,
+      resultSlot,
+      source,
+      operation,
+      immediate
+    );
+    return writeUnary(output, cursor, OPCODE_RETURN_RESULT_SLOT, resultSlot);
   }
 
   /// Writes one reversible result computed from two preserved source locals.
@@ -330,18 +210,16 @@ classical class ResultSlotCodegen {
     long operation,
     long right
   ) {
-    cursor = writeInstructionHeader(
+    cursor = writeQuaternary(
       output,
       cursor,
       OPCODE_RESULT_FILL_BINARY_SOURCES,
-      FORM_QUATERNARY
+      resultSlot,
+      left,
+      operation,
+      right
     );
-    cursor = writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, left, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, operation, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, right, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_RESULT_SLOT, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
+    return writeUnary(output, cursor, OPCODE_RETURN_RESULT_SLOT, resultSlot);
   }
 
   /// Writes local types for one result-slot entry statement.
@@ -378,13 +256,7 @@ classical class ResultSlotCodegen {
       argumentValue = physicalResultSlotSource(opcodes, statement, operand);
     }
 
-    cursor = writeInstructionHeader(output, cursor, argumentOpcode, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, destination, U64);
-    if (named) {
-      return writeUnsignedLittleEndian(output, cursor, argumentValue, U64);
-    }
-
-    return writeSignedLittleEndian(output, cursor, argumentValue, U64);
+    return writeBinary(output, cursor, argumentOpcode, destination, argumentValue);
   }
 
   private long writeResultCall(
@@ -412,9 +284,7 @@ classical class ResultSlotCodegen {
           operand,
           localBase
         );
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
+        cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase + 1, localBase);
         argumentBase = localBase + 1;
         argumentCount = 1;
         resultSlot = localBase + 2;
@@ -438,12 +308,8 @@ classical class ResultSlotCodegen {
           secondaryOperand,
           localBase + 1
         );
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
+        cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase + 2, localBase);
+        cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase + 3, localBase + 1);
         argumentBase = localBase + 2;
         argumentCount = 2;
         resultSlot = localBase + 4;
@@ -451,29 +317,35 @@ classical class ResultSlotCodegen {
       }
     }
 
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, resultSlot + RESULT_SLOT_TAG_OFFSET, U64);
-    cursor = writeSignedLittleEndian(output, cursor, /* value= */ 0, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(
+    cursor = writeBinary(
       output,
       cursor,
-      resultSlot + RESULT_SLOT_PAYLOAD_OFFSET,
-      U64
+      OPCODE_LOCAL_CONST,
+      resultSlot + RESULT_SLOT_TAG_OFFSET,
+      0
     );
-    cursor = writeSignedLittleEndian(output, cursor, /* value= */ 0, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_CALL_RESULT_SLOT, FORM_QUATERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, RESULT_SLOT_FUNCTION, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, argumentBase, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, argumentCount, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, resultSlot, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, resultValue, U64);
-    return writeUnsignedLittleEndian(
+    cursor = writeBinary(
       output,
       cursor,
+      OPCODE_LOCAL_CONST,
       resultSlot + RESULT_SLOT_PAYLOAD_OFFSET,
-      U64
+      0
+    );
+    cursor = writeQuaternary(
+      output,
+      cursor,
+      OPCODE_CALL_RESULT_SLOT,
+      RESULT_SLOT_FUNCTION,
+      argumentBase,
+      argumentCount,
+      resultSlot
+    );
+    return writeBinary(
+      output,
+      cursor,
+      OPCODE_LOCAL_MOVE,
+      resultValue,
+      resultSlot + RESULT_SLOT_PAYLOAD_OFFSET
     );
   }
 
@@ -522,5 +394,4 @@ classical class ResultSlotCodegen {
 
     return cursor;
   }
-
 }

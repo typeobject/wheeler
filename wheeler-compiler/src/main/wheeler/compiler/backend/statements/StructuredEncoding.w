@@ -1,10 +1,10 @@
-//! Encodes structured, storage, call, conditional, and assertion statements.
+//! Encodes guards, loops, storage operations and assertions.
 
 module wheeler.compiler.structured_statement_encoding;
 
 import wheeler.compiler.backend_scalar_encoding;
 import wheeler.compiler.conditionals;
-import wheeler.compiler.encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.literal_comparison_operations;
 import wheeler.compiler.local_opcodes;
 import wheeler.compiler.loop_codegen;
@@ -27,12 +27,252 @@ import wheeler.compiler.statement_kinds;
 import wheeler.compiler.statement_opcodes;
 
 classical class StructuredStatementEncoding {
-  private const long FORM_UNARY = INSTRUCTION_FORM_UNARY;
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  private const long FORM_TERNARY = INSTRUCTION_FORM_TERNARY;
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
+  private long writeAssertion(
+    borrow mut bytes output,
+    long cursor,
+    long opcode,
+    long operand,
+    long secondary,
+    long base
+  ) {
+    if (opcode == STATEMENT_ASSERT_LITERAL_EQ) {
+      return writeScalarAssertion(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_CONST,
+        operand,
+        OPCODE_LOCAL_CONST,
+        secondary,
+        OPCODE_LOCAL_EQ
+      );
+    }
 
-  /// Writes one structured statement or returns minus one when another owner applies.
+    if (opcode == STATEMENT_ASSERT_GLOBAL_CONSTANT) {
+      return writeScalarAssertion(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_LOAD_GLOBAL,
+        0,
+        OPCODE_LOCAL_CONST,
+        operand,
+        OPCODE_LOCAL_EQ
+      );
+    }
+
+    if (resolvedBooleanLiteralAssertion(opcode)) {
+      return writeScalarAssertion(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        resolvedBooleanLiteralAssertionSource(opcode),
+        OPCODE_LOCAL_CONST,
+        operand,
+        OPCODE_LOCAL_EQ
+      );
+    }
+
+    if (resolvedLocalPairAssertion(opcode)) {
+      return writeScalarAssertion(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        resolvedLocalPairAssertionSource(opcode),
+        OPCODE_LOCAL_MOVE,
+        operand,
+        OPCODE_LOCAL_EQ
+      );
+    }
+
+    if (signedOrderingStatement(opcode)) {
+      return writeSignedOrderingAssertion(output, cursor, opcode, operand, secondary, base);
+    }
+
+    if (opcode == STATEMENT_ASSERT_EQ) {
+      return writeBinary(output, cursor, OPCODE_EXPECT_EQ, 0, operand);
+    }
+
+    if (opcode == STATEMENT_ASSERT_LOCAL_BOOLEAN) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, operand);
+      return writeUnary(output, cursor, OPCODE_EXPECT_TRUE, base);
+    }
+
+    return -1;
+  }
+
+  private long comparisonOpcode(boolean less) {
+    if (less) {
+      return OPCODE_LOCAL_LT;
+    }
+
+    return OPCODE_LOCAL_EQ;
+  }
+
+  private long updateOpcode(boolean assignment, boolean subtract, boolean xor) {
+    if (assignment) {
+      return OPCODE_LOCAL_STORE_GLOBAL;
+    }
+
+    if (subtract) {
+      return OPCODE_LOCAL_SUB;
+    }
+
+    if (xor) {
+      return OPCODE_LOCAL_XOR;
+    }
+
+    return OPCODE_LOCAL_ADD;
+  }
+
+  private long writeLocalAssignment(
+    borrow mut bytes output,
+    long cursor,
+    long opcode,
+    long destination,
+    long literal,
+    long base,
+    long target
+  ) {
+    // Preserve source order for both local < literal and literal < local.
+    long source = resolvedLocalLiteralAssignmentSource(opcode);
+    long comparison = comparisonOpcode(resolvedLocalLiteralAssignmentLessThan(opcode));
+    if (resolvedLocalLiteralAssignmentReversed(opcode)) {
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_CONST,
+        literal,
+        OPCODE_LOCAL_MOVE,
+        source,
+        comparison
+      );
+    } else {
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        source,
+        OPCODE_LOCAL_CONST,
+        literal,
+        comparison
+      );
+    }
+
+    cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, base + 2, target);
+    cursor = writeBinary(
+      output,
+      cursor,
+      OPCODE_LOCAL_CONST,
+      base + 3,
+      resolvedLocalLiteralAssignmentValue(opcode)
+    );
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, destination, base + 3);
+    return writeUnary(output, cursor, OPCODE_JUMP, target);
+  }
+
+  private long writeGuardedStore(
+    borrow mut bytes output,
+    long cursor,
+    long guard,
+    long target,
+    long load,
+    long value,
+    long operation
+  ) {
+    // The first free temporary follows the final predicate. Negated and
+    // comparison guards leave the same layout from that point onward.
+    cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, guard, target);
+    cursor = writeBinary(output, cursor, load, guard + 1, value);
+    cursor = writeScalarStore(output, cursor, guard + 1, operation);
+    return writeUnary(output, cursor, OPCODE_JUMP, target);
+  }
+
+  private long writeConditional(
+    borrow mut bytes output,
+    long cursor,
+    long opcode,
+    long operand,
+    long secondary,
+    long base,
+    long instructionBase
+  ) {
+    if (resolvedLocalLiteralAssignmentConditional(opcode)) {
+      return writeLocalAssignment(
+        output,
+        cursor,
+        opcode,
+        operand,
+        secondary,
+        base,
+        instructionBase + statementInstructionCount(opcode)
+      );
+    }
+
+    if (resolvedLiteralComparisonConditional(opcode)) {
+      long operation = updateOpcode(
+        literalComparisonConditionalAssignment(opcode),
+        literalComparisonConditionalSubtract(opcode),
+        literalComparisonConditionalXor(opcode)
+      );
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        resolvedLiteralComparisonConditionalSource(opcode),
+        OPCODE_LOCAL_CONST,
+        secondary,
+        comparisonOpcode(literalComparisonConditionalLessThan(opcode))
+      );
+      return writeGuardedStore(
+        output,
+        cursor,
+        base + 2,
+        instructionBase + statementInstructionCount(opcode),
+        OPCODE_LOCAL_CONST,
+        operand,
+        operation
+      );
+    }
+
+    if (resolvedLocalConditional(opcode)) {
+      long update = updateOpcode(
+        resolvedLocalConditionalAssignment(opcode),
+        resolvedLocalConditionalSubtract(opcode),
+        resolvedLocalConditionalXor(opcode)
+      );
+      cursor = writeBinary(
+        output,
+        cursor,
+        OPCODE_LOCAL_MOVE,
+        base,
+        resolvedLocalConditionalSource(opcode)
+      );
+      if (resolvedLocalConditionalNegated(opcode)) {
+        cursor = writeNegation(output, cursor, base);
+        base += 2;
+      }
+
+      return writeGuardedStore(
+        output,
+        cursor,
+        base,
+        instructionBase + statementInstructionCount(opcode),
+        scalarLoad(resolvedLocalConditionalValue(opcode)),
+        operand,
+        update
+      );
+    }
+
+    return -1;
+  }
+
+  /// Returns minus one when a scalar statement writer owns the opcode.
   public long writeStructuredStatement(
     borrow mut bytes output,
     long cursor,
@@ -40,8 +280,7 @@ classical class StructuredStatementEncoding {
     long operand,
     long secondaryOperand,
     long localBase,
-    long instructionBase,
-    long callFunction
+    long instructionBase
   ) {
     if (ownedUtf8CopyLoop(opcode)) {
       return writeOwnedUtf8CopyLoop(
@@ -67,7 +306,7 @@ classical class StructuredStatementEncoding {
       );
     }
 
-    long storageCursor = writeOwnedStorageStatement(
+    long storage = writeOwnedStorageStatement(
       output,
       cursor,
       opcode,
@@ -75,277 +314,35 @@ classical class StructuredStatementEncoding {
       secondaryOperand,
       localBase
     );
-    if (-1 < storageCursor) {
-      return storageCursor;
+    if (-1 < storage) {
+      return storage;
     }
 
-    long mutationCursor = writeMutationStatement(output, cursor, opcode, operand, localBase);
-    if (-1 < mutationCursor) {
-      return mutationCursor;
+    long mutation = writeMutationStatement(output, cursor, opcode, operand, localBase);
+    if (-1 < mutation) {
+      return mutation;
     }
 
-    if (opcode == STATEMENT_ASSERT_LITERAL_EQ) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeSignedLittleEndian(output, cursor, secondaryOperand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_EQ, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_EXPECT_TRUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
+    long assertion = writeAssertion(
+      output,
+      cursor,
+      opcode,
+      operand,
+      secondaryOperand,
+      localBase
+    );
+    if (-1 < assertion) {
+      return assertion;
     }
 
-    if (opcode == STATEMENT_ASSERT_GLOBAL_CONSTANT) {
-      return writeGlobalLiteralAssertion(output, cursor, operand, localBase);
-    }
-
-    if (resolvedBooleanLiteralAssertion(opcode)) {
-      return writeLocalLiteralAssertion(
-        output,
-        cursor,
-        resolvedBooleanLiteralAssertionSource(opcode),
-        operand,
-        localBase,
-        OPCODE_LOCAL_EQ
-      );
-    }
-
-    if (resolvedLocalPairAssertion(opcode)) {
-      return writeLocalPairAssertion(
-        output,
-        cursor,
-        resolvedLocalPairAssertionSource(opcode),
-        operand,
-        localBase,
-        OPCODE_LOCAL_EQ
-      );
-    }
-
-    if (signedOrderingStatement(opcode)) {
-      return writeSignedOrderingAssertion(
-        output,
-        cursor,
-        opcode,
-        operand,
-        secondaryOperand,
-        localBase
-      );
-    }
-
-    if (resolvedLocalLiteralAssignmentConditional(opcode)) {
-      boolean reversed = resolvedLocalLiteralAssignmentReversed(opcode);
-      long firstSource = resolvedLocalLiteralAssignmentSource(opcode);
-      long firstOpcode = OPCODE_LOCAL_MOVE;
-      if (reversed) {
-        firstSource = secondaryOperand;
-        firstOpcode = OPCODE_LOCAL_CONST;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, firstOpcode, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      if (firstOpcode == OPCODE_LOCAL_CONST) {
-        cursor = writeSignedLittleEndian(output, cursor, firstSource, U64);
-      } else {
-        cursor = writeUnsignedLittleEndian(output, cursor, firstSource, U64);
-      }
-
-      long secondSource = secondaryOperand;
-      long secondOpcode = OPCODE_LOCAL_CONST;
-      if (reversed) {
-        secondSource = resolvedLocalLiteralAssignmentSource(opcode);
-        secondOpcode = OPCODE_LOCAL_MOVE;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, secondOpcode, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      if (secondOpcode == OPCODE_LOCAL_CONST) {
-        cursor = writeSignedLittleEndian(output, cursor, secondSource, U64);
-      } else {
-        cursor = writeUnsignedLittleEndian(output, cursor, secondSource, U64);
-      }
-
-      long comparisonOpcode = OPCODE_LOCAL_EQ;
-      if (resolvedLocalLiteralAssignmentLessThan(opcode)) {
-        comparisonOpcode = OPCODE_LOCAL_LT;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, comparisonOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, instructionBase + 7, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeUnsignedLittleEndian(
-        output,
-        cursor,
-        resolvedLocalLiteralAssignmentValue(opcode),
-        U64
-      );
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, instructionBase + 7, U64);
-    }
-
-    if (resolvedLiteralComparisonConditional(opcode)) {
-      long comparisonUpdateOpcode = OPCODE_LOCAL_ADD;
-      if (literalComparisonConditionalSubtract(opcode)) {
-        comparisonUpdateOpcode = OPCODE_LOCAL_SUB;
-      }
-
-      if (literalComparisonConditionalXor(opcode)) {
-        comparisonUpdateOpcode = OPCODE_LOCAL_XOR;
-      }
-
-      long guardComparisonOpcode = OPCODE_LOCAL_EQ;
-      if (literalComparisonConditionalLessThan(opcode)) {
-        guardComparisonOpcode = OPCODE_LOCAL_LT;
-      }
-
-      boolean comparisonAssignment = literalComparisonConditionalAssignment(opcode);
-      long comparisonEndInstruction = instructionBase + 9;
-      if (comparisonAssignment) {
-        comparisonEndInstruction = instructionBase + 7;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(
-        output,
-        cursor,
-        resolvedLiteralComparisonConditionalSource(opcode),
-        U64
-      );
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeSignedLittleEndian(output, cursor, secondaryOperand, U64);
-      cursor = writeInstructionHeader(output, cursor, guardComparisonOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, comparisonEndInstruction, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
-      if (comparisonAssignment) {
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-        return writeUnsignedLittleEndian(output, cursor, comparisonEndInstruction, U64);
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LOAD_GLOBAL, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-      cursor = writeInstructionHeader(output, cursor, comparisonUpdateOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, comparisonEndInstruction, U64);
-    }
-
-    if (resolvedLocalConditional(opcode)) {
-      long conditionLocal = resolvedLocalConditionalSource(opcode);
-      long conditionalOpcode = OPCODE_LOCAL_ADD;
-      if (resolvedLocalConditionalSubtract(opcode)) {
-        conditionalOpcode = OPCODE_LOCAL_SUB;
-      }
-
-      if (resolvedLocalConditionalXor(opcode)) {
-        conditionalOpcode = OPCODE_LOCAL_XOR;
-      }
-
-      boolean assignment = resolvedLocalConditionalAssignment(opcode);
-      long guardLocal = localBase;
-      long valueLocal = localBase + 1;
-      long globalLocal = localBase + 2;
-      long endInstruction = instructionBase + 7;
-      if (assignment) {
-        endInstruction = instructionBase + 5;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, guardLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, conditionLocal, U64);
-      if (resolvedLocalConditionalNegated(opcode)) {
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-        cursor = writeSignedLittleEndian(output, cursor, /* value= */ 1, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_XOR, FORM_TERNARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-        guardLocal = localBase + 2;
-        valueLocal = localBase + 3;
-        globalLocal = localBase + 4;
-        endInstruction = instructionBase + 9;
-        if (assignment) {
-          endInstruction = instructionBase + 7;
-        }
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, guardLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, endInstruction, U64);
-      long valueOpcode = OPCODE_LOCAL_CONST;
-      if (resolvedLocalConditionalValue(opcode)) {
-        valueOpcode = OPCODE_LOCAL_MOVE;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, valueOpcode, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, valueLocal, U64);
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
-      if (assignment) {
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, valueLocal, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-        return writeUnsignedLittleEndian(output, cursor, endInstruction, U64);
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LOAD_GLOBAL, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, globalLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-      cursor = writeInstructionHeader(output, cursor, conditionalOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, globalLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, globalLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, valueLocal, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, globalLocal, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, endInstruction, U64);
-    }
-
-    if (opcode == STATEMENT_ASSERT_EQ) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_EXPECT_EQ, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-      return writeSignedLittleEndian(output, cursor, operand, U64);
-    }
-
-    if (opcode == STATEMENT_ASSERT_LOCAL_BOOLEAN) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_EXPECT_TRUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    }
-
-    return -1;
+    return writeConditional(
+      output,
+      cursor,
+      opcode,
+      operand,
+      secondaryOperand,
+      localBase,
+      instructionBase
+    );
   }
 }

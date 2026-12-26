@@ -1,11 +1,12 @@
-//! Encodes bounded typed helper return statements.
+//! Encodes ordinary returns and the two arms of a guarded return.
 
 module wheeler.compiler.return_codegen;
 
+import wheeler.compiler.backend_scalar_encoding;
 import wheeler.compiler.early_comparison_forms;
 import wheeler.compiler.early_return_sources;
-import wheeler.compiler.encoding;
 import wheeler.compiler.helper_abi;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.local_opcodes;
 import wheeler.compiler.named_comparison_kinds;
 import wheeler.compiler.named_return_arithmetic_kinds;
@@ -19,29 +20,216 @@ import wheeler.compiler.return_call_codegen;
 import wheeler.compiler.signed_return_statements;
 import wheeler.compiler.statement_kinds;
 import wheeler.compiler.statement_opcodes;
-import wheeler.compiler.type_codes;
 
 classical class ReturnCodegen {
-  private const long FORM_UNARY = INSTRUCTION_FORM_UNARY;
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  private const long FORM_TERNARY = INSTRUCTION_FORM_TERNARY;
-  private const long FORM_QUATERNARY = INSTRUCTION_FORM_QUATERNARY;
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
+  private long writeGuardCall(
+    borrow mut bytes output,
+    long cursor,
+    long base,
+    long source,
+    long function
+  ) {
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, source);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base + 1, base);
+    return writeQuaternary(
+      output,
+      cursor,
+      OPCODE_CALL_VALUE,
+      function,
+      base + 1,
+      1,
+      base + 2
+    );
+  }
 
-  private long writeReturnScalarOperand(
+  private long writeHelperGuard(
     borrow mut bytes output,
     long cursor,
     long opcode,
-    long operand
+    long value,
+    long base,
+    long target,
+    long function
   ) {
-    if (opcode == OPCODE_LOCAL_CONST) {
-      return writeSignedLittleEndian(output, cursor, operand, U64);
+    // A forwarding statement packs the guard and result function IDs into
+    // one call row. A literal result leaves the guard ID alone.
+    assert(-1 < function);
+    boolean forwarded = resolvedEarlyHelperForwardingReturn(opcode);
+    long guard = function;
+    if (forwarded) {
+      guard = function / MAX_SCALAR_HELPERS;
     }
 
-    return writeUnsignedLittleEndian(output, cursor, operand, U64);
+    cursor = writeGuardCall(output, cursor, base, earlyHelperReturnSource(opcode), guard);
+    cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, base + 2, target);
+
+    long result = base + 3;
+    if (forwarded) {
+      cursor = writeGuardCall(output, cursor, result, value, function % MAX_SCALAR_HELPERS);
+      result += 2;
+    } else {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, result, value);
+    }
+
+    cursor = writeUnary(output, cursor, OPCODE_RETURN_VALUE, result);
+    return writeUnary(output, cursor, OPCODE_JUMP, target);
   }
 
-  /// Writes a typed helper return, or reports that the opcode is not a return.
+  private long computedOperation(long opcode) {
+    if (resolvedEarlyAdditionReturn(opcode)) {
+      return OPCODE_LOCAL_ADD;
+    }
+
+    if (resolvedEarlyRemainderReturn(opcode)) {
+      return OPCODE_LOCAL_MOD;
+    }
+
+    if (resolvedEarlyDivisionReturn(opcode)) {
+      return OPCODE_LOCAL_DIV;
+    }
+
+    return OPCODE_LOCAL_SUB;
+  }
+
+  private long writeComparisonGuard(
+    borrow mut bytes output,
+    long cursor,
+    long opcode,
+    long operand,
+    long value,
+    long base,
+    long target
+  ) {
+    long source = earlyComparisonReturnSource(opcode);
+    long comparison = OPCODE_LOCAL_EQ;
+    if (resolvedEarlyLessReturn(opcode)) {
+      comparison = OPCODE_LOCAL_LT;
+    }
+
+    cursor = writeScalarPair(
+      output,
+      cursor,
+      base,
+      OPCODE_LOCAL_MOVE,
+      source,
+      OPCODE_LOCAL_CONST,
+      operand,
+      comparison
+    );
+    cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, base + 2, target);
+
+    // A computed return evaluates the source again inside the guarded arm.
+    // The guard temporaries stay in the frame and keep their original types.
+    long result = base + 3;
+    if (resolvedEarlyComputedReturn(opcode)) {
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        result,
+        OPCODE_LOCAL_MOVE,
+        source,
+        scalarLoad(resolvedEarlyAdditionReturn(opcode)),
+        value,
+        computedOperation(opcode)
+      );
+      result += 2;
+    } else {
+      cursor = writeBinary(
+        output,
+        cursor,
+        scalarLoad(resolvedEarlyLocalReturn(opcode)),
+        result,
+        value
+      );
+    }
+
+    cursor = writeUnary(output, cursor, OPCODE_RETURN_VALUE, result);
+    return writeUnary(output, cursor, OPCODE_JUMP, target);
+  }
+
+  private long writeExpressionReturn(
+    borrow mut bytes output,
+    long cursor,
+    long opcode,
+    long operand,
+    long secondary,
+    long base
+  ) {
+    if (opcode == STATEMENT_RETURN_BOOLEAN_NOT_NAMED) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, operand);
+      cursor = writeNegation(output, cursor, base);
+      return writeUnary(output, cursor, OPCODE_RETURN_VALUE, base + 2);
+    }
+
+    if (returnComparisonStatement(opcode)) {
+      long comparison = OPCODE_LOCAL_EQ;
+      if (returnSignedLessThanStatement(opcode)) {
+        comparison = OPCODE_LOCAL_LT;
+      }
+
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        operand,
+        scalarLoad(returnComparisonLocalRight(opcode)),
+        secondary,
+        comparison
+      );
+      long result = base + 2;
+      if (returnInequalityStatement(opcode)) {
+        cursor = writeNegation(output, cursor, result);
+        result += 2;
+      }
+
+      return writeUnary(output, cursor, OPCODE_RETURN_VALUE, result);
+    }
+
+    // Arithmetic statements keep the right operand in the first column.
+    // Comparisons above use source order instead.
+    boolean pair = returnLocalPairStatement(opcode);
+    boolean arithmetic = pair;
+    if (returnLocalBinaryStatement(opcode)) {
+      arithmetic = true;
+    }
+
+    if (arithmetic) {
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        secondary,
+        scalarLoad(pair),
+        operand,
+        resultBinaryOperation(opcode)
+      );
+      return writeUnary(output, cursor, OPCODE_RETURN_VALUE, base + 2);
+    }
+
+    if (resolvedLocalReturn(opcode)) {
+      cursor = writeBinary(
+        output,
+        cursor,
+        OPCODE_LOCAL_MOVE,
+        base,
+        resolvedLocalReturnSource(opcode)
+      );
+    } else {
+      if (opcode != STATEMENT_RETURN_LONG) {
+        if (opcode != STATEMENT_RETURN_BOOLEAN) {
+          return -1;
+        }
+      }
+
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, base, operand);
+    }
+
+    return writeUnary(output, cursor, OPCODE_RETURN_VALUE, base);
+  }
+
+  /// Writes a typed helper return or reports another statement with minus one.
   public long writeReturnStatement(
     borrow mut bytes output,
     long cursor,
@@ -59,7 +247,7 @@ classical class ReturnCodegen {
     long sixthSourceType,
     long seventhSourceType
   ) {
-    long returnCallCursor = writeReturnCall(
+    long call = writeReturnCall(
       output,
       cursor,
       opcode,
@@ -75,335 +263,41 @@ classical class ReturnCodegen {
       sixthSourceType,
       seventhSourceType
     );
-    if (-1 < returnCallCursor) {
-      return returnCallCursor;
+    if (-1 < call) {
+      return call;
     }
 
-    if (resolvedEarlyHelperForwardingReturn(opcode)) {
-      assert(-1 < callFunction);
-      long guardFunction = callFunction / MAX_SCALAR_HELPERS;
-      long returnFunction = callFunction % MAX_SCALAR_HELPERS;
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, earlyHelperReturnSource(opcode), U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_CALL_VALUE, FORM_QUATERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, guardFunction, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* argumentCount= */ 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(
-        output,
-        cursor,
-        instructionBase + statementInstructionCount(opcode),
-        U64
-      );
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, secondaryOperand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_CALL_VALUE, FORM_QUATERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, returnFunction, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* argumentCount= */ 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-      return writeUnsignedLittleEndian(
-        output,
-        cursor,
-        instructionBase + statementInstructionCount(opcode),
-        U64
-      );
-    }
-
+    // Both jumps in a guarded return target the next statement. Use the
+    // same instruction count that advances the enclosing sequence.
+    boolean helperGuard = resolvedEarlyHelperForwardingReturn(opcode);
     if (resolvedEarlyHelperReturn(opcode)) {
-      assert(-1 < callFunction);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, earlyHelperReturnSource(opcode), U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_CALL_VALUE, FORM_QUATERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, callFunction, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, /* argumentCount= */ 1, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, instructionBase + 7, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeSignedLittleEndian(output, cursor, secondaryOperand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, instructionBase + 7, U64);
+      helperGuard = true;
+    }
+
+    if (helperGuard) {
+      return writeHelperGuard(
+        output,
+        cursor,
+        opcode,
+        secondaryOperand,
+        localBase,
+        instructionBase + statementInstructionCount(opcode),
+        callFunction
+      );
     }
 
     if (resolvedEarlyComparisonReturn(opcode)) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(
+      return writeComparisonGuard(
         output,
         cursor,
-        earlyComparisonReturnSource(opcode),
-        U64
+        opcode,
+        operand,
+        secondaryOperand,
+        localBase,
+        instructionBase + statementInstructionCount(opcode)
       );
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
-      long guardComparisonOpcode = OPCODE_LOCAL_EQ;
-      if (resolvedEarlyLessReturn(opcode)) {
-        guardComparisonOpcode = OPCODE_LOCAL_LT;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, guardComparisonOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      long returnTarget = instructionBase + 7;
-      if (resolvedEarlyComputedReturn(opcode)) {
-        returnTarget = instructionBase + 9;
-      }
-
-      cursor = writeUnsignedLittleEndian(output, cursor, returnTarget, U64);
-      if (resolvedEarlyComputedReturn(opcode)) {
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-        cursor = writeUnsignedLittleEndian(
-          output,
-          cursor,
-          earlyComparisonReturnSource(opcode),
-          U64
-        );
-        long computedSourceOpcode = OPCODE_LOCAL_CONST;
-        if (resolvedEarlyAdditionReturn(opcode)) {
-          computedSourceOpcode = OPCODE_LOCAL_MOVE;
-        }
-
-        cursor = writeInstructionHeader(output, cursor, computedSourceOpcode, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-        cursor = writeReturnScalarOperand(
-          output,
-          cursor,
-          computedSourceOpcode,
-          secondaryOperand
-        );
-        long computedOpcode = OPCODE_LOCAL_SUB;
-        if (resolvedEarlyAdditionReturn(opcode)) {
-          computedOpcode = OPCODE_LOCAL_ADD;
-        }
-
-        if (resolvedEarlyRemainderReturn(opcode)) {
-          computedOpcode = OPCODE_LOCAL_MOD;
-        }
-
-        if (resolvedEarlyDivisionReturn(opcode)) {
-          computedOpcode = OPCODE_LOCAL_DIV;
-        }
-
-        cursor = writeInstructionHeader(output, cursor, computedOpcode, FORM_TERNARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-        return writeUnsignedLittleEndian(output, cursor, returnTarget, U64);
-      }
-
-      long resultOpcode = OPCODE_LOCAL_CONST;
-      if (resolvedEarlyLocalReturn(opcode)) {
-        resultOpcode = OPCODE_LOCAL_MOVE;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, resultOpcode, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      if (resolvedEarlyLocalReturn(opcode)) {
-        cursor = writeUnsignedLittleEndian(output, cursor, secondaryOperand, U64);
-      } else {
-        cursor = writeSignedLittleEndian(output, cursor, secondaryOperand, U64);
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, returnTarget, U64);
     }
 
-    if (opcode == STATEMENT_RETURN_BOOLEAN_NOT_NAMED) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeSignedLittleEndian(output, cursor, /* value= */ 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_XOR, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    }
-
-    if (returnComparisonStatement(opcode)) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, operand, U64);
-      long rightOpcode = OPCODE_LOCAL_CONST;
-      if (returnComparisonLocalRight(opcode)) {
-        rightOpcode = OPCODE_LOCAL_MOVE;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, rightOpcode, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeReturnScalarOperand(output, cursor, rightOpcode, secondaryOperand);
-      long comparisonOpcode = OPCODE_LOCAL_EQ;
-      if (returnSignedLessThanStatement(opcode)) {
-        comparisonOpcode = OPCODE_LOCAL_LT;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, comparisonOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      long comparisonResult = localBase + 2;
-      if (returnInequalityStatement(opcode)) {
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-        cursor = writeSignedLittleEndian(output, cursor, /* value= */ 1, U64);
-        cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_XOR, FORM_TERNARY);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, comparisonResult, U64);
-        cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-        comparisonResult = localBase + 4;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, comparisonResult, U64);
-    }
-
-    if (returnLocalPairStatement(opcode)) {
-      long returnPairOpcode = OPCODE_LOCAL_ADD;
-      if (opcode == STATEMENT_RETURN_LOCAL_SUB_LOCAL_NAMED) {
-        returnPairOpcode = OPCODE_LOCAL_SUB;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_MUL_LOCAL_NAMED) {
-        returnPairOpcode = OPCODE_LOCAL_MUL;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_DIV_LOCAL_NAMED) {
-        returnPairOpcode = OPCODE_LOCAL_DIV;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_MOD_LOCAL_NAMED) {
-        returnPairOpcode = OPCODE_LOCAL_MOD;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_XOR_LOCAL_NAMED) {
-        returnPairOpcode = OPCODE_LOCAL_XOR;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_AND_LOCAL_NAMED) {
-        returnPairOpcode = OPCODE_LOCAL_AND;
-      }
-
-      long leftCopy = localBase;
-      long rightCopy = localBase + 1;
-      long result = localBase + 2;
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, leftCopy, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, secondaryOperand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, rightCopy, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeInstructionHeader(output, cursor, returnPairOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, result, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, leftCopy, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, rightCopy, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, result, U64);
-    }
-
-    if (returnLocalBinaryStatement(opcode)) {
-      long returnOpcode = OPCODE_LOCAL_ADD;
-      if (opcode == STATEMENT_RETURN_LOCAL_SUB_NAMED) {
-        returnOpcode = OPCODE_LOCAL_SUB;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_MUL_NAMED) {
-        returnOpcode = OPCODE_LOCAL_MUL;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_DIV_NAMED) {
-        returnOpcode = OPCODE_LOCAL_DIV;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_MOD_NAMED) {
-        returnOpcode = OPCODE_LOCAL_MOD;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_XOR_NAMED) {
-        returnOpcode = OPCODE_LOCAL_XOR;
-      }
-
-      if (opcode == STATEMENT_RETURN_LOCAL_AND_NAMED) {
-        returnOpcode = OPCODE_LOCAL_AND;
-      }
-
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, secondaryOperand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeInstructionHeader(output, cursor, returnOpcode, FORM_TERNARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    }
-
-    if (resolvedLocalReturn(opcode)) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeUnsignedLittleEndian(
-        output,
-        cursor,
-        resolvedLocalReturnSource(opcode),
-        U64
-      );
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    }
-
-    boolean literalReturn = opcode == STATEMENT_RETURN_LONG;
-    if (opcode == STATEMENT_RETURN_BOOLEAN) {
-      literalReturn = true;
-    }
-
-    if (literalReturn) {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
-      cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-      return writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    }
-
-    return -1;
+    return writeExpressionReturn(output, cursor, opcode, operand, secondaryOperand, localBase);
   }
 }

@@ -5,7 +5,7 @@ module wheeler.compiler.codegen;
 import wheeler.compiler.assignment_call_codegen;
 import wheeler.compiler.borrowed_intrinsic_codegen;
 import wheeler.compiler.early_utf8_call_codegen;
-import wheeler.compiler.encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.local_opcodes;
 import wheeler.compiler.local_statement_encoding;
 import wheeler.compiler.opcodes;
@@ -19,11 +19,6 @@ import wheeler.compiler.type_codes;
 import wheeler.compiler.void_call_codegen;
 
 classical class Codegen {
-  /// Aliases the binary instruction form for global update emission.
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  /// Aliases the named instruction operand width for compact emitter calls.
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
-
   /// Maps a parsed global update to its canonical bytecode opcode.
   public long globalOpcode(long opcode) {
     if (opcode == STATEMENT_UPDATE_ADD) {
@@ -60,9 +55,7 @@ classical class Codegen {
 
   /// Writes `globalUpdate` into caller-owned bounded output.
   public long writeGlobalUpdate(borrow mut bytes output, long cursor, long opcode, long operand) {
-    cursor = writeInstructionHeader(output, cursor, globalOpcode(opcode), FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-    return writeSignedLittleEndian(output, cursor, operand, U64);
+    return writeBinary(output, cursor, globalOpcode(opcode), 0, operand);
   }
 
   /// Writes `inverseGlobalUpdate` into caller-owned bounded output.
@@ -72,14 +65,7 @@ classical class Codegen {
     long opcode,
     long operand
   ) {
-    cursor = writeInstructionHeader(
-      output,
-      cursor,
-      inverseGlobalOpcode(globalOpcode(opcode)),
-      FORM_BINARY
-    );
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, U64);
-    return writeSignedLittleEndian(output, cursor, operand, U64);
+    return writeBinary(output, cursor, inverseGlobalOpcode(globalOpcode(opcode)), 0, operand);
   }
 
   /// Writes a helper statement with canonical borrowed-call argument opcodes.
@@ -313,23 +299,12 @@ classical class Codegen {
       operand,
       secondaryOperand,
       localBase,
-      instructionBase,
-      callFunction
+      instructionBase
     );
     if (-1 < structuredCursor) {
       return structuredCursor;
     }
 
-    return writeRemainingStatement(
-      output,
-      cursor,
-      opcode,
-      operand,
-      secondaryOperand,
-      localBase,
-      instructionBase,
-      callFunction
-    );
+    return writeRemainingStatement(output, cursor, opcode, operand, localBase);
   }
-
 }
