@@ -2,15 +2,14 @@
 
 module wheeler.compiler.closure.resolved_loop_body_products;
 
-import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.closure.direct_loop_body_products;
+import wheeler.compiler.closure.guarded_returns;
 import wheeler.compiler.closure.loop_body_instruction_encoding;
 import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.loop_body_values;
 import wheeler.compiler.closure.loop_buffer_operands;
 import wheeler.compiler.closure.loop_nested_conditions;
 import wheeler.compiler.closure.resolved_loop_buffer_products;
-import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.loop_body_opcodes;
@@ -76,77 +75,16 @@ classical class ResolvedLoopBodyProducts {
       tokenCount,
       tokenStarts
     );
-    if (childToken < 0) {
-      return false;
-    }
-
-    if (tokenCount < childToken + 3) {
-      return false;
-    }
-
-    if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, childToken) != TOKEN_RETURN
-    ) {
-      return false;
-    }
-
-    long literal = sourceTokenCode(source, tokenStarts, tokenLengths, childToken + 1);
-    boolean supportedReturn = literal == TOKEN_TRUE;
-    if (literal == TOKEN_FALSE) {
-      supportedReturn = true;
-    }
-
-    if (supportedReturn == false) {
-      long signedWidth = signedNumberWidth(source, tokenKinds, tokenStarts, childToken + 1);
-      if (0 < signedWidth) {
-        if (childToken + signedWidth + 1 < tokenCount) {
-          if (
-            punctuationAt(
-              source,
-              tokenKinds,
-              tokenStarts,
-              childToken + signedWidth + 1,
-              PUNCTUATION_SEMICOLON
-            )
-          ) {
-            supportedReturn = signedNumberValid(
-              source,
-              tokenStarts,
-              tokenLengths,
-              childToken + 1
-            );
-          }
-        }
-      }
-    }
-
-    if (supportedReturn == false) {
-      SourceReversibleResultRelation relation = sourceScalarRelation(
-        source,
-        childToken + 1,
-        tokenCount,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        PUNCTUATION_SEMICOLON
-      );
-      supportedReturn = relation.valid;
-    }
-
-    if (supportedReturn == false) {
-      return false;
-    }
-
-    long expectedSemicolonStart = statementRows[LOOP_STATEMENT_START_ROW + statement]
-      + statementRows[LOOP_STATEMENT_LENGTH_ROW + statement] - 1;
-    long semicolonToken = tokenAtStart(expectedSemicolonStart, tokenCount, tokenStarts);
-    if (semicolonToken < 0) {
-      return false;
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, semicolonToken, PUNCTUATION_SEMICOLON) == false
-    ) {
+    long semicolon = guardedSemicolon(
+      source,
+      childToken,
+      tokenCount,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      statementRows[LOOP_STATEMENT_LENGTH_ROW + statement]
+    );
+    if (semicolon < 0) {
       return false;
     }
 

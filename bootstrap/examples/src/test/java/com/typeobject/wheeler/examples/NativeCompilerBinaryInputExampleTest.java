@@ -166,6 +166,71 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void branchesOverTheCompleteGuardedResult() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        private const long productValue = 13;
+        private boolean positive(long value) {
+          if (0 < value) { return value == productValue; }
+          return false;
+        }
+        private long choose(boolean first, long value) {
+          if (first) { return value + 2; }
+          if (value == 0) { return product.values::VALUE; }
+          return -1;
+        }
+        entry void main() {
+          boolean yes = positive(13);
+          outcome = choose(yes, 40);
+          long other = choose(false, 0);
+          assert(other == 13);
+        }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void bindsGuardedConstantsInTheCallingModule() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        private const boolean READY = true;
+        private const long VALUE = 9;
+        private boolean same(long a, long b) { return a == b; }
+        private boolean ready(long value) {
+          if (same(value, -1)) { return READY; }
+          return false;
+        }
+        private long choose(long value) {
+          if (ready(value)) { return product.values::VALUE; }
+          if (same(value, 0)) { return VALUE; }
+          return -1;
+        }
+        entry void main() {
+          long first = choose(-1);
+          long second = choose(0);
+          outcome = first + second;
+        }
+        """);
+    assertCompiles(fixture, 22);
+  }
+
+  @Test
+  void rejectsInvalidGuardsBeforePublishingTheEntry() throws Exception {
+    var compiler = serializedCompiler();
+    for (String guard : List.of("if (id(value)) { return 1; }",
+        "if (enabled(value) == false) { return 1; }",
+        "if (enabled(value)) { return false; }",
+        "if (value < 2) { return value == 0; }")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("", """
+          private long id(long value) { return value; }
+          private boolean enabled(long value) { return value == 0; }
+          private long choose(long value) { %s return 0; }
+          entry void main() { outcome = choose(1); }
+          """.formatted(guard));
+      var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void rejectsTheCallDestinationAndFutureBindingsAsArguments() throws Exception {
     var compiler = serializedCompiler();
     for (String statements : List.of("long next = id(next); outcome = next;",

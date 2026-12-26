@@ -34,6 +34,7 @@ final class NativeGlobalScalarEncodingExampleTest {
   private static final int STORE = Opcode.LOCAL_STORE_GLOBAL.code();
   private static final int RETURN = Opcode.RETURN_VALUE.code();
   private static final int ASSERT = Opcode.EXPECT_TRUE.code();
+  private static final int BRANCH = Opcode.JUMP_IF_ZERO.code();
   private static final int ASSERT_BYTES = Instruction.of(Opcode.LOCAL_MOVE, 0, 0).encodedLength()
       + Instruction.of(Opcode.EXPECT_TRUE, 0).encodedLength();
   private static final int BINARY_ASSERT_BYTES = Instruction.of(Opcode.LOCAL_MOVE, 0, 0).encodedLength() * 2
@@ -121,6 +122,20 @@ final class NativeGlobalScalarEncodingExampleTest {
         new Case(SOURCE, 3, 0, MOVE, 0, MOVE, 0, ASSERT, 1, false))) {
       check(row);
     }
+  }
+
+  @Test
+  void checksBothBranchOperandsBeforeWritingThePredicate() throws Exception {
+    int last = CODE_BYTES - Instruction.of(Opcode.LOCAL_MOVE, 0, 0).encodedLength()
+        - Instruction.of(Opcode.JUMP_IF_ZERO, 0, 0).encodedLength();
+    int base = FRAME_LOCALS - 1;
+
+    check(new Case(SOURCE, last, base, MOVE, 1, MOVE, 0, BRANCH, 32767, true));
+    check(new Case(SOURCE, last + 1, base, MOVE, 1, MOVE, 0, BRANCH, 0, false));
+    check(new Case(SOURCE, last, base, MOVE, 1, MOVE, 0, BRANCH, 32768, false));
+    check(new Case(SOURCE, last, base, MOVE, 1, MOVE, 0, BRANCH, -1, false));
+    check(new Case(LEFT_LITERAL, 0, base - 2, MOVE, 0, MOVE, 1, BRANCH, 0, true));
+    check(new Case(LEFT_LITERAL, 0, base - 1, MOVE, 0, MOVE, 1, BRANCH, 0, false));
   }
 
   @Test
@@ -231,6 +246,11 @@ final class NativeGlobalScalarEncodingExampleTest {
       result.add(Instruction.of(Opcode.LOCAL_LOAD_GLOBAL, previous, row.destination()));
       result.add(Instruction.of(Opcode.fromCode(row.destinationOpcode()), previous, previous, value));
       result.add(Instruction.of(Opcode.LOCAL_STORE_GLOBAL, row.destination(), previous));
+      return result;
+    }
+
+    if (row.destinationOpcode() == BRANCH) {
+      result.add(Instruction.of(Opcode.JUMP_IF_ZERO, value, row.destination()));
       return result;
     }
 

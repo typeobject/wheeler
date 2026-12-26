@@ -437,7 +437,22 @@ classical class StatementFrames {
     }
 
     if (input.guarded) {
-      return unnamed(3);
+      // A bare Boolean takes one load. A comparison evaluates two
+      // operands before writing the Boolean that controls the branch.
+      SourceReversibleResultRelation condition = sourceScalarRelation(
+        source,
+        input.token + 2,
+        input.count,
+        kinds,
+        starts,
+        lengths,
+        PUNCTUATION_CLOSE_PAREN
+      );
+      if (condition.valid == false) {
+        return unnamed(-1);
+      }
+
+      return unnamed(scalarRelationValueWidth(condition.kind));
     }
 
     if (input.word == TOKEN_RETURN) {
