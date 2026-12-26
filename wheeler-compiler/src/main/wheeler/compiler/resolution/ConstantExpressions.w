@@ -4,6 +4,7 @@ module wheeler.compiler.constant_expressions;
 
 import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.constant_declarations;
+import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.product_constant_lookup;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
@@ -233,6 +234,84 @@ classical class ConstantExpressions {
     return invalidExpression(amount.next);
   }
 
+  // Check the magnitude inside this expression before the number reader
+  // follows a minus sign. The next token may belong to another declaration.
+  private ExpressionValue integerLiteral(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long cursor,
+    long end,
+    long magnitude
+  ) {
+    if (end < magnitude + 1) {
+      return invalidExpression(cursor);
+    }
+
+    if (numberToken(source, starts, magnitude) == false) {
+      return invalidExpression(cursor);
+    }
+
+    if (signedNumberValid(source, starts, lengths, cursor) == false) {
+      return invalidExpression(cursor);
+    }
+
+    long value = parsedSignedNumber(source, starts, lengths, cursor);
+    return new ExpressionValue(value, magnitude + 1, true, true);
+  }
+
+  // Resolve a qualified product before looking for a local declaration.
+  // Pass the same evaluation counter through any dependency we follow.
+  private ExpressionValue namedPrimary(
+    borrow utf8 source,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    long firstDeclaration,
+    long memberStart,
+    long cursor,
+    long end,
+    long dependencyDepth,
+    borrow byteview importedNames,
+    borrow mut words importedRows,
+    borrow mut words steps
+  ) {
+    ProductConstantExpression qualified = lookupQualifiedProductConstant(
+      source,
+      tokenStarts,
+      tokenLengths,
+      cursor,
+      end,
+      importedNames,
+      importedRows
+    );
+    if (qualified.found) {
+      return new ExpressionValue(
+        qualified.value,
+        qualified.next,
+        qualified.signed,
+        qualified.valid
+      );
+    }
+
+    ExpressionResolution reference = findAndEvaluate(
+      source,
+      tokenStarts,
+      tokenLengths,
+      firstDeclaration,
+      memberStart,
+      cursor,
+      dependencyDepth,
+      importedNames,
+      importedRows,
+      steps
+    );
+    if (reference.found) {
+      return new ExpressionValue(reference.value, cursor + 1, reference.signed, reference.valid);
+    }
+
+    return invalidExpression(cursor);
+  }
+
   private ExpressionValue parsePrimary(
     borrow utf8 source,
     borrow mut words tokenStarts,
@@ -285,23 +364,15 @@ classical class ConstantExpressions {
     }
 
     if (scalarAt(source, tokenStarts, tokenLengths, cursor, PUNCTUATION_MINUS)) {
-      if (cursor + 1 < end) {
-        if (numberToken(source, tokenStarts, cursor + 1)) {
-          if (signedNumberValid(source, tokenStarts, tokenLengths, cursor)) {
-            return new ExpressionValue(
-              parsedSignedNumber(source, tokenStarts, tokenLengths, cursor),
-              cursor + 2,
-              true,
-              true
-            );
-          }
-        }
-      }
-
-      return invalidExpression(cursor);
+      return integerLiteral(source, tokenStarts, tokenLengths, cursor, end, cursor + 1);
     }
 
-    if (rotateRight32Token(source, tokenStarts, tokenLengths, cursor)) {
+    if (numberToken(source, tokenStarts, cursor)) {
+      return integerLiteral(source, tokenStarts, tokenLengths, cursor, end, cursor);
+    }
+
+    long wordCode = sourceTokenCode(source, tokenStarts, tokenLengths, cursor);
+    if (wordCode == TOKEN_ROTATE_RIGHT_32) {
       return parseRotateRight32(
         source,
         tokenStarts,
@@ -317,7 +388,6 @@ classical class ConstantExpressions {
       );
     }
 
-    long wordCode = sourceTokenCode(source, tokenStarts, tokenLengths, cursor);
     if (wordCode == TOKEN_TRUE) {
       return new ExpressionValue(1, cursor + 1, false, true);
     }
@@ -326,52 +396,19 @@ classical class ConstantExpressions {
       return new ExpressionValue(0, cursor + 1, false, true);
     }
 
-    if (numberToken(source, tokenStarts, cursor)) {
-      if (signedNumberValid(source, tokenStarts, tokenLengths, cursor)) {
-        return new ExpressionValue(
-          parsedSignedNumber(source, tokenStarts, tokenLengths, cursor),
-          cursor + 1,
-          true,
-          true
-        );
-      }
-    }
-
-    ProductConstantExpression qualified = lookupQualifiedProductConstant(
-      source,
-      tokenStarts,
-      tokenLengths,
-      cursor,
-      end,
-      importedNames,
-      importedRows
-    );
-    if (qualified.found) {
-      return new ExpressionValue(
-        qualified.value,
-        qualified.next,
-        qualified.signed,
-        qualified.valid
-      );
-    }
-
-    ExpressionResolution reference = findAndEvaluate(
+    return namedPrimary(
       source,
       tokenStarts,
       tokenLengths,
       firstDeclaration,
       memberStart,
       cursor,
+      end,
       dependencyDepth,
       importedNames,
       importedRows,
       steps
     );
-    if (reference.found) {
-      return new ExpressionValue(reference.value, cursor + 1, reference.signed, reference.valid);
-    }
-
-    return invalidExpression(cursor);
   }
 
   private ExpressionValue parseUnary(

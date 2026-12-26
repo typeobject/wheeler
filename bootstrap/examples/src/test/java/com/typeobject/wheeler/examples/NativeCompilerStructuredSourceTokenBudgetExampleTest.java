@@ -289,6 +289,8 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   @Test
   void keepsDeclarationIntakeWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames(
+        "compiler/packages/PackageManifest.w",
+        "compiler/resolution/ConstantExpressions.w",
         "compiler/closure/inputs/DeclarationInputs.w",
         "compiler/closure/ModuleSymbols.w",
         "compiler/closure/products/ModuleCallables.w");
