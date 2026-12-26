@@ -58,12 +58,12 @@ classical class TestSourceTypeReferences {
     long used = first;
     while (cursor < close) limit MAX_COMPILER_TOKENS {
       if (parameters) {
-        ParameterPrefix prefix = sourceParameterPrefix(source, starts, lengths, cursor, close);
-        if (prefix.valid == false) {
+        long mode = sourceParameterMode(source, starts, lengths, cursor, close);
+        if (mode < 0) {
           return -1;
         }
 
-        cursor = prefix.typeToken;
+        cursor += mode;
       }
 
       SourceTypeFront type = sourceTypeFront(

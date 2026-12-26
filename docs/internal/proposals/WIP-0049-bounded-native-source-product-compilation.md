@@ -183,6 +183,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 - [x] The counted constant fixture uses `ProductRootSource.w` to substitute scalar products without dependency source. The compiler entry binds package roots directly from the original module and its scoped products.
 - [x] `DirectScalarRelations.w` binds bare and qualified values for declarations, stores, returns and assertions. A local constant hides only the bare import. Full artifact tests cover signed updates to a second global, Boolean declarations, reversible constant slots and a 64-function root.
 - [x] `DirectBufferProducts.w` emits reads, writes and `setOutputLength` from one operand layout. The serialized compiler builds an entry that reads binary input and publishes two bytes. Tests compare the complete artifact, run it, rewind it and replay it.
+- [x] `SourceMemberFronts.w` returns one member per callable. The parameter mode
+  gives the loan prefix width. The suffix parser returns the next token. A
+  four-parameter signature adds four type fronts to the VM record table,
+  including loans and nested slots. The parser fits 256 locals per function.
 - [x] `ImportedCallableStubs.w` generates deterministic primitive signature stubs.
 - [x] `compileSourceModuleProductWithImports` compiles one complete primitive local class from local source and imported products.
 - [x] `compileCallableModuleProductWithImports` compiles counted primitive callable ranges.

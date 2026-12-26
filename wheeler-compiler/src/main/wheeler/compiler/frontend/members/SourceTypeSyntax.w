@@ -26,8 +26,6 @@ classical class SourceTypeSyntax {
     boolean valid
   ) {}
 
-  private record TypeSuffix(long nextToken, long kind, boolean valid) {}
-
   private SourceTypeFront invalidTypeFront() {
     return new SourceTypeFront(0, 0, 0, -1, false, false);
   }
@@ -109,61 +107,68 @@ classical class SourceTypeSyntax {
     return type == TYPE_BYTE_VIEW;
   }
 
-  private TypeSuffix typeSuffix(
+  // A slice can wrap the outermost Slot. Inside a Slot the payload
+  // must have a fixed size. Check that here at the opening bracket.
+  private long suffixEnd(
     borrow utf8 source,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
     long count,
-    long start
+    long start,
+    long depth
   ) {
     if (start == count) {
-      return new TypeSuffix(start, 0, true);
+      return start;
     }
 
     if (
       punctuationAt(source, kinds, starts, start, PUNCTUATION_OPEN_SQUARE) == false
     ) {
-      return new TypeSuffix(start, 0, true);
+      return start;
     }
 
     long cursor = start + 1;
     if (count < cursor + 1) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
     if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_SQUARE)) {
-      return new TypeSuffix(cursor + 1, 2, true);
+      if (0 < depth) {
+        return -1;
+      }
+
+      return cursor + 1;
     }
 
     if (count < cursor + 2) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
     if (kinds[cursor] != 2) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
     if (signedNumberValid(source, starts, lengths, cursor) == false) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
     long length = parsedSignedNumber(source, starts, lengths, cursor);
     if (length < 1) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
     if (MAX_ARRAY_LENGTH < length) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
     if (
       punctuationAt(source, kinds, starts, cursor + 1, PUNCTUATION_CLOSE_SQUARE) == false
     ) {
-      return new TypeSuffix(0, 0, false);
+      return -1;
     }
 
-    return new TypeSuffix(cursor + 2, 1, true);
+    return cursor + 2;
   }
 
   /// Parses scanner-owned primitive, nominal, array, slice, and Slot type syntax.
@@ -243,13 +248,13 @@ classical class SourceTypeSyntax {
       }
     }
 
-    TypeSuffix suffix = typeSuffix(source, kinds, starts, lengths, count, baseEnd);
-    if (suffix.valid == false) {
+    cursor = suffixEnd(source, kinds, starts, lengths, count, baseEnd, depth);
+    if (cursor < 0) {
       return invalidTypeFront();
     }
 
     boolean compound = slot;
-    if (0 < suffix.kind) {
+    if (baseEnd < cursor) {
       compound = true;
       if (storageType(baseType)) {
         return invalidTypeFront();
@@ -260,12 +265,7 @@ classical class SourceTypeSyntax {
       }
     }
 
-    cursor = suffix.nextToken;
     while (0 < depth) limit MAX_SLOT_DEPTH {
-      if (suffix.kind == 2) {
-        return invalidTypeFront();
-      }
-
       if (count < cursor + 1) {
         return invalidTypeFront();
       }
@@ -276,14 +276,11 @@ classical class SourceTypeSyntax {
         return invalidTypeFront();
       }
 
-      cursor += 1;
-      suffix = typeSuffix(source, kinds, starts, lengths, count, cursor);
-      if (suffix.valid == false) {
+      depth -= 1;
+      cursor = suffixEnd(source, kinds, starts, lengths, count, cursor + 1, depth);
+      if (cursor < 0) {
         return invalidTypeFront();
       }
-
-      cursor = suffix.nextToken;
-      depth -= 1;
     }
 
     return new SourceTypeFront(baseStart, baseEnd, cursor, baseType, compound, true);
