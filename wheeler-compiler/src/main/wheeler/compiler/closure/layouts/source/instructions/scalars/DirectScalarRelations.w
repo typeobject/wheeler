@@ -306,11 +306,9 @@ classical class DirectScalarRelations {
       );
     }
 
+    // A comparison with false loads zero into a Boolean temporary.
+    // Keep the operand type until the destination checks both sides.
     if (right.loadOpcode == OPCODE_LOCAL_CONST) {
-      if (right.sourceType != TOKEN_LONG) {
-        return invalidRelation();
-      }
-
       return new DirectScalarRelationProduct(
         RESULT_RELATION_BINARY,
         syntax.operation,
@@ -318,7 +316,7 @@ classical class DirectScalarRelations {
         0,
         right.operand,
         left.sourceType,
-        TOKEN_LONG,
+        right.sourceType,
         left.loadOpcode,
         OPCODE_LOCAL_MOVE,
         true

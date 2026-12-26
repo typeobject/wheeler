@@ -13,8 +13,6 @@ import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.examples.CompilerSources;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -153,7 +151,6 @@ final class NativeGlobalScalarEncodingExampleTest {
     }
     assertEquals(Short.BYTES * 2 + Integer.BYTES, BytecodeFormat.INSTRUCTION_HEADER_SIZE);
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.closure.direct_scalar_encoding"));
-    sources.put("Sha256.w", Files.readString(Path.of("../wheeler-core/src/main/wheeler/crypto/Sha256.w")));
     String expression = declaration
         ? "writeDirectScalarDeclaration(code, %s, %d, %d, %d, %s, %s, TOKEN_LONG, %d, %s, TOKEN_LONG, TYPE_SIGNED, 0)"
             .formatted(literal(row.cursor()), row.kind(), row.leftOpcode(), row.rightOpcode(), literal(row.base()),

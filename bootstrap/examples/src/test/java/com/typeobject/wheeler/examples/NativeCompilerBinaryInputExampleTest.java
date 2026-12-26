@@ -117,6 +117,67 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void evaluatesLiteralsBesideNamedArgumentsBeforeTheCallTransfer() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        private long sum(long a, long b) { return a + b; }
+        private boolean same(boolean a, boolean b) { return a == b; }
+        private long adjust(long value) { return sum(value, -2); }
+        entry void main() {
+          long top = sum(9223372036854775807, -9223372036854775808);
+          boolean ok = same(true, false);
+          assert(ok == false);
+          long initial = sum(45, top);
+          outcome = adjust(initial);
+        }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void readsTheCurrentGlobalAndBindsConstantsInTheCallersScope() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        private const long VALUE = 2;
+        private const boolean ENABLED = true;
+        private long sum(long a, long b) { return a + b; }
+        private boolean flag(boolean value) { return value; }
+        entry void main() {
+          outcome = sum(product.values::VALUE, VALUE);
+          boolean ok = flag(ENABLED);
+          assert(ok);
+          outcome = sum(outcome, 27);
+        }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void rejectsBadLiteralArgumentsBeforePublishingTheEntry() throws Exception {
+    var compiler = serializedCompiler();
+    for (String actual : List.of("true", "9223372036854775808", "-9223372036854775809",
+        "-", "1 2", "7,", "false extra", "product.values::MISSING", "wrong::VALUE",
+        "product.values::VALUE extra", "product.values::")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+          private long id(long value) { return value; }
+          entry void main() { outcome = id(%s); }
+          """.formatted(actual));
+      var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
+  void rejectsTheCallDestinationAndFutureBindingsAsArguments() throws Exception {
+    var compiler = serializedCompiler();
+    for (String statements : List.of("long next = id(next); outcome = next;",
+        "outcome = id(next); long next = 2;")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("",
+          "private long id(long x) { return x; } entry void main() { " + statements + " }");
+      var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void bindsTypedConstantsForDeclarationsAndReturns() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
         private const boolean READY = true;
@@ -168,7 +229,9 @@ final class NativeCompilerBinaryInputExampleTest {
     for (String statement : List.of("outcome + = 3;", "outcome += true;", "outcome *= 2;",
         "outcome += product.values::MISSING;", "outcome += wrong::VALUE;",
         "outcome += product.values::VALUE extra;", "assert(product.values::VALUE);",
-        "boolean wrong = product.values::VALUE;", "long wrong = true;")) {
+        "boolean wrong = product.values::VALUE;", "long wrong = true;",
+        "assert(outcome == true);", "boolean flag = true; assert(flag == 1);",
+        "boolean flag = true; assert(flag < false);")) {
       var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;",
           "entry void main() { outcome = 2; " + statement + " }");
       var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());

@@ -145,7 +145,10 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         source + "SourceLoopProducts.w",
         source + "SourceStatementProducts.w",
         source + "SourceValueProducts.w",
-        source + "frames/StatementFrames.w");
+        source + "frames/StatementFrames.w",
+        "compiler/closure/layouts/source/calls/SourceCallScalars.w",
+        "compiler/closure/products/source/coordinates/StructuredSourceCoordinates.w",
+        "compiler/closure/products/source/SourceCallArgumentProducts.w");
   }
 
   @Test

@@ -5,6 +5,7 @@ module wheeler.compiler.closure.loop_call_products;
 import wheeler.compiler.call_arguments;
 import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.closure.source_call_layout_products;
+import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.encoding_widths;
 import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
@@ -41,6 +42,72 @@ classical class LoopCallProducts {
     return new LoopCallPlan(0, 0, 0, 0, false);
   }
 
+  private boolean validOperand(
+    long product,
+    long offset,
+    long type,
+    long operand,
+    borrow mut words positions,
+    long base
+  ) {
+    if (product == SOURCE_CALL_LITERAL) {
+      if (offset != 0) {
+        return false;
+      }
+
+      if (type == TYPE_SIGNED) {
+        return true;
+      }
+
+      if (type != TYPE_BOOLEAN) {
+        return false;
+      }
+
+      if (operand == 0) {
+        return true;
+      }
+
+      return operand == 1;
+    }
+
+    if (product == SOURCE_CALL_GLOBAL) {
+      if (offset != 0) {
+        return false;
+      }
+
+      if (type != TYPE_SIGNED) {
+        return false;
+      }
+
+      if (operand < 0) {
+        return false;
+      }
+
+      return operand < MAX_SOURCE_GLOBALS;
+    }
+
+    if (product < 0) {
+      return false;
+    }
+
+    if (VALUE_COUNT_LIMIT - 1 < product) {
+      return false;
+    }
+
+    // A named value must precede the evaluation window. Check the
+    // product and offset separately before adding them in the writer.
+    long start = positions[product];
+    if (start < 0) {
+      return false;
+    }
+
+    if (offset < 0) {
+      return false;
+    }
+
+    return offset < base - start;
+  }
+
   private boolean validArguments(
     long firstArgument,
     long arity,
@@ -63,35 +130,21 @@ classical class LoopCallProducts {
     while (argument < arity) limit SOURCE_CALL_ARITY_LIMIT {
       long row = firstArgument + argument;
       long product = argumentValueProducts[row];
-      if (product < 0) {
-        return false;
-      }
-
-      if (VALUE_COUNT_LIMIT - 1 < product) {
-        return false;
-      }
-
-      // Check the two parts before adding them. The argument must name a
-      // value that already exists when the evaluation window opens.
-      long start = valuePhysicalStarts[product];
-      if (start < 0) {
-        return false;
-      }
-
-      if (localBase - 1 < start) {
-        return false;
-      }
-
       long offset = argumentValueProducts[SOURCE_CALL_ARGUMENT_TYPE_ROW + row];
-      if (offset < 0) {
-        return false;
-      }
-
-      if (localBase - start - 1 < offset) {
-        return false;
-      }
-
       long type = argumentRows[SOURCE_CALL_ARGUMENT_TYPE_ROW + row];
+      if (
+        validOperand(
+          product,
+          offset,
+          type,
+          argumentRows[row],
+          valuePhysicalStarts,
+          localBase
+        ) == false
+      ) {
+        return false;
+      }
+
       if (type < 1) {
         return false;
       }
@@ -285,8 +338,19 @@ classical class LoopCallProducts {
     long argument = 0;
     while (argument < arity) limit SOURCE_CALL_ARITY_LIMIT {
       long row = first + argument;
-      long source = positions[values[row]] + values[SOURCE_CALL_ARGUMENT_TYPE_ROW + row];
-      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base + argument, source);
+      long product = values[row];
+      long opcode = OPCODE_LOCAL_CONST;
+      long source = arguments[row];
+      if (product == SOURCE_CALL_GLOBAL) {
+        opcode = OPCODE_LOCAL_LOAD_GLOBAL;
+      }
+
+      if (-1 < product) {
+        opcode = OPCODE_LOCAL_MOVE;
+        source = positions[product] + values[SOURCE_CALL_ARGUMENT_TYPE_ROW + row];
+      }
+
+      cursor = writeBinary(output, cursor, opcode, base + argument, source);
       argument += 1;
     }
 

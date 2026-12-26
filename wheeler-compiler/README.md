@@ -324,9 +324,13 @@ copied. Complete nominal body composition remains open.
 
 ### Retained calls
 
-Ordinary root and loop calls admit zero through 64 ordered identifier
-arguments. Signed and Boolean values, UTF-8 and byte-view loans, and mutable byte,
-word, region, and map loans keep exact types. Qualified imported initializer,
+Ordinary root and loop calls admit zero through 64 ordered arguments.
+`SourceCallScalars.w` binds signed and Boolean literals, scoped constants and
+state reads. The call writer evaluates each argument before copying the result
+into the parameter window. Literal bits and global ordinals live in the operand
+column. A separate tag keeps every signed value available, including `-1`.
+Named frame values carry a defining row and offset. UTF-8 and byte-view loans
+and mutable byte, word, region and map loans keep their types. Qualified imported initializer,
 void, and forwarded-result calls pass. One complete statement window owns the
 call width. Unsupported expression tails reject rather than disappear from the
 artifact.

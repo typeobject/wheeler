@@ -204,7 +204,7 @@ Current boundaries remain independent:
 | Source statements in one callable block | 64 |
 | Nested structured blocks | Four |
 | Source-local callable products | 64 |
-| Ordinary retained call arguments | 64 ordered identifiers, WIP-0502 |
+| Ordinary call arguments | 64 ordered names or scalar literals, WIP-0502 |
 | Separate scalar-helper call arguments | Seven |
 | Retained frame locals | 256, indexed `0..255` |
 | Indexed source-local artifact functions | 64, including any synthesized entry |
@@ -237,6 +237,7 @@ protects. Expansion needs measured evidence and a separate patch.
 - [x] WIP-0057 carries call relocations and ownership through composed windows.
 - [x] WIP-0502 through WIP-0504 cover retained arity, storage loans, complete call
   windows, and the shared 256-local frame boundary.
+- [x] Ordinary calls evaluate signed and Boolean literals, state reads and scoped constants in argument order. A global updated by an earlier call reads its current value. A qualified constant stays visible when a local constant hides its bare name. The binary entry matches stage 0 at both signed extremes and rejects invalid later arguments before publication.
 - [x] WIP-0505 separates carrier frame coordinates from serialized result prefixes.
 - [x] Retained source-local emission and final linking share a manifest product and
   encoder. Final section emission no longer rereads a root artifact for these facts.

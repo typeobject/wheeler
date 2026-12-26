@@ -30,9 +30,9 @@ classical class CountedModuleSymbols {
   /// Names one scalar constant symbol.
   public const long MODULE_SYMBOL_CONSTANT = 1;
   /// Names one signed scalar symbol type.
-  public const long MODULE_SYMBOL_SIGNED = 1;
+  public const long MODULE_SYMBOL_SIGNED = CONSTANT_SIGNED;
   /// Names one Boolean scalar symbol type.
-  public const long MODULE_SYMBOL_BOOLEAN = 2;
+  public const long MODULE_SYMBOL_BOOLEAN = CONSTANT_BOOLEAN;
 
   /// Summarizes one complete source-to-symbol pass.
   public record CountedModuleSymbolPlan(

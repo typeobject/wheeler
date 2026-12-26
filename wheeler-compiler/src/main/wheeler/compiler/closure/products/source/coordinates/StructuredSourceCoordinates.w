@@ -86,6 +86,58 @@ classical class StructuredSourceCoordinates {
     return selected;
   }
 
+  /// The argument writer needs a physical slot for each named value.
+  /// A call leaves its result after the evaluation and transfer windows.
+  /// Parameters and ordinary declarations use their mapped local directly.
+  public void mapSourceCallValues(
+    long statementCount,
+    borrow mut words statements,
+    borrow mut words locals,
+    borrow mut words physical,
+    long callCount,
+    borrow mut words callStatements,
+    borrow mut words calls,
+    borrow mut words widths,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words positions
+  ) {
+    long row = 0;
+    while (row < valueCount) limit LOOP_VALUE_COUNT_LIMIT {
+      long owner = values[row];
+      long local = values[3 * LOOP_VALUE_COUNT_LIMIT + row];
+      long start = physicalValueLocal(
+        owner,
+        local,
+        statementCount,
+        statements,
+        locals,
+        valueCount,
+        values,
+        physical
+      );
+      assert(-1 < start);
+
+      long ordinal = values[4 * LOOP_VALUE_COUNT_LIMIT + row];
+      if (0 < ordinal) {
+        long statement = statementAtOrdinal(owner, ordinal, statementCount, statements);
+        assert(-1 < statement);
+
+        long call = callAtStatement(statement, callCount, callStatements);
+        if (-1 < call) {
+          assert(calls[256 + call] != 0);
+          assert(0 < widths[call]);
+          start = physical[statement] + widths[call] - 1;
+        }
+      }
+
+      assert(-1 < start);
+      assert(start < 256);
+      set(positions, row, start);
+      row += 1;
+    }
+  }
+
   /// Maps one exact logical value product onto its planned physical local.
   public long physicalValueLocal(
     long owner,

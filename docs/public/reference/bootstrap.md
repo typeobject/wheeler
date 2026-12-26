@@ -63,9 +63,12 @@ It includes calls, callee bodies, executed inverse bodies, and termination.
 It excludes work performed by the outer native interpreter. It is not elapsed time
 or a proof bound. Native execution and report identities bind this retained count.
 
-The retained source route admits 64 ordered identifier arguments in ordinary
-root and loop calls. Mixed scalars, UTF-8 and byte-view loans, and mutable word,
-byte, region, and map loans retain exact types. Qualified imported initializer,
+Ordinary root and loop calls admit 64 ordered arguments. Arguments can name
+prior values, read state, or use signed and Boolean literals or constants.
+A qualified name such as `product.values::VALUE` selects the imported constant
+even when a local constant hides `VALUE`. Each state read uses the value at the
+call site. Scalar values, UTF-8 and byte-view loans, and mutable word, byte,
+region, and map loans keep their types. Qualified imported initializer,
 void, and forwarded-result calls pass. A forwarded return must be exactly
 `return callee(arguments);`. Unsupported expression tails reject before
 publication. Its 256 call rows share 16,384 argument entries per column. Argument 65 rejects before argument or artifact publication. The

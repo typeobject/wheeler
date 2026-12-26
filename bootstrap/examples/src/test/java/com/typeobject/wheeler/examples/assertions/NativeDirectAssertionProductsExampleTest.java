@@ -14,8 +14,6 @@ import com.typeobject.wheeler.examples.CompilerSources;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -115,7 +113,6 @@ final class NativeDirectAssertionProductsExampleTest {
       drops.append("drop(").append(name).append(");\n");
     });
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.closure.direct_assertion_products"));
-    sources.put("Sha256.w", Files.readString(Path.of("../wheeler-core/src/main/wheeler/crypto/Sha256.w")));
     sources.put("Driver.w", """
         module example.assertion_windows;
         import wheeler.compiler.closure.direct_assertion_products;
