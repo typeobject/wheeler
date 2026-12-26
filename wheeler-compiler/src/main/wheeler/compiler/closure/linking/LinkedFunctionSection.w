@@ -4,12 +4,55 @@ module wheeler.compiler.closure.linked_function_section;
 
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.encoding;
+import wheeler.compiler.type_codes;
 
 classical class LinkedFunctionSection {
   private const long CLOSURE_FUNCTION_ROWS = 49152;
   private const long FUNCTION_SECTION_BYTES = 4358152;
   private const long DESCRIPTOR_BYTES = 40;
   private const long NO_INVERSE = 4294967295;
+
+  /// The linker needs twelve bits for a descriptor ID and four for its
+  /// kind. Keep the full type count without reserving eight bytes per row.
+  public const long LINKED_TYPE_BYTES = 2 * MAX_CLOSURE_LOCAL_TYPES;
+
+  // Reject high descriptor bits before packing. A truncated ID could
+  // otherwise turn a missing descriptor into an unrelated valid type.
+  private long compactType(long code) {
+    assert(0 < code);
+    if (code < TYPE_DONE + 1) {
+      return code;
+    }
+
+    assert(TYPE_RECORD - 1 < code);
+    assert(code < TYPE_SLICE + MAX_AGGREGATES);
+    long id = code & TYPE_DESCRIPTOR_MASK;
+    assert(id < MAX_AGGREGATES);
+    return code / TYPE_RECORD * MAX_AGGREGATES + id;
+  }
+
+  /// The carrier pass visits each type twice. Check every code on the
+  /// first walk so a failure leaves the entire destination unchanged.
+  public void storeLinkedType(borrow mut bytes types, long row, long code, boolean publish) {
+    assert(-1 < row);
+    assert(row < bufferLength(types) / 2);
+    long value = compactType(code);
+    if (publish) {
+      long offset = row * 2;
+      setByte(types, offset, value % 256);
+      setByte(types, offset + 1, value / 256);
+    }
+  }
+
+  /// Restore the canonical type word before writing the function section.
+  public long readLinkedType(borrow byteview types, long row) {
+    long offset = row * 2;
+    long value = types[offset] + types[offset + 1] * 256;
+    long kind = value / MAX_AGGREGATES;
+    long code = kind * TYPE_RECORD + value % MAX_AGGREGATES;
+    assert(compactType(code) == value);
+    return code;
+  }
 
   // Each source artifact uses its own offsets. Check the sum of the windows
   // before the first write, then derive new offsets in final function order.
@@ -105,7 +148,7 @@ classical class LinkedFunctionSection {
     long stringCount,
     borrow mut words functionNameIds,
     long linkedTypeCount,
-    borrow mut words linkedTypes,
+    borrow byteview linkedTypes,
     long linkedCodeBytes,
     borrow mut bytes output,
     long outputStart
@@ -124,8 +167,8 @@ classical class LinkedFunctionSection {
     // The executable linker needs at most one type per four output bytes.
     // Accept a shorter backing only when it covers every serialized word.
     assert(-1 < linkedTypeCount);
-    assert(linkedTypeCount < bufferLength(linkedTypes) + 1);
-    assert(bufferLength(linkedTypes) < MAX_CLOSURE_LOCAL_TYPES + 1);
+    assert(linkedTypeCount < bufferLength(linkedTypes) / 2 + 1);
+    assert(bufferLength(linkedTypes) < LINKED_TYPE_BYTES + 1);
     requireExtents(
       functionCount,
       closureFunctionRows,
@@ -139,8 +182,7 @@ classical class LinkedFunctionSection {
 
     long type = 0;
     while (type < linkedTypeCount) limit MAX_CLOSURE_LOCAL_TYPES {
-      assert(-1 < linkedTypes[type]);
-      assert(linkedTypes[type] < 4294967296);
+      assert(0 < readLinkedType(linkedTypes, type));
       type += 1;
     }
 
@@ -153,7 +195,7 @@ classical class LinkedFunctionSection {
     );
     type = 0;
     while (type < linkedTypeCount) limit MAX_CLOSURE_LOCAL_TYPES {
-      cursor = writeUnsignedLittleEndian(output, cursor, linkedTypes[type], 4);
+      cursor = writeUnsignedLittleEndian(output, cursor, readLinkedType(linkedTypes, type), 4);
       type += 1;
     }
 
@@ -168,7 +210,7 @@ classical class LinkedFunctionSection {
     long stringCount,
     borrow mut words functionNameIds,
     long linkedTypeCount,
-    borrow mut words linkedTypes,
+    borrow byteview linkedTypes,
     long linkedCodeBytes,
     borrow mut bytes output
   ) {

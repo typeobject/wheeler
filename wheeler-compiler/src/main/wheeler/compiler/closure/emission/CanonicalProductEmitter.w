@@ -244,7 +244,7 @@ classical class CanonicalProductEmitter {
     borrow mut words closureFunctionNameRows,
     borrow mut words finalFunctionNameIds,
     long linkedTypeCount,
-    borrow mut words linkedTypes,
+    borrow byteview linkedTypes,
     borrow byteview linkedCode,
     long linkedCodeBytes,
     long proofCount,

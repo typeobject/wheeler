@@ -248,6 +248,7 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         closure + "bodies/CountedFunctionProducts.w",
         closure + "linking/CallableFunctionRows.w",
         closure + "linking/LinkedFunctionSection.w",
+        closure + "linking/LinkedLocalTypes.w",
         closure + "linking/LinkedInstructionCode.w",
         closure + "linking/executable/ExecutableProducts.w",
         closure + "linking/executable/ExecutableTypes.w",

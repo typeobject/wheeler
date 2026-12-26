@@ -8,6 +8,7 @@ import wheeler.compiler.closure.classical_proof_products;
 import wheeler.compiler.closure.executable_products;
 import wheeler.compiler.closure.imported_constant_values;
 import wheeler.compiler.closure.imported_structured_archive_module_compiler;
+import wheeler.compiler.closure.linked_function_section;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.closure.scoped_constant_products;
 import wheeler.compiler.closure.source_product_artifact;
@@ -29,9 +30,8 @@ classical class ExecutableCompiler {
     CONSTANT_PRODUCT_ROWS + MAX_CONSTANT_PRODUCTS + 8192 + 768 + 256
   ) + 8192 + 32;
   private const long PRODUCT_BYTES = 8 * (
-    3 * MODULES + 49152 + FUNCTIONS + MAX_CLOSURE_LOCAL_TYPES + 2 * STRINGS + 20480
-      + CLASSICAL_PROOF_ROWS
-  ) + MAX_LINKED_CODE_BYTES + CONSTANT_PRODUCT_NAME_BYTES;
+    3 * MODULES + 49152 + FUNCTIONS + 2 * STRINGS + 20480 + CLASSICAL_PROOF_ROWS
+  ) + LINKED_TYPE_BYTES + MAX_LINKED_CODE_BYTES + CONSTANT_PRODUCT_NAME_BYTES;
 
   private long constantsFor(
     long owner,
@@ -330,7 +330,7 @@ classical class ExecutableCompiler {
     borrow mut words nominals,
     borrow mut words descriptors,
     borrow mut words functionNames,
-    borrow mut words types,
+    borrow mut bytes types,
     borrow mut bytes code,
     borrow mut words stringStarts,
     borrow mut words stringLengths,
@@ -523,7 +523,7 @@ classical class ExecutableCompiler {
     borrow mut words instructionTargets,
     borrow mut words descriptors,
     borrow mut words functionNames,
-    borrow mut words types,
+    borrow mut bytes types,
     borrow mut bytes code,
     borrow mut words stringStarts,
     borrow mut words stringLengths,
@@ -658,7 +658,7 @@ classical class ExecutableCompiler {
     words nominals = allocate(arena, MODULES);
     words descriptors = allocate(arena, /* length= */ 49152);
     words functionNames = allocate(arena, FUNCTIONS);
-    words types = allocate(arena, capacity(available / 4, MAX_CLOSURE_LOCAL_TYPES));
+    bytes types = allocateBytes(arena, 2 * capacity(available / 4, MAX_CLOSURE_LOCAL_TYPES));
     bytes code = allocateBytes(arena, capacity(available, MAX_LINKED_CODE_BYTES));
     words stringStarts = allocate(arena, STRINGS);
     words stringLengths = allocate(arena, STRINGS);

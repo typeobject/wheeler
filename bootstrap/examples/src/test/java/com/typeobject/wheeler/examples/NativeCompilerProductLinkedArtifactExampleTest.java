@@ -124,7 +124,7 @@ final class NativeCompilerProductLinkedArtifactExampleTest {
           state long published = 0;
 
           entry void main(borrow byteview source, borrow mut bytes output) {
-            region rows = new region(/* bytes= */ 20838920, /* allocations= */ 36);
+            region rows = new region(/* bytes= */ 14547464, /* allocations= */ 36);
             words artifactStarts = allocate(rows, /* length= */ 512);
             words artifactLengths = allocate(rows, /* length= */ 512);
             words localFunctions = allocate(rows, /* length= */ 640);
@@ -133,7 +133,7 @@ final class NativeCompilerProductLinkedArtifactExampleTest {
             words closureInstructions = allocate(rows, /* length= */ 917504);
             words moduleFirstFunctions = allocate(rows, /* length= */ 512);
             words moduleFunctionCounts = allocate(rows, /* length= */ 512);
-            words linkedTypes = allocate(rows, /* length= */ 1048576);
+            bytes linkedTypes = allocateBytes(rows, /* length= */ 2097152);
             words functionNames = allocate(rows, /* length= */ 4096);
             words finalFunctionNames = allocate(rows, /* length= */ 4096);
             words stringArtifactRanks = allocate(rows, /* length= */ 16384);

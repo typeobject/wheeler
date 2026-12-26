@@ -13,6 +13,7 @@ import wheeler.compiler.closure.counted_function_products;
 import wheeler.compiler.closure.executable_layouts;
 import wheeler.compiler.closure.imported_callable_stubs;
 import wheeler.compiler.closure.linked_container;
+import wheeler.compiler.closure.linked_function_section;
 import wheeler.compiler.closure.linked_instruction_code;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.compiler_program_limits;
@@ -101,19 +102,19 @@ classical class ExecutableProducts {
     long count,
     borrow mut words functions,
     long cursor,
-    borrow mut words types
+    borrow mut bytes types
   ) {
     long function = 0;
     while (function < count) limit 64 {
       long start = functions[512 + function];
       long width = functions[576 + function];
-      assert(width < bufferLength(types) - cursor + 1);
+      assert(width < bufferLength(types) / 2 - cursor + 1);
       long index = 0;
       while (index < width) limit 257 {
         long code = readUnsigned(artifact, start + index * 4, 4);
         assert(0 < code);
         assert(code < TYPE_DONE + 1);
-        set(types, cursor, code);
+        storeLinkedType(types, cursor, code, /* publish= */ true);
         cursor += 1;
         index += 1;
       }
@@ -136,7 +137,7 @@ classical class ExecutableProducts {
     long length,
     borrow mut words targets,
     borrow mut words functions,
-    borrow mut words types,
+    borrow mut bytes types,
     borrow mut bytes code
   ) {
     region decoded = new region(/* bytes= */ DECODE_BYTES, /* allocations= */ 2);
@@ -234,7 +235,7 @@ classical class ExecutableProducts {
     borrow mut words targets,
     borrow mut words functions,
     borrow mut words functionNames,
-    borrow mut words types,
+    borrow mut bytes types,
     borrow mut bytes code,
     borrow mut words starts,
     borrow mut words lengths,
@@ -357,7 +358,7 @@ classical class ExecutableProducts {
     borrow mut words counts,
     borrow mut words functions,
     borrow mut words functionNames,
-    borrow mut words types,
+    borrow byteview types,
     borrow byteview code,
     borrow mut words starts,
     borrow mut words lengths,
@@ -428,7 +429,7 @@ classical class ExecutableProducts {
     borrow mut words counts,
     borrow mut words functions,
     borrow mut words functionNames,
-    borrow mut words types,
+    borrow byteview types,
     borrow byteview code,
     borrow mut words starts,
     borrow mut words lengths,
