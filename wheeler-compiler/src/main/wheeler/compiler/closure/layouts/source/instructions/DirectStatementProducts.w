@@ -26,6 +26,7 @@ import wheeler.compiler.encoding;
 import wheeler.compiler.encoding_widths;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.opcodes;
+import wheeler.compiler.source_member_modifiers;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.storage_opcodes;
 import wheeler.compiler.tokens;
@@ -44,7 +45,7 @@ classical class DirectStatementProducts {
     long globalProductStart,
     borrow mut words globals,
     long moduleOwner,
-    long reversibleCallableCount,
+    borrow mut words effects,
     long functionCount,
     long symbolCount,
     borrow mut words symbolOwners,
@@ -72,8 +73,7 @@ classical class DirectStatementProducts {
     borrow mut bytes output
   ) {
     assert(-1 < moduleOwner);
-    assert(-1 < reversibleCallableCount);
-    assert(reversibleCallableCount < 65);
+    assert(bufferLength(effects) == 4096);
     assert(-1 < functionCount);
     assert(functionCount < 65);
     assert(-1 < symbolCount);
@@ -194,6 +194,13 @@ classical class DirectStatementProducts {
       } else {
         priorStart = statementRows[LOOP_STATEMENT_START_ROW + statement];
         long owner = statementRows[statement];
+        assert(-1 < owner);
+        assert(owner < functionCount);
+        long effect = effects[owner];
+        if (effect != 0) {
+          assert(effect == MEMBER_REV);
+        }
+
         if (owner != rootOwner) {
           rootOwner = owner;
           rootBlock = loopBodyRootBlockForOwner(owner, statementCount, statementRows);
@@ -232,7 +239,7 @@ classical class DirectStatementProducts {
             long statementCall = callAtStatement(statement, callCount, callStatements);
             boolean selectedCall = -1 < statementCall;
             if (wordCode == TOKEN_IF) {
-              if (0 < reversibleCallableCount) {
+              if (effect == MEMBER_REV) {
                 statementValid = false;
               }
 
@@ -359,7 +366,7 @@ classical class DirectStatementProducts {
                   callRows[512 + statementCall],
                   callArgumentCounts[statementCall],
                   stagedCallKinds[statementCall],
-                  reversibleCallableCount,
+                  effect,
                   owner,
                   statementRows[LOOP_STATEMENT_ORDINAL_ROW + statement],
                   statementCount,
@@ -605,7 +612,7 @@ classical class DirectStatementProducts {
                           if (statementValid) {
                             DirectScalarExtent written = writeDirectReturnInstructions(
                               relation,
-                              reversibleCallableCount,
+                              effect,
                               stagedCode,
                               cursor,
                               returnLocal
@@ -642,7 +649,7 @@ classical class DirectStatementProducts {
                           }
                         } else {
                           statementValid = false;
-                          if (reversibleCallableCount == 0) {
+                          if (effect == 0) {
                             DirectScalarExtent stored = writeDirectGlobalStore(
                               source,
                               symbolNames,

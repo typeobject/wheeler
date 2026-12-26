@@ -565,6 +565,9 @@ classical class ExecutableCompiler {
         );
         window = appendExecutableProduct(
           window,
+          archive,
+          moduleStarts[owner],
+          moduleLengths[owner],
           owner,
           owner == plan.rootModule,
           counts[owner],

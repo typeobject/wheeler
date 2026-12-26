@@ -59,6 +59,61 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void qualifiesDependencyClaimsAndRebasesSubjectsThroughTheCompilerEntry() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableProofs("theorem Limit proves steps(local, 8);");
+    var linked = new BytecodeReader().read(fixture.referenceArtifact());
+    assertEquals(List.of("calls.leaf::Limit", "calls.leaf::Leaf", "calls.middle::Limit", "Limit"),
+        linked.proofCertificates().stream().map(proof -> proof.name()).toList());
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void insertsResultSlotsOnlyForReversibleBodiesInSourceOrder() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableCalls("""
+        private long first() { return 42; }
+        private rev long next(long token) { return token + 1; }
+        public long answer() { return first(); }
+        private rev boolean copy(boolean value) { return value; }
+        theorem Next proves inverse(next);
+        theorem Again proves inverse(next);
+        theorem First proves steps(first, 8);
+        """, """
+        private rev void empty() {}
+        entry void main() { outcome = answer(); }
+        theorem Empty proves inverse(empty);
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void linksMixedBorrowedAndReversibleHelpersWithoutAnEntryGlobal() throws Exception {
+    var executable = compile(NativeCompilerProductFixtures.callableChain());
+    var run = new VirtualMachine(executable);
+    var initial = run.snapshot();
+    run.run();
+    while (run.historySize() > 0) {
+      run.rewindOne();
+    }
+
+    assertEquals(initial, run.snapshot());
+    run.run();
+  }
+
+  @Test
+  void rejectsClaimsBeforePublishingAnyLinkedProgram() throws Exception {
+    var compiler = serializedCompiler();
+    for (var fixture : List.of(
+        NativeCompilerProductFixtures.executableProofs("theorem Limit proves steps(local, 1);"),
+        NativeCompilerProductFixtures.executableProofs("theorem Bad proves inverse(local);"),
+        NativeCompilerProductFixtures.executableCalls(
+            "public long answer() { return 42; } theorem Bad proves steps(answer, 1);",
+            "entry void main() { outcome = answer(); }"))) {
+      byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void compilesAnExecutableBeyondTheInterpreterFunctionTable() throws Exception {
     assertCompiles(NativeCompilerProductFixtures.executableCallChain(25), 42);
   }
@@ -80,13 +135,12 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
-  void rejectsInvalidFramesAndUnsupportedClosuresWithoutPublishing() throws Exception {
+  void rejectsInvalidFramesAndUnresolvedConstantsWithoutPublishing() throws Exception {
     var compiler = serializedCompiler();
     var qualified = NativeCompilerProductFixtures.executableQualifiedValues();
     byte[] damaged = qualified.archive().clone();
     damaged[damaged.length - 1] ^= 1;
     byte[] graph = qualified.manifest().canonicalBytes();
-    var callable = NativeCompilerProductFixtures.callableChain();
     var unresolved = NativeCompilerProductFixtures.executableRoot("import product.values;",
         "private const long BAD = MISSING; entry void main() { outcome += VALUE; }");
 
@@ -95,8 +149,7 @@ final class NativeCompilerBinaryInputExampleTest {
         new byte[] {-1, -1, -1, -1, 0},
         CompilerMachineRunner.frame(qualified.archive(), new byte[0]),
         CompilerMachineRunner.frame(damaged, graph),
-        CompilerMachineRunner.frame(unresolved.archive(), unresolved.manifest().canonicalBytes()),
-        CompilerMachineRunner.frame(callable.archive(), callable.manifest().canonicalBytes()))) {
+        CompilerMachineRunner.frame(unresolved.archive(), unresolved.manifest().canonicalBytes()))) {
       assertRejected(compiler, input, 4096);
     }
   }
@@ -125,7 +178,7 @@ final class NativeCompilerBinaryInputExampleTest {
     return new BytecodeReader().read(bytes);
   }
 
-  private static void assertCompiles(Fixture fixture, long outcome) throws Exception {
+  private static Program compile(Fixture fixture) throws Exception {
     byte[] expected = fixture.referenceArtifact();
     byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
     var machine = VirtualMachine.withBinaryInput(serializedCompiler(), input, expected.length);
@@ -141,7 +194,11 @@ final class NativeCompilerBinaryInputExampleTest {
     var executable = new BytecodeReader().read(machine.hostOutput());
     assertEquals(fixture.manifest().root() + "::main",
         executable.function(executable.entryFunctionId()).name());
-    var run = new VirtualMachine(executable);
+    return executable;
+  }
+
+  private static void assertCompiles(Fixture fixture, long outcome) throws Exception {
+    var run = new VirtualMachine(compile(fixture));
     var initial = run.snapshot();
     run.run();
     assertEquals(outcome, run.global("outcome"));

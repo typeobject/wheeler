@@ -43,7 +43,8 @@ manifest. The compiler checks the graph before it lowers the root. It accepts
 single modules, scalar constant imports and local callable dependencies with
 primitive signatures and supported structured bodies. External imports and
 nominal declarations still need their own products. Only the root can carry
-globals and claims on this route.
+globals. Dependencies can declare claims on their own functions. The linker
+qualifies their names as `module::claim` and keeps root claim names bare.
 
 `wheeler.package.yaml`, its lock, and workspace sources define the closed build.
 Generated `vendor/` trees belong to exported offline bundles, not source control.
@@ -152,8 +153,9 @@ front. Class-only sources retain bare callable and claim names. Named modules
 retain `module::callable`, and library intent still adds `$library`. Empty ranges
 receive the same backing and endpoint checks as nonempty ranges. This removes
 the naming prerequisite for the aggregate adapter's counted primitive call.
-The verifier's 24-function publication bound remains distinct from 64 callable
-staging rows. Block comments use the existing scanner input bound rather than
+The compiler verifies up to 64 descriptors per module, including imported
+stubs and the synthetic library entry. The interpreter can load 24 functions.
+Block comments use the existing scanner input bound rather than
 a separate 256-iteration cap. Local target binding walks the complete qualified
 name using `256 + 2 + 256` bytes, not the bound for one component. Both the module
 qualifier and callable identifier still have independent 256-byte limits.
@@ -203,13 +205,15 @@ actual declarations, including when unrelated bindings are named `theorem`.
 Five source columns retain copied name ranges, rule codes, local subjects, and
 full signed arguments. Two separate origin columns retain modifier-inclusive
 source byte starts and lengths through each terminating semicolon. Invalid
-batches leave all caller names, semantic rows, and origin rows alone. The binder
-and both coverage adapters construct their result records before publication.
-The inverse adapter applies coverage policy to those shared products.
+batches leave all caller names, semantic rows, and origin rows alone.
+The compiler generates an inverse for each reversible declaration. An ordinary
+helper or entry in the same module keeps its forward body and function ID.
+Several named claims can describe one inverse. The declaration also works
+without a claim.
 `ClassicalSourceProductArtifact.w` consumes the same table, emits either classical
 rule, preserves both argument words, and deduplicates proof names against existing
 canonical strings. Final private-container verification precedes publication.
-`SourceClassicalCoverage.w` now connects ordinary binding to that artifact path.
+`SourceClassicalCoverage.w` binds both rules against the same local effects.
 The archive boundary validates every detached scalar row before reducing body
 columns. `ConstantProductSchema.w` defines the seven-column packet, and
 `ScopedConstantProducts.w` detaches both names and module qualifiers without

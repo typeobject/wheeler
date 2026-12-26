@@ -1,4 +1,4 @@
-//! Binds source classical claims to counted local callables and constant products.
+//! Binds classical claims to source-local callables and scoped constants.
 
 module wheeler.compiler.closure.source_classical_proofs;
 
@@ -14,65 +14,70 @@ import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
 
 classical class SourceClassicalProofs {
-  /// Bounds source-local claims independently of the retained closure certificate capacity.
+  /// Limits claims in one source independently of the closure certificate table.
   public const long MAX_SOURCE_PROOFS = 64;
-  /// Counts copied name start, name length, rule, subject, and signed argument columns.
+  /// Counts the name start, name length, rule, subject and argument columns.
   public const long SOURCE_PROOF_COLUMNS = 5;
-  /// Sizes the complete source-local claim table.
+  /// Sizes the local claim table in words.
   public const long SOURCE_PROOF_ROWS = MAX_SOURCE_PROOFS * SOURCE_PROOF_COLUMNS;
   /// Counts source-relative declaration byte starts and lengths.
   public const long SOURCE_PROOF_ORIGIN_COLUMNS = 2;
-  /// Sizes the separate source-origin window joined by claim ordinal.
+  /// Sizes the separate origin table joined by claim ordinal.
   public const long SOURCE_PROOF_ORIGIN_ROWS = MAX_SOURCE_PROOFS * SOURCE_PROOF_ORIGIN_COLUMNS;
-  /// Starts the declaration byte-length column after the byte-start column.
+  /// Starts the declaration length column.
   public const long SOURCE_PROOF_ORIGIN_LENGTH_ROW = MAX_SOURCE_PROOFS;
   /// Reserves the largest admitted name for every source-local claim.
   public const long SOURCE_PROOF_NAMES = MAX_SOURCE_PROOFS * MAX_QUALIFIED_NAME_BYTES;
-  /// Starts the copied name-length column after the name-start column.
+  /// Starts the copied name length column.
   public const long SOURCE_PROOF_LENGTH_ROW = MAX_SOURCE_PROOFS;
-  /// Starts the shared proof-rule code column.
+  /// Starts the proof rule column.
   public const long SOURCE_PROOF_RULE_ROW = SOURCE_PROOF_LENGTH_ROW + MAX_SOURCE_PROOFS;
-  /// Starts the source-local callable subject column.
+  /// Starts the local callable subject column.
   public const long SOURCE_PROOF_SUBJECT_ROW = SOURCE_PROOF_RULE_ROW + MAX_SOURCE_PROOFS;
-  /// Starts the signed argument column, retaining inverse's negative-one sentinel.
+  /// Starts the signed argument column. An inverse has argument -1.
   public const long SOURCE_PROOF_ARGUMENT_ROW = SOURCE_PROOF_SUBJECT_ROW + MAX_SOURCE_PROOFS;
 
   private const long MAX_SOURCE_BYTES = 32768;
-  private const long ASCII_SPACE = 32;
-  private const long ASCII_LINE_FEED = 10;
-  private const long ASCII_CARRIAGE_RETURN = 13;
-  private const long UTF8_CONTINUATION_START = 128;
-  private const long UTF8_CONTINUATION_VALUES = 64;
-  private const long UTF8_CONTINUATION_END = UTF8_CONTINUATION_START + UTF8_CONTINUATION_VALUES;
   private const long MAX_CALLABLES = 64;
   private const long MAX_STRINGS = 256;
-  private const long NATIVE_WORD_BYTES = 8;
-  private const long TOKEN_COLUMNS = 3;
-  private const long PROOF_FRONT_COLUMNS = 2;
-  private const long MODULE_NAME_COLUMNS = 2;
-  private const long CALLABLE_COLUMNS = 3;
-  private const long CLASS_PREFIX_TOKENS = 4;
-  private const long THEOREM_NAME = 1;
-  private const long THEOREM_RULE = 3;
-  private const long THEOREM_SUBJECT = 5;
-  private const long THEOREM_BOUND = 7;
-  private const long THEOREM_TRAILER_TOKENS = 2;
-  private const long ASCII_RADIX = 128;
-  private const long MAX_ASCII = ASCII_RADIX - 1;
-  private const long QUALIFIER_BYTES = 2;
-  private const long MAX_FUNCTION_NAME_BYTES = MAX_QUALIFIED_NAME_BYTES * 2 + QUALIFIER_BYTES;
+  private const long MAX_FUNCTION_NAME_BYTES = MAX_QUALIFIED_NAME_BYTES * 2 + 2;
   private const long STAGED_ROWS = SOURCE_PROOF_ROWS + SOURCE_PROOF_ORIGIN_ROWS;
-  private const long SCRATCH_WORDS = MAX_COMPILER_TOKENS * TOKEN_COLUMNS + MODULE_NAME_COLUMNS
-    + MAX_SOURCE_PROOFS * PROOF_FRONT_COLUMNS + STAGED_ROWS + MAX_CALLABLES * CALLABLE_COLUMNS;
-  private const long SCRATCH_BYTES = SCRATCH_WORDS * NATIVE_WORD_BYTES + SOURCE_PROOF_NAMES;
-  private const long SCRATCH_ALLOCATIONS = TOKEN_COLUMNS + 1 + PROOF_FRONT_COLUMNS + 1
-    + CALLABLE_COLUMNS + 1;
+  private const long SCRATCH_WORDS = MAX_COMPILER_TOKENS * 3 + 2 + STAGED_ROWS + MAX_CALLABLES * 3;
+  private const long SCRATCH_BYTES = SCRATCH_WORDS * 8 + SOURCE_PROOF_NAMES;
 
-  /// Reports complete copied names and five-column claims, not acceptance by the proof kernel.
+  /// Reports copied names and bound claims. Only the verifier checks the final code.
   public record SourceClassicalProofPlan(long proofCount, long nameBytes, boolean valid) {}
 
-  /// Admits complete member fronts and proves that none declares a source claim.
-  /// Effects: reuses private token columns and a module-name pair, clearing them on return.
+  private SourceClassicalProofPlan rejected() {
+    return new SourceClassicalProofPlan(0, 0, false);
+  }
+
+  private long firstMember(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words moduleRange,
+    long count
+  ) {
+    if (count < 1) {
+      return -1;
+    }
+
+    long body = moduleBodyStart(source, kinds, starts, lengths, moduleRange, count);
+    if (body < 0) {
+      return -1;
+    }
+
+    if (classPrefixValid(source, kinds, starts, lengths, body, count) == false) {
+      return -1;
+    }
+
+    return body + 4;
+  }
+
+  /// Checks the claim-free path in the caller's scratch. Walking full member
+  /// fronts keeps a local named theorem from starting a declaration.
   public boolean sourceClassicalClaimsAbsent(
     borrow utf8 source,
     borrow mut words kinds,
@@ -83,29 +88,18 @@ classical class SourceClassicalProofs {
     assert(bufferLength(kinds) == MAX_COMPILER_TOKENS);
     assert(bufferLength(starts) == MAX_COMPILER_TOKENS);
     assert(bufferLength(lengths) == MAX_COMPILER_TOKENS);
-    assert(MODULE_NAME_COLUMNS - 1 < bufferLength(moduleRange));
+    assert(1 < bufferLength(moduleRange));
+
     long count = scanSemanticTokens(source, kinds, starts, lengths);
-    boolean valid = 0 < count;
-    long body = -1;
-    if (valid) {
-      body = moduleBodyStart(source, kinds, starts, lengths, moduleRange, count);
-      valid = -1 < body;
-    }
-
-    if (valid) {
-      valid = classPrefixValid(source, kinds, starts, lengths, body, count);
-    }
-
-    long cursor = body + CLASS_PREFIX_TOKENS;
-    boolean closed = false;
-    while (valid) limit MAX_COMPILER_TOKENS {
-      if (cursor < count) {} else {
-        valid = false;
+    long cursor = firstMember(source, kinds, starts, lengths, moduleRange, count);
+    boolean absent = false;
+    while (-1 < cursor) limit MAX_COMPILER_TOKENS {
+      if (count < cursor + 1) {
         break;
       }
 
       if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
-        closed = cursor + 1 == count;
+        absent = cursor + 1 == count;
         break;
       }
 
@@ -118,18 +112,17 @@ classical class SourceClassicalProofs {
         cursor
       );
       if (front.valid == false) {
-        valid = false;
         break;
       }
 
       if (front.kind == TOKEN_THEOREM) {
-        valid = false;
         break;
       }
 
       cursor = front.nextToken;
     }
 
+    // The body pass reuses all three columns as zero-filled work tables.
     long clear = 0;
     while (clear < MAX_COMPILER_TOKENS) limit MAX_COMPILER_TOKENS {
       set(kinds, clear, 0);
@@ -140,107 +133,460 @@ classical class SourceClassicalProofs {
 
     set(moduleRange, 0, 0);
     set(moduleRange, 1, 0);
-    if (closed == false) {
-      valid = false;
-    }
-
-    return valid;
+    return absent;
   }
 
-  private boolean tokenMatchesBytes(
+  private boolean matches(
     borrow utf8 source,
-    long token,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    borrow byteview names,
     long start,
-    long length
+    long length,
+    borrow byteview names,
+    long offset,
+    long size
   ) {
-    if (tokenLengths[token] != length) {
+    if (length != size) {
       return false;
     }
 
-    if (MAX_QUALIFIED_NAME_BYTES < length) {
+    if (MAX_QUALIFIED_NAME_BYTES < size) {
       return false;
     }
 
-    long compared = 0;
-    while (compared < length) limit MAX_QUALIFIED_NAME_BYTES {
-      if (
-        utf8Scalar(source, tokenStarts[token] + compared) != names[start + compared]
-      ) {
+    long index = 0;
+    while (index < size) limit MAX_QUALIFIED_NAME_BYTES {
+      if (utf8Scalar(source, start + index) != names[offset + index]) {
         return false;
       }
 
-      compared += 1;
+      index += 1;
     }
 
     return true;
   }
 
-  private long subjectCallable(
+  // Accept a bare local name or strip exactly the current module's prefix.
+  // A name from a different module must never bind by its final component.
+  private long localStart(
     borrow utf8 source,
-    long token,
-    long callableCount,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
+    borrow mut words moduleRange,
     borrow byteview strings,
-    borrow mut words localNameStarts,
-    borrow mut words localNameLengths
+    long start,
+    long length,
+    long end
+  ) {
+    if (start < 0) {
+      return -1;
+    }
+
+    if (length < 1) {
+      return -1;
+    }
+
+    if (MAX_FUNCTION_NAME_BYTES < length) {
+      return -1;
+    }
+
+    if (end - start < length) {
+      return -1;
+    }
+
+    long offset = 0;
+    long local = start;
+    while (offset < length) limit MAX_FUNCTION_NAME_BYTES {
+      long value = strings[start + offset];
+      if (value < 1) {
+        return -1;
+      }
+
+      if (127 < value) {
+        return -1;
+      }
+
+      if (value == PUNCTUATION_COLON) {
+        if (offset == 0) {
+          return -1;
+        }
+
+        if (length < offset + 3) {
+          return -1;
+        }
+
+        if (strings[start + offset + 1] != PUNCTUATION_COLON) {
+          return -1;
+        }
+
+        if (
+          matches(source, moduleRange[0], moduleRange[1], strings, start, offset) == false
+        ) {
+          return -1;
+        }
+
+        local = start + offset + 2;
+        offset += 1;
+      }
+
+      offset += 1;
+    }
+
+    return local;
+  }
+
+  private boolean indexSubjects(
+    borrow utf8 source,
+    borrow mut words moduleRange,
+    long count,
+    borrow mut words effects,
+    borrow byteview strings,
+    long stringBytes,
+    long stringCount,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words ids,
+    borrow mut words localStarts,
+    borrow mut words localLengths
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_CALLABLES {
+      long id = ids[row];
+      if (id < 0) {
+        return false;
+      }
+
+      if (stringCount - 1 < id) {
+        return false;
+      }
+
+      long effect = effects[row];
+      if (effect != 0) {
+        if (effect != MEMBER_REV) {
+          if (effect != MEMBER_ENTRY) {
+            return false;
+          }
+        }
+      }
+
+      long start = localStart(
+        source,
+        moduleRange,
+        strings,
+        starts[id],
+        lengths[id],
+        stringBytes
+      );
+      if (start < 0) {
+        return false;
+      }
+
+      set(localStarts, row, start);
+      set(localLengths, row, starts[id] + lengths[id] - start);
+      row += 1;
+    }
+
+    return true;
+  }
+
+  private long subject(
+    borrow utf8 source,
+    long start,
+    long length,
+    long count,
+    borrow byteview strings,
+    borrow mut words localStarts,
+    borrow mut words localLengths
   ) {
     long selected = -1;
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
+    long row = 0;
+    while (row < count) limit MAX_CALLABLES {
       if (
-        tokenMatchesBytes(
-          source,
-          token,
-          tokenStarts,
-          tokenLengths,
-          strings,
-          localNameStarts[callable],
-          localNameLengths[callable]
-        )
+        matches(source, start, length, strings, localStarts[row], localLengths[row])
       ) {
         if (-1 < selected) {
           return -1;
         }
 
-        selected = callable;
+        selected = row;
       }
 
-      callable += 1;
+      row += 1;
     }
 
     return selected;
   }
 
-  private boolean sameProofName(
-    borrow byteview names,
-    long leftStart,
-    long rightStart,
-    long length
+  private long appendName(
+    borrow utf8 source,
+    long start,
+    long length,
+    long row,
+    long cursor,
+    borrow mut words staged,
+    borrow mut bytes names
   ) {
-    long compared = 0;
-    while (compared < length) limit MAX_QUALIFIED_NAME_BYTES {
-      if (names[leftStart + compared] != names[rightStart + compared]) {
+    if (length < 1) {
+      return -1;
+    }
+
+    if (MAX_QUALIFIED_NAME_BYTES < length) {
+      return -1;
+    }
+
+    long earlier = 0;
+    while (earlier < row) limit MAX_SOURCE_PROOFS {
+      if (
+        matches(
+          source,
+          start,
+          length,
+          names,
+          staged[earlier],
+          staged[SOURCE_PROOF_LENGTH_ROW + earlier]
+        )
+      ) {
+        return -1;
+      }
+
+      earlier += 1;
+    }
+
+    long index = 0;
+    while (index < length) limit MAX_QUALIFIED_NAME_BYTES {
+      long value = utf8Scalar(source, start + index);
+      if (127 < value) {
+        return -1;
+      }
+
+      setByte(names, cursor + index, value);
+      index += 1;
+    }
+
+    set(staged, row, cursor);
+    set(staged, SOURCE_PROOF_LENGTH_ROW + row, length);
+    return cursor + length;
+  }
+
+  // The front has checked the delimiters in "theorem name proves rule(...)".
+  // Evaluate a step expression only within its argument window. Keep the
+  // full declaration range separately so projection can erase modifiers too.
+  private boolean bindClaim(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    SourceMemberFront front,
+    long row,
+    long target,
+    long effect,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words staged
+  ) {
+    long name = front.nameToken;
+    long rule = sourceTokenCode(source, starts, lengths, name + 2);
+    long code = PROOF_GENERATED_INVERSE;
+    long argument = -1;
+    if (rule == TOKEN_INVERSE) {
+      if (effect != MEMBER_REV) {
+        return false;
+      }
+    } else {
+      if (rule != TOKEN_STEPS) {
         return false;
       }
 
-      compared += 1;
+      code = PROOF_STATIC_STEP_BOUND;
+      ExpressionValue bound = evaluateScalarExpressionWithProducts(
+        source,
+        starts,
+        lengths,
+        /* firstDeclaration= */ 0,
+        /* memberStart= */ 0,
+        name + 6,
+        front.nextToken - 2,
+        constantNames,
+        constants
+      );
+      if (bound.valid == false) {
+        return false;
+      }
+
+      if (bound.signed == false) {
+        return false;
+      }
+
+      if (bound.value < 1) {
+        return false;
+      }
+
+      argument = bound.value;
     }
 
+    long last = front.nextToken - 1;
+    long size = starts[last] + lengths[last] - starts[first];
+    set(staged, SOURCE_PROOF_ROWS + row, starts[first]);
+    set(staged, SOURCE_PROOF_ROWS + SOURCE_PROOF_ORIGIN_LENGTH_ROW + row, size);
+    set(staged, SOURCE_PROOF_RULE_ROW + row, code);
+    set(staged, SOURCE_PROOF_SUBJECT_ROW + row, target);
+    set(staged, SOURCE_PROOF_ARGUMENT_ROW + row, argument);
     return true;
   }
 
-  /// Publishes name start, name length, rule, local subject, and signed argument columns.
-  /// Member fronts own declaration windows. Constant products carry names and values only.
-  /// Constant products must already be scoped by the scalar and dependency owners.
-  /// Every supplied ordinary or rev callable must match its source declaration and effect.
-  /// A qualified callable name must name this source module.
-  /// Repeated subjects are permitted. Proof names remain unique within the source module.
-  /// The separate origin window includes visibility modifiers through the final semicolon.
-  /// Other declarations still require their own semantic owners before artifact publication.
+  private SourceClassicalProofPlan bindMembers(
+    borrow utf8 source,
+    long count,
+    long cursor,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long callableCount,
+    borrow mut words effects,
+    borrow byteview strings,
+    borrow mut words localStarts,
+    borrow mut words localLengths,
+    borrow mut words declared,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words staged,
+    borrow mut bytes names
+  ) {
+    long matched = 0;
+    long row = 0;
+    long used = 0;
+    while (cursor < count) limit MAX_COMPILER_TOKENS {
+      if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
+        if (cursor + 1 != count) {
+          return rejected();
+        }
+
+        if (matched != callableCount) {
+          return rejected();
+        }
+
+        return new SourceClassicalProofPlan(row, used, true);
+      }
+
+      SourceMemberFront front = sourceMemberFront(
+        source,
+        kinds,
+        starts,
+        lengths,
+        count,
+        cursor
+      );
+      if (front.valid == false) {
+        return rejected();
+      }
+
+      long name = front.nameToken;
+      if (front.kind == TOKEN_THEOREM) {
+        if (row == MAX_SOURCE_PROOFS) {
+          return rejected();
+        }
+
+        long target = subject(
+          source,
+          starts[name + 4],
+          lengths[name + 4],
+          callableCount,
+          strings,
+          localStarts,
+          localLengths
+        );
+        if (target < 0) {
+          return rejected();
+        }
+
+        if (
+          bindClaim(
+            source,
+            starts,
+            lengths,
+            cursor,
+            front,
+            row,
+            target,
+            effects[target],
+            constantNames,
+            constants,
+            staged
+          ) == false
+        ) {
+          return rejected();
+        }
+
+        used = appendName(source, starts[name], lengths[name], row, used, staged, names);
+        if (used < 0) {
+          return rejected();
+        }
+
+        row += 1;
+      }
+
+      // Claims may precede their subjects. Every selected name still has
+      // to match one declaration with the recorded effect before publication.
+      if (front.kind == 0) {
+        long selected = subject(
+          source,
+          starts[name],
+          lengths[name],
+          callableCount,
+          strings,
+          localStarts,
+          localLengths
+        );
+        if (-1 < selected) {
+          if (declared[selected] != 0) {
+            return rejected();
+          }
+
+          if (front.effects != effects[selected]) {
+            return rejected();
+          }
+
+          set(declared, selected, 1);
+          matched += 1;
+        }
+      }
+
+      cursor = front.nextToken;
+    }
+
+    return rejected();
+  }
+
+  private void publish(
+    SourceClassicalProofPlan plan,
+    borrow mut words staged,
+    borrow byteview names,
+    borrow mut words rows,
+    borrow mut words origins,
+    borrow mut bytes output
+  ) {
+    long column = 0;
+    while (column < SOURCE_PROOF_COLUMNS + SOURCE_PROOF_ORIGIN_COLUMNS) limit 7 {
+      long row = 0;
+      while (row < plan.proofCount) limit MAX_SOURCE_PROOFS {
+        long cell = column * MAX_SOURCE_PROOFS + row;
+        if (column < SOURCE_PROOF_COLUMNS) {
+          set(rows, cell, staged[cell]);
+        } else {
+          set(origins, cell - SOURCE_PROOF_ROWS, staged[cell]);
+        }
+
+        row += 1;
+      }
+
+      column += 1;
+    }
+
+    long copied = 0;
+    while (copied < plan.nameBytes) limit SOURCE_PROOF_NAMES {
+      setByte(output, copied, names[copied]);
+      copied += 1;
+    }
+  }
+
+  /// Binds claims in declaration order against the selected callable names.
+  /// Names must be unique. Multiple claims may refer to the same subject.
   public SourceClassicalProofPlan materializeSourceClassicalProofs(
     borrow utf8 source,
     long callableCount,
@@ -271,383 +617,67 @@ classical class SourceClassicalProofs {
     assert(bufferLength(proofRows) == SOURCE_PROOF_ROWS);
     assert(bufferLength(proofOrigins) == SOURCE_PROOF_ORIGIN_ROWS);
 
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long id = functionNameIds[callable];
-      if (id < 0) {
-        return new SourceClassicalProofPlan(0, 0, false);
-      }
-
-      if (id < stringCount) {} else {
-        return new SourceClassicalProofPlan(0, 0, false);
-      }
-
-      long callableNameStart = stringStarts[id];
-      long length = stringLengths[id];
-      if (callableNameStart < 0) {
-        return new SourceClassicalProofPlan(0, 0, false);
-      }
-
-      if (length < 1) {
-        return new SourceClassicalProofPlan(0, 0, false);
-      }
-
-      if (MAX_FUNCTION_NAME_BYTES < length) {
-        return new SourceClassicalProofPlan(0, 0, false);
-      }
-
-      if (stringBytes - length < callableNameStart) {
-        return new SourceClassicalProofPlan(0, 0, false);
-      }
-
-      long nameByte = 0;
-      while (nameByte < length) limit MAX_FUNCTION_NAME_BYTES {
-        long nameValue = strings[callableNameStart + nameByte];
-        if (nameValue < 1) {
-          return new SourceClassicalProofPlan(0, 0, false);
-        }
-
-        if (MAX_ASCII < nameValue) {
-          return new SourceClassicalProofPlan(0, 0, false);
-        }
-
-        nameByte += 1;
-      }
-
-      long effect = callableEffects[callable];
-      if (effect != 0) {
-        if (effect != MEMBER_REV) {
-          if (effect != MEMBER_ENTRY) {
-            return new SourceClassicalProofPlan(0, 0, false);
-          }
-        }
-      }
-
-      callable += 1;
-    }
-
-    region scratch = new region(
-      /* bytes= */ SCRATCH_BYTES,
-      /* allocations= */ SCRATCH_ALLOCATIONS
-    );
+    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 9);
     words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
     words starts = allocate(scratch, MAX_COMPILER_TOKENS);
     words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
-    words moduleRange = allocate(scratch, MODULE_NAME_COLUMNS);
-    words proofStarts = allocate(scratch, MAX_SOURCE_PROOFS);
-    words proofEnds = allocate(scratch, MAX_SOURCE_PROOFS);
+    words moduleRange = allocate(scratch, 2);
     words staged = allocate(scratch, STAGED_ROWS);
     words declared = allocate(scratch, MAX_CALLABLES);
-    words localNameStarts = allocate(scratch, MAX_CALLABLES);
-    words localNameLengths = allocate(scratch, MAX_CALLABLES);
+    words localStarts = allocate(scratch, MAX_CALLABLES);
+    words localLengths = allocate(scratch, MAX_CALLABLES);
     bytes names = allocateBytes(scratch, SOURCE_PROOF_NAMES);
+
     long count = scanSemanticTokens(source, kinds, starts, lengths);
-    boolean valid = 0 < count;
-    long body = -1;
-    if (valid) {
-      body = moduleBodyStart(source, kinds, starts, lengths, moduleRange, count);
-      valid = -1 < body;
-    }
-
-    if (valid) {
-      valid = classPrefixValid(source, kinds, starts, lengths, body, count);
-    }
-
-    callable = 0;
-    while (valid) limit 1 {
-      while (callable < callableCount) limit MAX_CALLABLES {
-        long nameId = functionNameIds[callable];
-        long qualifiedStart = stringStarts[nameId];
-        long qualifiedLength = stringLengths[nameId];
-        long localStart = qualifiedStart;
-        long qualifierByte = 0;
-        while (qualifierByte + 1 < qualifiedLength) limit MAX_FUNCTION_NAME_BYTES {
-          if (strings[qualifiedStart + qualifierByte] == PUNCTUATION_COLON) {
-            if (strings[qualifiedStart + qualifierByte + 1] == PUNCTUATION_COLON) {
-              localStart = qualifiedStart + qualifierByte + QUALIFIER_BYTES;
-            }
-          }
-
-          qualifierByte += 1;
-        }
-
-        if (qualifiedStart < localStart) {
-          long qualifierLength = localStart - qualifiedStart - QUALIFIER_BYTES;
-          if (qualifierLength != moduleRange[1]) {
-            valid = false;
-            break;
-          }
-
-          if (qualifierLength < 1) {
-            valid = false;
-            break;
-          }
-
-          qualifierByte = 0;
-          while (qualifierByte < qualifierLength) limit MAX_QUALIFIED_NAME_BYTES {
-            if (
-              utf8Scalar(source, moduleRange[0] + qualifierByte) != strings[qualifiedStart
-                + qualifierByte]
-            ) {
-              valid = false;
-            }
-
-            qualifierByte += 1;
-          }
-        }
-
-        set(localNameStarts, callable, localStart);
-        set(localNameLengths, callable, qualifiedStart + qualifiedLength - localStart);
-        callable += 1;
-      }
-
-      break;
-    }
-
-    long cursor = body + CLASS_PREFIX_TOKENS;
-    long proofCount = 0;
-    boolean closed = false;
-    while (valid) limit MAX_COMPILER_TOKENS {
-      if (cursor < count) {} else {
-        valid = false;
-        break;
-      }
-
-      if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
-        closed = cursor + 1 == count;
-        break;
-      }
-
-      SourceMemberFront front = sourceMemberFront(
-        source,
-        kinds,
-        starts,
-        lengths,
-        count,
-        cursor
-      );
-      if (front.valid == false) {
-        valid = false;
-        break;
-      }
-
-      if (front.kind == TOKEN_THEOREM) {
-        if (proofCount == MAX_SOURCE_PROOFS) {
-          valid = false;
-          break;
-        }
-
-        set(proofStarts, proofCount, front.nameToken - THEOREM_NAME);
-        set(proofEnds, proofCount, front.nextToken);
-        long originStart = starts[cursor];
-        long finalToken = front.nextToken - 1;
-        long originLength = starts[finalToken] + lengths[finalToken] - originStart;
-        set(staged, SOURCE_PROOF_ROWS + proofCount, originStart);
-        set(
+    long first = firstMember(source, kinds, starts, lengths, moduleRange, count);
+    SourceClassicalProofPlan result = rejected();
+    if (-1 < first) {
+      if (
+        indexSubjects(
+          source,
+          moduleRange,
+          callableCount,
+          callableEffects,
+          strings,
+          stringBytes,
+          stringCount,
+          stringStarts,
+          stringLengths,
+          functionNameIds,
+          localStarts,
+          localLengths
+        )
+      ) {
+        result = bindMembers(
+          source,
+          count,
+          first,
+          kinds,
+          starts,
+          lengths,
+          callableCount,
+          callableEffects,
+          strings,
+          localStarts,
+          localLengths,
+          declared,
+          constantNames,
+          constantRows,
           staged,
-          SOURCE_PROOF_ROWS + SOURCE_PROOF_ORIGIN_LENGTH_ROW + proofCount,
-          originLength
+          names
         );
-        proofCount += 1;
       }
-
-      if (front.kind == 0) {
-        long declaredSubject = subjectCallable(
-          source,
-          front.nameToken,
-          callableCount,
-          starts,
-          lengths,
-          strings,
-          localNameStarts,
-          localNameLengths
-        );
-        if (-1 < declaredSubject) {
-          if (declared[declaredSubject] != 0) {
-            valid = false;
-            break;
-          }
-
-          if (front.effects != callableEffects[declaredSubject]) {
-            valid = false;
-            break;
-          }
-
-          set(declared, declaredSubject, 1);
-        }
-      }
-
-      cursor = front.nextToken;
     }
 
-    if (closed == false) {
-      valid = false;
-    }
-
-    callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      if (declared[callable] != 1) {
-        valid = false;
-      }
-
-      callable += 1;
-    }
-
-    long proof = 0;
-    long nameBytes = 0;
-    while (valid) limit 1 {
-      while (proof < proofCount) limit MAX_SOURCE_PROOFS {
-        long start = proofStarts[proof];
-        long nameLength = lengths[start + THEOREM_NAME];
-        if (nameLength < 1) {
-          valid = false;
-          break;
-        }
-
-        if (MAX_QUALIFIED_NAME_BYTES < nameLength) {
-          valid = false;
-          break;
-        }
-
-        long subject = subjectCallable(
-          source,
-          start + THEOREM_SUBJECT,
-          callableCount,
-          starts,
-          lengths,
-          strings,
-          localNameStarts,
-          localNameLengths
-        );
-        if (subject < 0) {
-          valid = false;
-          break;
-        }
-
-        long rule = 0;
-        long argument = -1;
-        long ruleWord = sourceTokenCode(source, starts, lengths, start + THEOREM_RULE);
-        if (ruleWord == TOKEN_INVERSE) {
-          rule = PROOF_GENERATED_INVERSE;
-          if (callableEffects[subject] != MEMBER_REV) {
-            valid = false;
-          }
-        } else {
-          if (ruleWord == TOKEN_STEPS) {
-            rule = PROOF_STATIC_STEP_BOUND;
-            ExpressionValue bound = evaluateScalarExpressionWithProducts(
-              source,
-              starts,
-              lengths,
-              /* firstDeclaration= */ 0,
-              /* memberStart= */ 0,
-              start + THEOREM_BOUND,
-              proofEnds[proof] - THEOREM_TRAILER_TOKENS,
-              constantNames,
-              constantRows
-            );
-            valid = bound.valid;
-            if (bound.signed == false) {
-              valid = false;
-            }
-
-            if (bound.value < 1) {
-              valid = false;
-            }
-
-            argument = bound.value;
-          } else {
-            valid = false;
-          }
-        }
-
-        if (valid == false) {
-          break;
-        }
-
-        long copied = 0;
-        while (copied < nameLength) limit MAX_QUALIFIED_NAME_BYTES {
-          long value = utf8Scalar(source, starts[start + THEOREM_NAME] + copied);
-          if (MAX_ASCII < value) {
-            valid = false;
-            break;
-          }
-
-          setByte(names, nameBytes + copied, value);
-          copied += 1;
-        }
-
-        long earlier = 0;
-        while (earlier < proof) limit MAX_SOURCE_PROOFS {
-          if (staged[SOURCE_PROOF_LENGTH_ROW + earlier] == nameLength) {
-            if (sameProofName(names, staged[earlier], nameBytes, nameLength)) {
-              valid = false;
-            }
-          }
-
-          earlier += 1;
-        }
-
-        set(staged, proof, nameBytes);
-        set(staged, SOURCE_PROOF_LENGTH_ROW + proof, nameLength);
-        set(staged, SOURCE_PROOF_RULE_ROW + proof, rule);
-        set(staged, SOURCE_PROOF_SUBJECT_ROW + proof, subject);
-        set(staged, SOURCE_PROOF_ARGUMENT_ROW + proof, argument);
-        nameBytes += nameLength;
-        proof += 1;
-        if (valid == false) {
-          break;
-        }
-      }
-
-      break;
-    }
-
-    if (valid == false) {
-      proofCount = 0;
-      nameBytes = 0;
-    }
-
-    SourceClassicalProofPlan result = new SourceClassicalProofPlan(proofCount, nameBytes, valid);
-    if (valid) {
-      long column = 0;
-      while (column < SOURCE_PROOF_COLUMNS) limit SOURCE_PROOF_COLUMNS {
-        proof = 0;
-        while (proof < proofCount) limit MAX_SOURCE_PROOFS {
-          long cell = column * MAX_SOURCE_PROOFS + proof;
-          set(proofRows, cell, staged[cell]);
-          proof += 1;
-        }
-
-        column += 1;
-      }
-
-      long originColumn = 0;
-      while (originColumn < SOURCE_PROOF_ORIGIN_COLUMNS) limit SOURCE_PROOF_ORIGIN_COLUMNS {
-        long origin = 0;
-        while (origin < proofCount) limit MAX_SOURCE_PROOFS {
-          long originCell = originColumn * MAX_SOURCE_PROOFS + origin;
-          set(proofOrigins, originCell, staged[SOURCE_PROOF_ROWS + originCell]);
-          origin += 1;
-        }
-
-        originColumn += 1;
-      }
-
-      long publishedNameByte = 0;
-      while (publishedNameByte < nameBytes) limit SOURCE_PROOF_NAMES {
-        setByte(proofNames, publishedNameByte, names[publishedNameByte]);
-        publishedNameByte += 1;
-      }
+    if (result.valid) {
+      publish(result, staged, names, proofRows, proofOrigins, proofNames);
     }
 
     drop(names);
-    drop(localNameLengths);
-    drop(localNameStarts);
+    drop(localLengths);
+    drop(localStarts);
     drop(declared);
     drop(staged);
-    drop(proofEnds);
-    drop(proofStarts);
     drop(moduleRange);
     drop(lengths);
     drop(starts);
@@ -662,17 +692,15 @@ classical class SourceClassicalProofs {
     }
 
     long value = source[offset];
-    if (value < UTF8_CONTINUATION_START) {
+    if (value < 128) {
       return true;
     }
 
-    return UTF8_CONTINUATION_END < value + 1;
+    return 191 < value;
   }
 
-  /// Erases modifier-inclusive, source-relative claim ranges only after full preflight.
-  /// The caller retains the bound semantic claims and keeps this projection private.
-  /// This operation does not parse source or certify any claim against primitive code.
-  /// Empty origin windows preserve the entire buffer. Inactive bytes never change.
+  /// Erases only complete claim ranges. Preserve every byte coordinate and
+  /// line ending so the body pass can still use the original source spans.
   public boolean projectSourceClaimOrigins(
     long sourceLength,
     long proofCount,
@@ -712,10 +740,6 @@ classical class SourceClassicalProofs {
         return false;
       }
 
-      if (sourceLength < start) {
-        return false;
-      }
-
       if (length < 1) {
         return false;
       }
@@ -737,23 +761,24 @@ classical class SourceClassicalProofs {
       proof += 1;
     }
 
-    long erasedProof = 0;
-    while (erasedProof < proofCount) limit MAX_SOURCE_PROOFS {
-      long cursor = origins[erasedProof];
-      long endByte = cursor + origins[SOURCE_PROOF_ORIGIN_LENGTH_ROW + erasedProof];
-      while (cursor < endByte) limit MAX_SOURCE_BYTES {
+    proof = 0;
+    while (proof < proofCount) limit MAX_SOURCE_PROOFS {
+      long cursor = origins[proof];
+      long last = cursor + origins[SOURCE_PROOF_ORIGIN_LENGTH_ROW + proof];
+      while (cursor < last) limit MAX_SOURCE_BYTES {
         long value = source[cursor];
-        if (value != ASCII_LINE_FEED) {
-          if (value != ASCII_CARRIAGE_RETURN) {
-            setByte(source, cursor, ASCII_SPACE);
+        if (value != 10) {
+          if (value != 13) {
+            setByte(source, cursor, 32);
           }
         }
 
         cursor += 1;
       }
 
-      erasedProof += 1;
+      proof += 1;
     }
+
     return true;
   }
 }

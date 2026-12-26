@@ -211,6 +211,7 @@ classical class ClassicalSourceProductArtifact {
 
     long cursor = 0;
     long inverse = 0;
+    long inserted = 0;
     long index = 0;
     while (index < count) limit 65 {
       long row = functions + 4 + index * DESCRIPTOR_BYTES;
@@ -228,8 +229,16 @@ classical class ClassicalSourceProductArtifact {
 
       // An inserted inverse shifts all later bodies. Rebase the inverse
       // offset even for a stub whose inverse came from the forward file.
-      if (index < generated) {
+      boolean generate = false;
+      if (0 < generated) {
+        if (index < callableCount) {
+          generate = 0 < inverses[MAX_CALLABLES + index];
+        }
+      }
+
+      if (generate) {
         checkGenerated(body, index, inverse, callables, inverses);
+        inserted += 1;
         word(output, row + 8, body.flags + 1);
         word(output, row + 20, cursor);
         word(output, row + 24, body.forwardBytes);
@@ -254,6 +263,7 @@ classical class ClassicalSourceProductArtifact {
       index += 1;
     }
 
+    assert(inserted == generated);
     return cursor;
   }
 
@@ -310,13 +320,13 @@ classical class ClassicalSourceProductArtifact {
     // The verifier checks directory order and code windows. Require the
     // six forward sections so an earlier proof table cannot disappear.
     assert(forwardArtifactLength < ARTIFACT_BYTES + 1);
-    assert(verifyArtifact(forwardArtifact, forwardArtifactLength) == 1);
+    assert(verifyLinkedArtifact(forwardArtifact, forwardArtifactLength) == 1);
     assert(readUnsigned(forwardArtifact, 24, 4) == 6);
     assert(0 < callableCount);
     assert(callableCount < MAX_CALLABLES + 1);
     assert(-1 < reversibleCallableCount);
     if (0 < reversibleCallableCount) {
-      assert(reversibleCallableCount == callableCount);
+      assert(reversibleCallableCount < callableCount + 1);
       assert(bufferLength(callableRows) == CALLABLE_ROWS);
       assert(bufferLength(inverseRows) == INVERSE_ROWS);
       assert(bufferLength(inverseCode) == MAX_CODE_BYTES);

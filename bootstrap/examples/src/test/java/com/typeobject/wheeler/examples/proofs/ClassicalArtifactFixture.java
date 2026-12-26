@@ -94,6 +94,8 @@ final class ClassicalArtifactFixture {
         import wheeler.compiler.closure.generated_inverse_products;
         import wheeler.compiler.closure.source_classical_proofs;
         import wheeler.compiler.closure.source_product_artifact;
+        import wheeler.compiler.source_member_modifiers;
+
         classical class ArtifactDriver {
           const long ARTIFACT_BYTES = %d;
           const long SENTINEL = %d;
@@ -104,9 +106,9 @@ final class ClassicalArtifactFixture {
           const long CODE_BYTES = 262144;
           const long IDENTITY_BYTES = 32;
           const long FORWARD_BYTES = %d;
-          const long ARENA_BYTES = (CALLABLES * (CALLABLE_COLUMNS + INVERSE_COLUMNS)
+          const long ARENA_BYTES = (CALLABLES * (CALLABLE_COLUMNS + INVERSE_COLUMNS + 1)
             + SOURCE_PROOF_ROWS) * WORD_BYTES + FORWARD_BYTES + CODE_BYTES + IDENTITY_BYTES;
-          const long WORD_TABLES = 3;
+          const long WORD_TABLES = 4;
           const long BYTE_TABLES = 3;
           const long ALLOCATIONS = WORD_TABLES + BYTE_TABLES;
           state long prepared = 0;
@@ -121,6 +123,7 @@ final class ClassicalArtifactFixture {
             region arena = new region(ARENA_BYTES, ALLOCATIONS);
             bytes forwardCode = allocateBytes(arena, FORWARD_BYTES);
             words callables = allocate(arena, CALLABLES * CALLABLE_COLUMNS);
+            words effects = allocate(arena, CALLABLES);
             words inverses = allocate(arena, CALLABLES * INVERSE_COLUMNS);
             bytes inverseCode = allocateBytes(arena, CODE_BYTES);
             words proofs = allocate(arena, SOURCE_PROOF_ROWS);
@@ -150,8 +153,14 @@ final class ClassicalArtifactFixture {
             long generatedCount = %d;
             long artifactBytes = %d;
             if (0 < generatedCount) {
+              long row = 0;
+              while (row < generatedCount) limit CALLABLES {
+                set(effects, row, MEMBER_REV);
+                row += 1;
+              }
+
               GeneratedInversePlan inverse = materializeGeneratedInverseCompositionProducts(
-                generatedCount, callables, forwardCode, FORWARD_BYTES, inverses, inverseCode
+                generatedCount, effects, callables, forwardCode, FORWARD_BYTES, inverses, inverseCode
               );
               assert(inverse.valid);
             }
@@ -174,6 +183,7 @@ final class ClassicalArtifactFixture {
             drop(proofs);
             drop(inverseCode);
             drop(inverses);
+            drop(effects);
             drop(callables);
             drop(forwardCode);
             drop(arena);

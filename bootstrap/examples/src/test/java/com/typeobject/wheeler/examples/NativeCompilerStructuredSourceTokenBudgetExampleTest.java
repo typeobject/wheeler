@@ -54,6 +54,20 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsSourceDirectionsAndDescriptorsWithinTheScannerAndFrameLimits() throws Exception {
+    String source = "compiler/closure/products/source/";
+    checkFrames(
+        "compiler/closure/emission/SourceModuleProductArtifact.w",
+        "compiler/closure/emission/SourceProductArtifact.w",
+        source + "proofs/SourceClassicalCoverage.w",
+        source + "proofs/SourceClassicalProofs.w",
+        source + "coordinates/SourceGeneratedInverseProofs.w",
+        source + "coordinates/ReversibleResultComposition.w",
+        source + "coordinates/GeneratedInverseProducts.w",
+        source + "coordinates/StructuredArtifactDirections.w");
+  }
+
+  @Test
   void keepsTheBootstrapCoreWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames("compiler/Core.w");
   }

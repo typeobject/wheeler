@@ -49,8 +49,11 @@ canonical bootstrap module manifest in that order. The compiler checks the
 `compiler` tool target, source identities and graph before it emits a qualified
 root executable. This entry accepts local scalar constants and calls to local
 dependencies with primitive signatures and supported structured bodies. The
-root owns the entry, globals and claims. External dependencies and nominal
-layouts still need product linking.
+root owns the entry and globals. A dependency can declare ordinary functions,
+reversible helpers and claims together. The linker qualifies each dependency
+claim and binds its subject to the final function. Root claims keep their
+source names. External dependencies and nominal layouts still need product
+linking.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.
@@ -70,10 +73,11 @@ bounds, not language arity rules.
 
 Counted archive compilation accepts the shared front's empty module qualifier
 for a class-only source. Callable and claim names remain bare, with no injected
-module declaration. Named sources keep their qualified names. The current native
-verifier accepts 24 final functions, including a library's synthetic entry, even
-though source staging admits 64 callable rows. Block comments use the scanner's
-existing 262,144-byte input bound. Source-product windows remain 32,768 bytes.
+module declaration. Named sources keep their qualified names. A module has room
+for 64 descriptors, including imported stubs and a library's synthetic entry.
+The compiler checks serialized descriptors directly. The interpreter still
+loads at most 24 functions. Block comments use the scanner's 262,144-byte
+input limit. Source-product windows remain 32,768 bytes.
 
 The bounded helper compiler can assign a signed call result to its existing
 class-state slot. These calls admit zero through seven signed arguments. A prior

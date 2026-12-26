@@ -66,6 +66,38 @@ final class NativeCompilerProductFixtures {
     return fixture("demo.calls", "src/Root.w", "calls.root", "src", sources);
   }
 
+  static Fixture executableProofs(String lastClaim) throws Exception {
+    Map<String, byte[]> sources = new LinkedHashMap<>();
+    sources.put("src/Leaf.w", bytes("""
+        module calls.leaf;
+        classical class Leaf {
+          public long answer() { return 42; }
+          theorem Limit proves steps(answer, 8);
+          theorem Leaf proves steps(answer, 9);
+        }
+        """));
+    sources.put("src/Middle.w", bytes("""
+        module calls.middle;
+        import calls.leaf;
+        classical class Middle {
+          private rev void tick() {}
+          public long read() { return answer(); }
+          theorem Limit proves inverse(tick);
+        }
+        """));
+    sources.put("src/Root.w", bytes("""
+        module calls.root;
+        import calls.middle;
+        classical class Root {
+          state long outcome = 0;
+          entry void main() { outcome = read(); }
+          private long local() { return 7; }
+          %s
+        }
+        """.formatted(lastClaim)));
+    return fixture("demo.claims", "src/Root.w", "calls.root", "src", sources);
+  }
+
   static Fixture executableCallChain(int depth) throws Exception {
     Map<String, byte[]> sources = new LinkedHashMap<>();
     for (int index = 0; index < depth; index++) {

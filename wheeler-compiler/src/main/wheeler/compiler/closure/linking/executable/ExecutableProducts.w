@@ -3,6 +3,7 @@
 module wheeler.compiler.closure.executable_products;
 
 import wheeler.compiler.closure.canonical_product_emitter;
+import wheeler.compiler.closure.classical_proof_products;
 import wheeler.compiler.closure.compiled_function_names;
 import wheeler.compiler.closure.compiled_function_products;
 import wheeler.compiler.closure.compiled_global_products;
@@ -14,6 +15,7 @@ import wheeler.compiler.closure.linked_container;
 import wheeler.compiler.closure.linked_instruction_code;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.compiler_program_limits;
+import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.type_codes;
 import wheeler.core.encoding.binary;
 
@@ -158,10 +160,73 @@ classical class ExecutableProducts {
     return new BodyEnds(before.instructions + prefix.instructionCount, codeBytes, typeCount);
   }
 
-  /// Links a private module artifact. All referenced dependency functions
-  /// already have final IDs. Only the root may carry globals and claims.
+  private record NameWindow(long count, long bytesUsed) {}
+
+  // A dependency's local artifact has bare proof names. Append qualified
+  // copies so another use of the same string keeps its original spelling.
+  private NameWindow qualifyProofs(
+    borrow byteview archive,
+    long moduleStart,
+    long moduleLength,
+    long first,
+    long end,
+    borrow mut words proofs,
+    NameWindow before,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut bytes names
+  ) {
+    assert(-1 < moduleStart);
+    assert(0 < moduleLength);
+    assert(moduleLength < MAX_QUALIFIED_NAME_BYTES + 1);
+    assert(moduleLength < bufferLength(archive) - moduleStart + 1);
+    assert(end - first < MAX_STRINGS - before.count + 1);
+
+    long row = before.count;
+    long cursor = before.bytesUsed;
+    long proof = first;
+    while (proof < end) limit MAX_CLASSICAL_PROOFS {
+      long local = proofs[PROOF_NAME_ROW + proof];
+      assert(-1 < local);
+      assert(local < before.count);
+      long start = starts[local];
+      long size = lengths[local];
+      assert(size < MAX_QUALIFIED_NAME_BYTES + 1);
+      long width = moduleLength + 2 + size;
+      assert(width < MAX_NAME_BYTES - cursor + 1);
+
+      long offset = 0;
+      while (offset < moduleLength) limit MAX_QUALIFIED_NAME_BYTES {
+        setByte(names, cursor + offset, archive[moduleStart + offset]);
+        offset += 1;
+      }
+
+      setByte(names, cursor + moduleLength, 58);
+      setByte(names, cursor + moduleLength + 1, 58);
+      offset = 0;
+      while (offset < size) limit MAX_QUALIFIED_NAME_BYTES {
+        setByte(names, cursor + moduleLength + 2 + offset, names[start + offset]);
+        offset += 1;
+      }
+
+      set(starts, row, cursor);
+      set(lengths, row, width);
+      set(proofs, PROOF_NAME_ROW + proof, row);
+      cursor += width;
+      row += 1;
+      proof += 1;
+    }
+
+    return new NameWindow(row, cursor);
+  }
+
+  /// Links a private module artifact. All dependency functions already
+  /// have final IDs. Claims follow their subjects in module order.
   public ExecutableWindow appendExecutableProduct(
     ExecutableWindow before,
+    borrow byteview archive,
+    long moduleStart,
+    long moduleLength,
     long owner,
     boolean root,
     long count,
@@ -237,9 +302,11 @@ classical class ExecutableProducts {
       strings.stringCount,
       before.functions,
       count,
-      /* closureProofCount= */ 0,
+      before.proofs,
       proofs
     );
+
+    NameWindow linked = new NameWindow(strings.closureStringCount, nameBytes);
     ModuleManifestProduct manifest = before.root;
     if (root) {
       manifest = readCompiledModuleManifest(artifact, length);
@@ -247,7 +314,18 @@ classical class ExecutableProducts {
       assert(manifest.entryFunction < count);
     } else {
       assert(globalCount == 0);
-      assert(proofCount == 0);
+      linked = qualifyProofs(
+        archive,
+        moduleStart,
+        moduleLength,
+        before.proofs,
+        proofCount,
+        proofs,
+        linked,
+        starts,
+        lengths,
+        names
+      );
     }
 
     return new ExecutableWindow(
@@ -255,8 +333,8 @@ classical class ExecutableProducts {
       ends.instructions,
       ends.code,
       ends.types,
-      strings.closureStringCount,
-      nameBytes,
+      linked.count,
+      linked.bytesUsed,
       before.sourceBytes + length,
       globalCount,
       proofCount,
