@@ -66,9 +66,9 @@ The module name contains canonical lowercase identifier segments separated by on
 
 `ImportedCallQualifierProducts.w` joins each imported target's callable owner to one canonical module-name product and retains the direct dependency rank. It rejects a rank that names callables from two module owners and stages complete names, starts, lengths, and ranks before publication. Dependency source is absent from the API.
 
-`QualifiedSourceCallProducts.w` recognizes the canonical token shape, rejects malformed dots, colons, whitespace, uppercase segments, missing targets, and duplicate matches, then publishes target rows atomically. It leaves unqualified calls to the ordinary local-first scanner.
+`QualifiedSourceCallProducts.w` walks complete identifier tokens back from `::`. A lowercase suffix of a malformed identifier cannot select a dependency. The two scans share the callable name and arity checks. Both ends of a qualified call must fit the same body. A malformed or excessive call leaves the output untouched and reports zero published rows.
 
-`SourceModuleCallProducts.w` merges qualified and unqualified rows back into exact source order and binds each row to the narrowest statement. Structured compilation uses the merged rows for argument binding, retained-target filtering, typed layout, coordinate planning, stub emission, and stable-identity relocation. `StructuredSourceCoordinates.w` keeps statement and physical-local lookups out of the artifact orchestrator.
+`SourceModuleCallProducts.w` binds each call to the narrowest statement. It merges the two ordered runs in one pass, checking for repeated or decreasing source offsets before publication. Structured compilation uses the merged rows for argument binding, retained-target filtering, typed layout, coordinate planning, stub emission, and stable-identity relocation. `StructuredSourceCoordinates.w` keeps statement and physical-local lookups out of the artifact orchestrator.
 
 ## Plan
 

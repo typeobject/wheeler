@@ -62,6 +62,77 @@ classical class CallableSignatureProducts {
     return -1;
   }
 
+  /// Both scans visit the same names. Leave even a malformed colon prefix
+  /// to the qualified scan so a local name cannot hide a bad qualifier.
+  public long sourceCallKind(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long token,
+    long first,
+    long end
+  ) {
+    if (kinds[token] != 1) {
+      return 0;
+    }
+
+    if (starts[token] < first) {
+      return 0;
+    }
+
+    if (end - 1 < starts[token]) {
+      return 0;
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_PAREN) == false
+    ) {
+      return 0;
+    }
+
+    if (0 < token) {
+      if (punctuationAt(source, kinds, starts, token - 1, PUNCTUATION_COLON)) {
+        return 2;
+      }
+    }
+
+    return 1;
+  }
+
+  /// A later body cannot complete this argument list. Once the outer pair
+  /// closes, count its arguments just like the parameters of a declaration.
+  public long sourceCallArity(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long open,
+    long count,
+    long end
+  ) {
+    long depth = 1;
+    long cursor = open + 1;
+    while (cursor < count) limit MAX_COMPILER_TOKENS {
+      if (end - 1 < starts[cursor]) {
+        return -1;
+      }
+
+      if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_OPEN_PAREN)) {
+        depth += 1;
+      }
+
+      if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_PAREN)) {
+        depth -= 1;
+        if (depth == 0) {
+          return parameterCount(source, kinds, starts, open, cursor);
+        }
+      }
+
+      cursor += 1;
+    }
+
+    return -1;
+  }
+
   /// Identifies one result type and its canonical effect mask.
   public record CallableHeader(
     long resultTypeToken,
