@@ -158,11 +158,17 @@ a separate 256-iteration cap. Local target binding walks the complete qualified
 name using `256 + 2 + 256` bytes, not the bound for one component. Both the module
 qualifier and callable identifier still have independent 256-byte limits.
 
-`SourceAggregateProducts.w` admits enums as nonempty, payload-free variants.
-Enum tags follow lexical case-name order, while ordinary variants keep declaration
-order. Source products retain the 64-aggregate and 128-case bounds. An enum's name
-and each case name fit the 256-byte copied-name limit. Invalid declarations change no caller
-row. This is declaration-product support, not the complete nominal runner.
+`SourceAggregateProducts.w` walks class members and resolves field types after
+all declarations have names. Enums use lexical tag order. Variants use declaration
+order. Fixed arrays share a row by element type and length. A module can have 64
+aggregates, 128 cases and 256 members. Each copied name fits in 256 bytes.
+The counted layout pass validates every child window before appending any row.
+
+`SourceAggregateOperations.w` pairs delimiters and visits expressions as they
+close. In `new Box(slice(values, 0, 2)[1])` the slice comes first, then the
+index, then the constructor. This gives every argument its final owner without
+sorting or copying the operation tables. The frontend still needs to join
+these products to the complete nominal executable.
 
 Imported nominal source writers share checked generated names and declaration
 fragments. A complete temporary type-ID window must fit below its kind tag.

@@ -1,13 +1,74 @@
-//! Replaces aggregate source expressions with primitive frontend placeholders.
+//! Replaces aggregate expressions with scalar placeholders at the same byte offsets.
 
 module wheeler.compiler.closure.aggregate_expression_projection;
+
+import wheeler.compiler.closure.source_aggregate_syntax;
 
 classical class AggregateExpressionProjection {
   private const long MAX_OPERATIONS = 256;
   private const long MAX_SOURCE_BYTES = 32768;
-  private const long OPERATION_ROWS = 2048;
+  private const long OPERATION_ROWS = 8 * MAX_OPERATIONS;
 
-  /// Copies source and replaces each outer aggregate expression with one scalar literal.
+  // Every pair must be disjoint or strictly nested. A crossing would let
+  // one placeholder erase another expression's first or last token.
+  private void requireRanges(long length, long count, borrow mut words rows) {
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long start = rows[1280 + row];
+      long width = rows[1536 + row];
+      assert(0 < width);
+      assert(aggregateWindow(start, width, length));
+
+      long end = start + width;
+      long prior = 0;
+      while (prior < row) limit MAX_OPERATIONS {
+        long left = rows[1280 + prior];
+        long right = left + rows[1536 + prior];
+        if (left == start) {
+          assert(right != end);
+        }
+
+        if (left < end) {
+          if (start < right) {
+            if (left < start) {
+              assert(end < right + 1);
+            }
+
+            if (start < left) {
+              assert(right < end + 1);
+            }
+          }
+        }
+
+        prior += 1;
+      }
+
+      row += 1;
+    }
+  }
+
+  private boolean nested(long row, long count, borrow mut words rows) {
+    long start = rows[1280 + row];
+    long end = start + rows[1536 + row];
+    long other = 0;
+    while (other < count) limit MAX_OPERATIONS {
+      if (other != row) {
+        long left = rows[1280 + other];
+        if (left < start + 1) {
+          if (end < left + rows[1536 + other] + 1) {
+            return true;
+          }
+        }
+      }
+
+      other += 1;
+    }
+
+    return false;
+  }
+
+  /// Copy only after validating the final expression. Preserve line endings
+  /// so diagnostics and later call relocations can use the original source.
   public long writeSourceWithoutAggregateExpressions(
     borrow byteview source,
     long sourceStart,
@@ -16,105 +77,38 @@ classical class AggregateExpressionProjection {
     borrow mut words operationRows,
     borrow mut bytes output
   ) {
-    assert(-1 < sourceStart);
-    assert(-1 < sourceLength);
-    assert(sourceStart < bufferLength(source) + 1);
-    assert(sourceLength < bufferLength(source) - sourceStart + 1);
+    assert(aggregateWindow(sourceStart, sourceLength, bufferLength(source)));
     assert(sourceLength < MAX_SOURCE_BYTES + 1);
-    assert(-1 < operationCount);
-    assert(operationCount < MAX_OPERATIONS + 1);
+    assert(aggregateWindow(0, operationCount, MAX_OPERATIONS));
     assert(bufferLength(operationRows) == OPERATION_ROWS);
     assert(bufferLength(output) == MAX_SOURCE_BYTES);
+    requireRanges(sourceLength, operationCount, operationRows);
 
-    long operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      long start = operationRows[1280 + operation];
-      long length = operationRows[1536 + operation];
-      assert(-1 < start);
-      assert(0 < length);
-      assert(start < sourceLength);
-      assert(length < sourceLength - start + 1);
-      long candidate = 0;
-      while (candidate < operation) limit MAX_OPERATIONS {
-        long candidateStart = operationRows[1280 + candidate];
-        long candidateEnd = candidateStart + operationRows[1536 + candidate];
-        long end = start + length;
-        boolean disjoint = end < candidateStart + 1;
-        if (candidateEnd < start + 1) {
-          disjoint = true;
-        }
-
-        boolean contains = start < candidateStart + 1;
-        if (candidateEnd < end + 1) {} else {
-          contains = false;
-        }
-
-        boolean contained = candidateStart < start + 1;
-        if (end < candidateEnd + 1) {} else {
-          contained = false;
-        }
-
-        boolean nestedShape = disjoint;
-        if (contains) {
-          nestedShape = true;
-        }
-
-        if (contained) {
-          nestedShape = true;
-        }
-
-        assert(nestedShape);
-        boolean duplicate = start == candidateStart;
-        if (end != candidateEnd) {
-          duplicate = false;
-        }
-
-        assert(duplicate == false);
-        candidate += 1;
-      }
-
-      operation += 1;
+    long offset = 0;
+    while (offset < sourceLength) limit MAX_SOURCE_BYTES {
+      setByte(output, offset, source[sourceStart + offset]);
+      offset += 1;
     }
 
-    long sourceByte = 0;
-    while (sourceByte < sourceLength) limit MAX_SOURCE_BYTES {
-      setByte(output, sourceByte, source[sourceStart + sourceByte]);
-      sourceByte += 1;
-    }
-
-    operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      long selectedStart = operationRows[1280 + operation];
-      long selectedEnd = selectedStart + operationRows[1536 + operation];
-      boolean nested = false;
-      long owner = 0;
-      while (owner < operationCount) limit MAX_OPERATIONS {
-        if (owner != operation) {
-          long ownerStart = operationRows[1280 + owner];
-          long ownerEnd = ownerStart + operationRows[1536 + owner];
-          if (ownerStart < selectedStart + 1) {
-            if (selectedEnd < ownerEnd + 1) {
-              nested = true;
-            }
-          }
-        }
-
-        owner += 1;
-      }
-
-      if (nested == false) {
-        setByte(output, selectedStart, 48);
-        long blank = selectedStart + 1;
-        while (blank < selectedEnd) limit MAX_SOURCE_BYTES {
+    long row = 0;
+    while (row < operationCount) limit MAX_OPERATIONS {
+      if (nested(row, operationCount, operationRows) == false) {
+        long start = operationRows[1280 + row];
+        long end = start + operationRows[1536 + row];
+        setByte(output, start, 48);
+        long blank = start + 1;
+        while (blank < end) limit MAX_SOURCE_BYTES {
           if (output[blank] != 10) {
-            setByte(output, blank, 32);
+            if (output[blank] != 13) {
+              setByte(output, blank, 32);
+            }
           }
 
           blank += 1;
         }
       }
 
-      operation += 1;
+      row += 1;
     }
 
     return sourceLength;

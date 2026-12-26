@@ -247,6 +247,18 @@ classical class SourceNominalFronts {
       }
     }
 
+    return casesEnd(source, kinds, starts, lengths, count, start, enumeration);
+  }
+
+  private long casesEnd(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long start,
+    boolean enumeration
+  ) {
     if (
       punctuationAt(source, kinds, starts, start + 2, PUNCTUATION_OPEN_BRACE) == false
     ) {
@@ -269,16 +281,21 @@ classical class SourceNominalFronts {
         return -1;
       }
 
+      // Every earlier case passed caseEnd. A semicolon ends its fields,
+      // so duplicate checking can skip them without parsing their types again.
       long prior = start + 3;
       while (prior < cursor) limit MAX_COMPILER_TOKENS {
         if (sameTokenText(source, starts, lengths, prior + 1, cursor + 1)) {
           return -1;
         }
 
-        prior = caseEnd(source, kinds, starts, lengths, count, prior, enumeration);
-        if (prior < 0) {
-          return -1;
+        while (
+          punctuationAt(source, kinds, starts, prior, PUNCTUATION_SEMICOLON) == false
+        ) limit MAX_COMPILER_TOKENS {
+          prior += 1;
         }
+
+        prior += 1;
       }
 
       cases += 1;

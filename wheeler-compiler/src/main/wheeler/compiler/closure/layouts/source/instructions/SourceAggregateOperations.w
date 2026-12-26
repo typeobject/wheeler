@@ -1,160 +1,519 @@
-//! Indexes bounded aggregate construction and projection source ranges.
+//! Indexes constructors and projections in evaluation order.
 
 module wheeler.compiler.closure.source_aggregate_operations;
 
+import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
+import wheeler.compiler.module_headers;
+import wheeler.compiler.module_linker;
+import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
-import wheeler.lexer.scanner;
 
 classical class SourceAggregateOperations {
-  private const long ARGUMENT_ROWS = 4096;
-  private const long MAX_ARGUMENTS = 1024;
   private const long MAX_OPERATIONS = 256;
-  private const long OPERATION_ROWS = 2048;
+  private const long MAX_ARGUMENTS = 1024;
+  private const long OPERATION_ROWS = 8 * MAX_OPERATIONS;
+  private const long ARGUMENT_ROWS = 4 * MAX_ARGUMENTS;
+  private const long PENDING_ROWS = 2 * MAX_OPERATIONS;
+  private const long SCRATCH_BYTES = 8 * (
+    4 * MAX_COMPILER_TOKENS + OPERATION_ROWS + ARGUMENT_ROWS + PENDING_ROWS
+  );
 
-  /// Reports the exact aggregate syntax-product extent.
+  /// Counts describe the staged prefix. Only a valid plan publishes rows.
   public record SourceAggregateOperationPlan(
     long operationCount,
     long argumentCount,
     boolean valid
   ) {}
 
-  private record StagedArguments(long count, boolean valid) {}
+  // Owner and selector spans use source bytes. The argument walk needs
+  // token indices so it can skip nested groups without rescanning text.
+  private record Operation(
+    long kind,
+    long owner,
+    long ownerLength,
+    long selector,
+    long selectorLength,
+    long start,
+    long open
+  ) {}
 
-  private long closingToken(
+  private Operation absent(long kind) {
+    return new Operation(kind, 0, 0, -1, 0, 0, -1);
+  }
+
+  private long closing(long scalar) {
+    if (scalar == PUNCTUATION_OPEN_PAREN) {
+      return PUNCTUATION_CLOSE_PAREN;
+    }
+
+    if (scalar == PUNCTUATION_OPEN_SQUARE) {
+      return PUNCTUATION_CLOSE_SQUARE;
+    }
+
+    if (scalar == PUNCTUATION_OPEN_BRACE) {
+      return PUNCTUATION_CLOSE_BRACE;
+    }
+
+    return 0;
+  }
+
+  // An unmatched opener points to its parent. Once it closes, replace
+  // that link with the matching token. This one table serves both walks.
+  private boolean pairGroups(
     borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    long open,
-    long tokenCount,
-    long opening,
-    long closing
+    borrow mut words kinds,
+    borrow mut words starts,
+    long count,
+    borrow mut words pairs
   ) {
-    long depth = 0;
-    long token = open;
-    while (token < tokenCount) limit MAX_COMPILER_TOKENS {
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, opening)) {
-        depth += 1;
-      }
+    long top = -1;
+    long token = 0;
+    while (token < count) limit MAX_COMPILER_TOKENS {
+      if (kinds[token] == 3) {
+        long scalar = utf8Scalar(source, starts[token]);
+        if (0 < closing(scalar)) {
+          set(pairs, token, top);
+          top = token;
+        } else {
+          boolean end = scalar == PUNCTUATION_CLOSE_PAREN;
+          if (scalar == PUNCTUATION_CLOSE_SQUARE) {
+            end = true;
+          }
 
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, closing)) {
-        depth -= 1;
-        if (depth == 0) {
-          return token;
+          if (scalar == PUNCTUATION_CLOSE_BRACE) {
+            end = true;
+          }
+
+          if (end) {
+            if (top < 0) {
+              return false;
+            }
+
+            if (closing(utf8Scalar(source, starts[top])) != scalar) {
+              return false;
+            }
+
+            long open = top;
+            top = pairs[open];
+            set(pairs, open, token);
+            set(pairs, token, open);
+          }
         }
       }
 
       token += 1;
+    }
+
+    return top == -1;
+  }
+
+  private long stageArguments(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words pairs,
+    long open,
+    long close,
+    long owner,
+    long first,
+    borrow mut words arguments
+  ) {
+    long start = open + 1;
+    if (start == close) {
+      return first;
+    }
+
+    long row = first;
+    long token = start;
+    while (token < close + 1) limit MAX_COMPILER_TOKENS {
+      if (token < pairs[token]) {
+        token = pairs[token] + 1;
+        continue;
+      }
+
+      boolean end = token == close;
+      if (punctuationAt(source, kinds, starts, token, PUNCTUATION_COMMA)) {
+        end = true;
+      }
+
+      if (end) {
+        if (token == start) {
+          return -1;
+        }
+
+        if (row == MAX_ARGUMENTS) {
+          return -1;
+        }
+
+        set(arguments, row, owner);
+        set(arguments, 1024 + row, row - first);
+        set(arguments, 2048 + row, starts[start]);
+        set(arguments, 3072 + row, starts[token] - starts[start]);
+        row += 1;
+        start = token + 1;
+      }
+
+      token += 1;
+    }
+
+    return row;
+  }
+
+  // A selector belongs to the constructor when followed by its argument
+  // list. Square brackets on the type are part of the owner spelling.
+  private long constructorOpen(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words pairs,
+    long count,
+    long token
+  ) {
+    long word = sourceTokenCode(source, starts, lengths, token);
+    long open = token + 1;
+    if (word == TOKEN_SLICE) {
+      if (open < count) {
+        if (punctuationAt(source, kinds, starts, open, PUNCTUATION_OPEN_PAREN)) {
+          return open;
+        }
+      }
+
+      return 0;
+    }
+
+    if (word != TOKEN_NEW) {
+      return 0;
+    }
+
+    if (count < token + 3) {
+      return -1;
+    }
+
+    if (kinds[open] != 1) {
+      return -1;
+    }
+
+    // The storage lowerer owns region allocation.
+    if (sourceTokenCode(source, starts, lengths, open) == TOKEN_REGION) {
+      return 0;
+    }
+
+    open += 1;
+    if (punctuationAt(source, kinds, starts, open, PUNCTUATION_OPEN_SQUARE)) {
+      open = pairs[open] + 1;
+    } else {
+      if (punctuationAt(source, kinds, starts, open, PUNCTUATION_DOT)) {
+        if (count < open + 3) {
+          return -1;
+        }
+
+        if (kinds[open + 1] != 1) {
+          return -1;
+        }
+
+        open += 2;
+      }
+    }
+
+    if (open < count) {
+      if (punctuationAt(source, kinds, starts, open, PUNCTUATION_OPEN_PAREN)) {
+        return open;
+      }
     }
 
     return -1;
   }
 
-  private StagedArguments stageArguments(
-    borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long firstToken,
-    long closeToken,
-    long ownerOperation,
-    long argumentCount,
-    borrow mut words stagedArguments
+  private Operation constructor(
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    long open
   ) {
-    long argumentStart = firstToken;
-    long argumentIndex = 0;
+    long start = starts[first];
+    if (first + 1 == open) {
+      return new Operation(5, start, lengths[first], -1, 0, start, open);
+    }
+
+    long owner = starts[first + 1];
+    long last = open - 1;
+    if (first + 1 < last) {
+      if (kinds[last] == 1) {
+        return new Operation(
+          2,
+          owner,
+          lengths[first + 1],
+          starts[last],
+          lengths[last],
+          start,
+          open
+        );
+      }
+    }
+
+    long length = starts[last] + lengths[last] - owner;
+    return new Operation(1, owner, length, -1, 0, start, open);
+  }
+
+  // A completed expression can itself own the next projection. Compare
+  // token ends rather than the next opener so trivia does not break a chain.
+  private long ownerStart(
+    long last,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    borrow mut words rows
+  ) {
+    if (last < 0) {
+      return -1;
+    }
+
+    long end = starts[last] + lengths[last];
+    long row = count;
+    while (0 < row) limit MAX_OPERATIONS {
+      row -= 1;
+      long start = rows[1280 + row];
+      long priorEnd = start + rows[1536 + row];
+      if (priorEnd == end) {
+        return start;
+      }
+
+      if (priorEnd < end) {
+        break;
+      }
+    }
+
+    if (kinds[last] == 1) {
+      return starts[last];
+    }
+
+    return -1;
+  }
+
+  private Operation indexAt(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long open,
+    long close,
+    long row,
+    borrow mut words rows
+  ) {
+    if (open == 0) {
+      return absent(-1);
+    }
+
+    // A fixed array declaration or constructor ends its type here.
+    if (close + 1 < count) {
+      if (kinds[close + 1] == 1) {
+        return absent(0);
+      }
+
+      if (punctuationAt(source, kinds, starts, close + 1, PUNCTUATION_OPEN_PAREN)) {
+        return absent(0);
+      }
+    }
+
+    long last = open - 1;
+    long owner = ownerStart(last, kinds, starts, lengths, row, rows);
+    if (owner < 0) {
+      return absent(-1);
+    }
+
+    if (open + 1 == close) {
+      return absent(-1);
+    }
+
+    long length = starts[last] + lengths[last] - owner;
+    long index = starts[open + 1];
+    return new Operation(4, owner, length, index, starts[close] - index, owner, open);
+  }
+
+  private Operation fieldAt(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long token,
+    long row,
+    borrow mut words rows
+  ) {
+    if (token < 2) {
+      return absent(0);
+    }
+
+    if (punctuationAt(source, kinds, starts, token - 1, PUNCTUATION_DOT) == false) {
+      return absent(0);
+    }
+
+    if (token + 1 < count) {
+      if (punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_PAREN)) {
+        return absent(0);
+      }
+    }
+
+    long last = token - 2;
+    long owner = ownerStart(last, kinds, starts, lengths, row, rows);
+    if (owner < 0) {
+      return absent(-1);
+    }
+
+    long length = starts[last] + lengths[last] - owner;
+    return new Operation(3, owner, length, starts[token], lengths[token], owner, -1);
+  }
+
+  private long stage(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words pairs,
+    long token,
+    Operation operation,
+    long row,
+    long first,
+    borrow mut words rows,
+    borrow mut words arguments
+  ) {
+    long end = starts[token] + lengths[token];
+    set(rows, row, operation.kind);
+    set(rows, 256 + row, operation.owner);
+    set(rows, 512 + row, operation.ownerLength);
+    set(rows, 768 + row, operation.selector);
+    set(rows, 1024 + row, operation.selectorLength);
+    set(rows, 1280 + row, operation.start);
+    set(rows, 1536 + row, end - operation.start);
+    set(rows, 1792 + row, first);
+
+    if (operation.open < 0) {
+      return first;
+    }
+
+    long next = stageArguments(
+      source,
+      kinds,
+      starts,
+      pairs,
+      operation.open,
+      token,
+      row,
+      first,
+      arguments
+    );
+    if (operation.kind == 4) {
+      if (next != first + 1) {
+        return -1;
+      }
+    }
+
+    return next;
+  }
+
+  private SourceAggregateOperationPlan operations(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long token,
+    borrow mut words pairs,
+    borrow mut words pending,
+    borrow mut words rows,
+    borrow mut words arguments
+  ) {
     long depth = 0;
-    long token = firstToken;
-    boolean valid = true;
-    while (token < closeToken) limit MAX_COMPILER_TOKENS {
-      boolean separator = false;
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, 40)) {
-        depth += 1;
-      }
-
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, 91)) {
-        depth += 1;
-      }
-
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, 123)) {
-        depth += 1;
-      }
-
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, 41)) {
-        depth -= 1;
-      }
-
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, 93)) {
-        depth -= 1;
-      }
-
-      if (punctuationAt(source, tokenKinds, tokenStarts, token, 125)) {
-        depth -= 1;
-      }
-
-      if (depth < 0) {
-        valid = false;
-      }
-
-      if (depth == 0) {
-        separator = punctuationAt(source, tokenKinds, tokenStarts, token, 44);
-      }
-
-      if (separator) {
-        if (argumentStart == token) {
-          valid = false;
-        } else {
-          if (argumentCount < MAX_ARGUMENTS) {
-            set(stagedArguments, argumentCount, ownerOperation);
-            set(stagedArguments, 1024 + argumentCount, argumentIndex);
-            set(stagedArguments, 2048 + argumentCount, tokenStarts[argumentStart]);
-            set(
-              stagedArguments,
-              3072 + argumentCount,
-              tokenStarts[token] - tokenStarts[argumentStart]
-            );
-            argumentCount += 1;
-            argumentIndex += 1;
-          } else {
-            valid = false;
-          }
+    long row = 0;
+    long argument = 0;
+    while (token < count) limit MAX_COMPILER_TOKENS {
+      Operation operation = absent(0);
+      if (kinds[token] == 1) {
+        long open = constructorOpen(source, kinds, starts, lengths, pairs, count, token);
+        if (open < 0) {
+          return new SourceAggregateOperationPlan(row, argument, false);
         }
 
-        argumentStart = token + 1;
+        if (0 < open) {
+          if (depth == MAX_OPERATIONS) {
+            return new SourceAggregateOperationPlan(row, argument, false);
+          }
+
+          set(pending, depth, token);
+          set(pending, 256 + depth, open);
+          depth += 1;
+        } else {
+          operation = fieldAt(source, kinds, starts, lengths, count, token, row, rows);
+        }
+      } else {
+        if (punctuationAt(source, kinds, starts, token, PUNCTUATION_CLOSE_SQUARE)) {
+          operation = indexAt(
+            source,
+            kinds,
+            starts,
+            lengths,
+            count,
+            pairs[token],
+            token,
+            row,
+            rows
+          );
+        } else {
+          if (0 < depth) {
+            long top = pending[256 + depth - 1];
+            if (token == pairs[top]) {
+              depth -= 1;
+              operation = constructor(kinds, starts, lengths, pending[depth], top);
+            }
+          }
+        }
+      }
+
+      // Closing order is evaluation order. Assign the final row here so
+      // nested argument owners never need a second permutation or a sort.
+      if (operation.kind < 0) {
+        return new SourceAggregateOperationPlan(row, argument, false);
+      }
+
+      if (0 < operation.kind) {
+        if (row == MAX_OPERATIONS) {
+          return new SourceAggregateOperationPlan(row, argument, false);
+        }
+
+        long next = stage(
+          source,
+          kinds,
+          starts,
+          lengths,
+          pairs,
+          token,
+          operation,
+          row,
+          argument,
+          rows,
+          arguments
+        );
+        row += 1;
+        if (next < 0) {
+          return new SourceAggregateOperationPlan(row, argument, false);
+        }
+
+        argument = next;
       }
 
       token += 1;
     }
 
-    if (depth != 0) {
-      valid = false;
-    }
-
-    if (argumentStart < closeToken) {
-      if (argumentCount < MAX_ARGUMENTS) {
-        set(stagedArguments, argumentCount, ownerOperation);
-        set(stagedArguments, 1024 + argumentCount, argumentIndex);
-        set(stagedArguments, 2048 + argumentCount, tokenStarts[argumentStart]);
-        set(
-          stagedArguments,
-          3072 + argumentCount,
-          tokenStarts[closeToken] - tokenStarts[argumentStart]
-        );
-        argumentCount += 1;
-      } else {
-        valid = false;
-      }
-    } else {
-      if (firstToken < closeToken) {
-        valid = false;
-      }
-    }
-
-    return new StagedArguments(argumentCount, valid);
+    return new SourceAggregateOperationPlan(row, argument, depth == 0);
   }
 
-  /// Publishes sorted syntax ranges only after every aggregate expression is framed.
+  /// Publishes only the active columns after every group and argument closes.
   public SourceAggregateOperationPlan materializeSourceAggregateOperations(
     borrow utf8 source,
     borrow mut words operationRows,
@@ -162,508 +521,60 @@ classical class SourceAggregateOperations {
   ) {
     assert(bufferLength(operationRows) == OPERATION_ROWS);
     assert(bufferLength(argumentRows) == ARGUMENT_ROWS);
-    region scratch = new region(/* bytes= */ 198656, /* allocations= */ 8);
-    words tokenKinds = allocate(scratch, MAX_COMPILER_TOKENS);
-    words tokenStarts = allocate(scratch, MAX_COMPILER_TOKENS);
-    words tokenLengths = allocate(scratch, MAX_COMPILER_TOKENS);
-    words stagedRows = allocate(scratch, OPERATION_ROWS);
-    words stagedArguments = allocate(scratch, ARGUMENT_ROWS);
-    words normalizedRows = allocate(scratch, OPERATION_ROWS);
-    words normalizedArguments = allocate(scratch, ARGUMENT_ROWS);
-    words operationOrder = allocate(scratch, MAX_OPERATIONS);
-    boolean valid = true;
-    long tokenCount = 0;
-    ScanResult scanned = scan(source, tokenKinds, tokenStarts, tokenLengths);
-    match (scanned) {
-      case ScanResult.Error(ScanDiagnostic diagnostic) {
-        valid = false;
-        tokenCount = diagnostic.offset - diagnostic.offset;
-      }
-      case ScanResult.Value(long scannedCount) {
-        tokenCount = scannedCount;
+
+    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 7);
+    words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
+    words starts = allocate(scratch, MAX_COMPILER_TOKENS);
+    words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
+    words pairs = allocate(scratch, MAX_COMPILER_TOKENS);
+    words pending = allocate(scratch, PENDING_ROWS);
+    words rows = allocate(scratch, OPERATION_ROWS);
+    words arguments = allocate(scratch, ARGUMENT_ROWS);
+
+    // Module paths contain dots, just like field chains. Skip the header
+    // before indexing the body. Expression fragments have no header.
+    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    long first = 0;
+    if (0 < count) {
+      if (sourceTokenCode(source, starts, lengths, 0) == TOKEN_MODULE) {
+        first = moduleBodyStart(source, kinds, starts, lengths, pending, count);
       }
     }
 
-    long readToken = 0;
-    long semanticCount = 0;
-    while (readToken < tokenCount) limit MAX_COMPILER_TOKENS {
-      long kind = tokenKinds[readToken];
-      if (kind != 4) {
-        if (kind != 5) {
-          set(tokenKinds, semanticCount, kind);
-          set(tokenStarts, semanticCount, tokenStarts[readToken]);
-          set(tokenLengths, semanticCount, tokenLengths[readToken]);
-          semanticCount += 1;
-        }
-      }
-
-      readToken += 1;
-    }
-
-    long operationCount = 0;
-    long argumentCount = 0;
-    long cursor = 0;
-    while (cursor < semanticCount) limit MAX_COMPILER_TOKENS {
-      long wordCode = sourceTokenCode(source, tokenStarts, tokenLengths, cursor);
-      if (wordCode == TOKEN_NEW) {
-        boolean framed = cursor + 2 < semanticCount;
-        long typeStart = 0;
-        long typeLength = 0;
-        long selectorStart = -1;
-        long selectorLength = 0;
-        long open = -1;
-        if (framed) {
-          framed = tokenKinds[cursor + 1] == 1;
-          typeStart = tokenStarts[cursor + 1];
-          typeLength = tokenLengths[cursor + 1];
-          open = cursor + 2;
-        }
-
-        if (framed) {
-          if (punctuationAt(source, tokenKinds, tokenStarts, open, 91)) {
-            long typeClose = closingToken(
-              source,
-              tokenKinds,
-              tokenStarts,
-              open,
-              semanticCount,
-              91,
-              93
-            );
-            if (typeClose < 0) {
-              framed = false;
-            } else {
-              typeLength = tokenStarts[typeClose] + tokenLengths[typeClose] - typeStart;
-              open = typeClose + 1;
-            }
-          }
-        }
-
-        if (framed) {
-          if (punctuationAt(source, tokenKinds, tokenStarts, open, 46)) {
-            if (open + 2 < semanticCount) {
-              if (tokenKinds[open + 1] == 1) {
-                selectorStart = tokenStarts[open + 1];
-                selectorLength = tokenLengths[open + 1];
-                open += 2;
-              } else {
-                framed = false;
-              }
-            } else {
-              framed = false;
-            }
-          }
-        }
-
-        if (framed) {
-          framed = punctuationAt(source, tokenKinds, tokenStarts, open, 40);
-        }
-
-        long constructorClose = -1;
-        if (framed) {
-          constructorClose = closingToken(
+    SourceAggregateOperationPlan plan = new SourceAggregateOperationPlan(0, 0, false);
+    if (-1 < count) {
+      if (-1 < first) {
+        if (pairGroups(source, kinds, starts, count, pairs)) {
+          plan = operations(
             source,
-            tokenKinds,
-            tokenStarts,
-            open,
-            semanticCount,
-            40,
-            41
+            kinds,
+            starts,
+            lengths,
+            count,
+            first,
+            pairs,
+            pending,
+            rows,
+            arguments
           );
-          if (constructorClose < 0) {
-            framed = false;
-          }
         }
-
-        if (framed == false) {
-          valid = false;
-          cursor = semanticCount;
-        } else {
-          if (operationCount < MAX_OPERATIONS) {} else {
-            valid = false;
-            cursor = semanticCount;
-          }
-
-          if (valid) {
-            long operationKind = 1;
-            if (-1 < selectorStart) {
-              operationKind = 2;
-            }
-
-            set(stagedRows, operationCount, operationKind);
-            set(stagedRows, 256 + operationCount, typeStart);
-            set(stagedRows, 512 + operationCount, typeLength);
-            set(stagedRows, 768 + operationCount, selectorStart);
-            set(stagedRows, 1024 + operationCount, selectorLength);
-            set(stagedRows, 1280 + operationCount, tokenStarts[cursor]);
-            set(
-              stagedRows,
-              1536 + operationCount,
-              tokenStarts[constructorClose] + tokenLengths[constructorClose] - tokenStarts[cursor]
-            );
-            set(stagedRows, 1792 + operationCount, argumentCount);
-            StagedArguments constructorArguments = stageArguments(
-              source,
-              tokenKinds,
-              tokenStarts,
-              tokenLengths,
-              open + 1,
-              constructorClose,
-              operationCount,
-              argumentCount,
-              stagedArguments
-            );
-            argumentCount = constructorArguments.count;
-            if (constructorArguments.valid == false) {
-              valid = false;
-            }
-
-            operationCount += 1;
-            cursor += 1;
-          }
-        }
-      } else {
-        if (wordCode == TOKEN_SLICE) {
-          if (cursor + 1 < semanticCount) {
-            if (punctuationAt(source, tokenKinds, tokenStarts, cursor + 1, 40)) {
-              long sliceClose = closingToken(
-                source,
-                tokenKinds,
-                tokenStarts,
-                cursor + 1,
-                semanticCount,
-                40,
-                41
-              );
-              if (sliceClose < 0) {
-                valid = false;
-                cursor = semanticCount;
-              } else {
-                if (operationCount < MAX_OPERATIONS) {} else {
-                  valid = false;
-                  cursor = semanticCount;
-                }
-
-                if (valid) {
-                  set(stagedRows, operationCount, 5);
-                  set(stagedRows, 256 + operationCount, tokenStarts[cursor]);
-                  set(stagedRows, 512 + operationCount, tokenLengths[cursor]);
-                  set(stagedRows, 768 + operationCount, -1);
-                  set(stagedRows, 1280 + operationCount, tokenStarts[cursor]);
-                  set(
-                    stagedRows,
-                    1536 + operationCount,
-                    tokenStarts[sliceClose] + tokenLengths[sliceClose] - tokenStarts[cursor]
-                  );
-                  set(stagedRows, 1792 + operationCount, argumentCount);
-                  StagedArguments sliceArguments = stageArguments(
-                    source,
-                    tokenKinds,
-                    tokenStarts,
-                    tokenLengths,
-                    cursor + 2,
-                    sliceClose,
-                    operationCount,
-                    argumentCount,
-                    stagedArguments
-                  );
-                  argumentCount = sliceArguments.count;
-                  if (sliceArguments.valid == false) {
-                    valid = false;
-                  }
-
-                  operationCount += 1;
-                  cursor += 1;
-                }
-              }
-            }
-          }
-        }
-
-        if (valid) {
-          if (punctuationAt(source, tokenKinds, tokenStarts, cursor, 46)) {
-            if (0 < cursor) {
-              if (cursor + 1 < semanticCount) {
-                if (tokenKinds[cursor - 1] == 1) {
-                  if (tokenKinds[cursor + 1] == 1) {
-                    boolean call = false;
-                    if (cursor + 2 < semanticCount) {
-                      call = punctuationAt(source, tokenKinds, tokenStarts, cursor + 2, 40);
-                    }
-
-                    if (call == false) {
-                      assert(operationCount < MAX_OPERATIONS);
-                      set(stagedRows, operationCount, 3);
-                      set(stagedRows, 256 + operationCount, tokenStarts[cursor - 1]);
-                      set(stagedRows, 512 + operationCount, tokenLengths[cursor - 1]);
-                      set(stagedRows, 768 + operationCount, tokenStarts[cursor + 1]);
-                      set(stagedRows, 1024 + operationCount, tokenLengths[cursor + 1]);
-                      set(stagedRows, 1280 + operationCount, tokenStarts[cursor - 1]);
-                      set(
-                        stagedRows,
-                        1536 + operationCount,
-                        tokenStarts[cursor + 1] + tokenLengths[cursor + 1] - tokenStarts[cursor - 1]
-                      );
-                      set(stagedRows, 1792 + operationCount, argumentCount);
-                      operationCount += 1;
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          if (punctuationAt(source, tokenKinds, tokenStarts, cursor, 91)) {
-            if (0 < cursor) {
-              long indexClose = closingToken(
-                source,
-                tokenKinds,
-                tokenStarts,
-                cursor,
-                semanticCount,
-                91,
-                93
-              );
-              if (indexClose < 0) {
-                valid = false;
-                cursor = semanticCount;
-              } else {
-                long indexedSourceStart = -1;
-                long indexedSourceLength = 0;
-                boolean typeRange = false;
-                if (tokenKinds[cursor - 1] == 1) {
-                  indexedSourceStart = tokenStarts[cursor - 1];
-                  indexedSourceLength = tokenLengths[cursor - 1];
-                  if (indexClose + 1 < semanticCount) {
-                    typeRange = tokenKinds[indexClose + 1] == 1;
-                    if (
-                      punctuationAt(source, tokenKinds, tokenStarts, indexClose + 1, 40)
-                    ) {
-                      typeRange = true;
-                    }
-                  }
-                } else {
-                  if (punctuationAt(source, tokenKinds, tokenStarts, cursor - 1, 41)) {
-                    long postfixMatchCount = 0;
-                    long postfixCandidate = 0;
-                    while (postfixCandidate < operationCount) limit MAX_OPERATIONS {
-                      long postfixStart = stagedRows[1280 + postfixCandidate];
-                      long postfixLength = stagedRows[1536 + postfixCandidate];
-                      if (postfixStart + postfixLength == tokenStarts[cursor]) {
-                        indexedSourceStart = postfixStart;
-                        indexedSourceLength = postfixLength;
-                        postfixMatchCount += 1;
-                      }
-
-                      postfixCandidate += 1;
-                    }
-
-                    if (postfixMatchCount != 1) {
-                      valid = false;
-                    }
-                  }
-                }
-
-                if (-1 < indexedSourceStart) {
-                  if (typeRange == false) {
-                    if (cursor + 1 < indexClose) {
-                      assert(operationCount < MAX_OPERATIONS);
-                      set(stagedRows, operationCount, 4);
-                      set(stagedRows, 256 + operationCount, indexedSourceStart);
-                      set(stagedRows, 512 + operationCount, indexedSourceLength);
-                      set(stagedRows, 768 + operationCount, tokenStarts[cursor + 1]);
-                      set(
-                        stagedRows,
-                        1024 + operationCount,
-                        tokenStarts[indexClose] - tokenStarts[cursor + 1]
-                      );
-                      set(stagedRows, 1280 + operationCount, indexedSourceStart);
-                      set(
-                        stagedRows,
-                        1536 + operationCount,
-                        tokenStarts[indexClose] + tokenLengths[indexClose] - indexedSourceStart
-                      );
-                      set(stagedRows, 1792 + operationCount, argumentCount);
-                      StagedArguments indexArguments = stageArguments(
-                        source,
-                        tokenKinds,
-                        tokenStarts,
-                        tokenLengths,
-                        cursor + 1,
-                        indexClose,
-                        operationCount,
-                        argumentCount,
-                        stagedArguments
-                      );
-                      argumentCount = indexArguments.count;
-                      if (indexArguments.valid == false) {
-                        valid = false;
-                      }
-
-                      operationCount += 1;
-                    } else {
-                      valid = false;
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          cursor += 1;
-        }
-      }
-
-      if (valid == false) {
-        cursor = semanticCount;
       }
     }
 
-    long orderedOperation = 0;
-    while (orderedOperation < operationCount) limit MAX_OPERATIONS {
-      long selectedOperation = -1;
-      long selectedEnd = 0;
-      long selectedStart = 0;
-      long orderingCandidate = 0;
-      while (orderingCandidate < operationCount) limit MAX_OPERATIONS {
-        if (operationOrder[orderingCandidate] == 0) {
-          long candidateStart = stagedRows[1280 + orderingCandidate];
-          long candidateEnd = candidateStart + stagedRows[1536 + orderingCandidate];
-          boolean selectCandidate = selectedOperation < 0;
-          if (-1 < selectedOperation) {
-            if (candidateEnd < selectedEnd) {
-              selectCandidate = true;
-            }
-
-            if (candidateEnd == selectedEnd) {
-              if (selectedStart < candidateStart) {
-                selectCandidate = true;
-              }
-            }
-          }
-
-          if (selectCandidate) {
-            selectedOperation = orderingCandidate;
-            selectedEnd = candidateEnd;
-            selectedStart = candidateStart;
-          }
-        }
-
-        orderingCandidate += 1;
-      }
-
-      if (selectedOperation < 0) {
-        valid = false;
-      } else {
-        set(operationOrder, selectedOperation, orderedOperation + 1);
-        long column = 0;
-        while (column < 8) limit 8 {
-          set(
-            normalizedRows,
-            column * 256 + orderedOperation,
-            stagedRows[column * 256 + selectedOperation]
-          );
-          column += 1;
-        }
-      }
-
-      orderedOperation += 1;
+    drop(pending);
+    drop(pairs);
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+    if (plan.valid) {
+      publishAggregateRows(rows, operationRows, MAX_OPERATIONS, plan.operationCount);
+      publishAggregateRows(arguments, argumentRows, MAX_ARGUMENTS, plan.argumentCount);
+    } else {
+      drop(arguments);
+      drop(rows);
     }
 
-    long normalizedArgumentCount = 0;
-    orderedOperation = 0;
-    while (orderedOperation < operationCount) limit MAX_OPERATIONS {
-      long rawOperation = -1;
-      long rawCandidate = 0;
-      while (rawCandidate < operationCount) limit MAX_OPERATIONS {
-        if (operationOrder[rawCandidate] == orderedOperation + 1) {
-          rawOperation = rawCandidate;
-        }
-
-        rawCandidate += 1;
-      }
-
-      long firstNormalizedArgument = normalizedArgumentCount;
-      long expectedArgumentIndex = 0;
-      long rawArgument = 0;
-      while (rawArgument < argumentCount) limit MAX_ARGUMENTS {
-        if (stagedArguments[rawArgument] == rawOperation) {
-          if (stagedArguments[1024 + rawArgument] != expectedArgumentIndex) {
-            valid = false;
-          }
-
-          set(normalizedArguments, normalizedArgumentCount, orderedOperation);
-          set(
-            normalizedArguments,
-            1024 + normalizedArgumentCount,
-            stagedArguments[1024 + rawArgument]
-          );
-          set(
-            normalizedArguments,
-            2048 + normalizedArgumentCount,
-            stagedArguments[2048 + rawArgument]
-          );
-          set(
-            normalizedArguments,
-            3072 + normalizedArgumentCount,
-            stagedArguments[3072 + rawArgument]
-          );
-          normalizedArgumentCount += 1;
-          expectedArgumentIndex += 1;
-        }
-
-        rawArgument += 1;
-      }
-
-      set(normalizedRows, 1792 + orderedOperation, firstNormalizedArgument);
-      orderedOperation += 1;
-    }
-
-    if (normalizedArgumentCount != argumentCount) {
-      valid = false;
-    }
-
-    if (valid) {
-      long publishedColumn = 0;
-      while (publishedColumn < 8) limit 8 {
-        long operationRow = 0;
-        while (operationRow < operationCount) limit MAX_OPERATIONS {
-          set(
-            operationRows,
-            publishedColumn * MAX_OPERATIONS + operationRow,
-            normalizedRows[publishedColumn * MAX_OPERATIONS + operationRow]
-          );
-          operationRow += 1;
-        }
-
-        publishedColumn += 1;
-      }
-
-      publishedColumn = 0;
-      while (publishedColumn < 4) limit 4 {
-        long argumentRow = 0;
-        while (argumentRow < argumentCount) limit MAX_ARGUMENTS {
-          set(
-            argumentRows,
-            publishedColumn * MAX_ARGUMENTS + argumentRow,
-            normalizedArguments[publishedColumn * MAX_ARGUMENTS + argumentRow]
-          );
-          argumentRow += 1;
-        }
-
-        publishedColumn += 1;
-      }
-    }
-
-    drop(operationOrder);
-    drop(normalizedArguments);
-    drop(normalizedRows);
-    drop(stagedArguments);
-    drop(stagedRows);
-    drop(tokenLengths);
-    drop(tokenStarts);
-    drop(tokenKinds);
     drop(scratch);
-    return new SourceAggregateOperationPlan(operationCount, argumentCount, valid);
+    return plan;
   }
 }

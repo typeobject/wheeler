@@ -102,6 +102,47 @@ final class NativeCompilerSourceAggregateProductsExampleTest {
   }
 
   @Test
+  void skipsHeaderWordsAndSharesArrayDescriptorsAcrossSpellings() throws Exception {
+    String source = """
+        module example.record;
+        classical class Root {
+          public record Node(long value, Maybe next, long[4] values) {}
+          public variant Maybe { case End(); case More(Node node); }
+          private record Pair(boolean ready, Node node, long [ 4 ] other) {}
+        }
+        """;
+    Program reference = new WheelerCompiler().compileLibraryModuleFiles(
+        Map.of("Root.w", source), "example.record");
+    assertEquals(1, reference.arrayTypes().size());
+
+    VirtualMachine machine = machine(source);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertEquals(1, machine.global("productValid"));
+    assertEquals(4, machine.global("aggregateCount"));
+    assertEquals(7, machine.global("memberCount"));
+    assertEquals(8, machine.global("projectedMemberCount"));
+    assertEquals(4, machine.global("arrayLength"));
+    assertEquals(source.indexOf("Node"), machine.global("firstNameStart"));
+  }
+
+  @Test
+  void rejectsMalformedLaterMembersWithoutPublishingEarlierDeclarations() throws Exception {
+    Program product = program();
+    for (String tail : new String[] {"record Valid(long n) {} }", "record Bad(long x, long x) {} }",
+        "variant Bad { case A(long value); case B(); case A(); } }", "record Bad(long[65] x) {} }",
+        "record Bad(long n) {}", "} record Outside(long n) {}"}) {
+      String source = "classical class Root { record Valid(long n) {} " + tail;
+      var machine = new VirtualMachine(product, source.getBytes(StandardCharsets.UTF_8));
+      CompilerMachineRunner.runWithoutRewindHistory(machine);
+
+      assertEquals(0, machine.global("productValid"), tail);
+      assertEquals(91, machine.global("firstNameStart"));
+      assertEquals(73, machine.global("firstMemberOwner"));
+      assertEquals(61, machine.global("firstCaseOwner"));
+    }
+  }
+
+  @Test
   void leavesCallerRowsUntouchedWhenARecordMemberIsMalformed() throws Exception {
     String source = "classical class Root { public record Broken(long) {} }";
     VirtualMachine machine = machine(source);

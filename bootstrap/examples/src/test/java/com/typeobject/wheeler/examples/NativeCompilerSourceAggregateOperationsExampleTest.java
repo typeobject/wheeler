@@ -131,6 +131,54 @@ final class NativeCompilerSourceAggregateOperationsExampleTest {
   }
 
   @Test
+  void closesNestedArgumentsBeforeTheOwnerAndPreservesProjectionSpans() throws Exception {
+    String source = "new Box(slice(values, f(1, 2), 3) /* gap */ [offset]).value";
+    var machine = new VirtualMachine(nestedProgram(), source.getBytes(StandardCharsets.UTF_8), 1);
+    var initial = machine.snapshot();
+    machine.run();
+
+    assertEquals(4, machine.global("operationCount"));
+    assertEquals(5, machine.global("argumentCount"));
+    assertEquals(5, machine.global("firstKind"));
+    assertEquals(4, machine.global("secondKind"));
+    assertEquals("slice(values, f(1, 2), 3)", source.substring(
+        Math.toIntExact(machine.global("secondOwnerStart")),
+        Math.toIntExact(machine.global("secondOwnerEnd"))));
+    assertEquals(0, machine.global("thirdArgumentOwner"));
+    assertEquals('0', machine.global("projectionFirstByte"));
+    assertEquals(' ', machine.global("projectionNestedByte"));
+
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+    assertEquals(initial, machine.snapshot());
+  }
+
+  @Test
+  void ignoresModulePathsAndRegionAllocationWhenIndexingFields() throws Exception {
+    String source = """
+        module example.record;
+        import data.types;
+        classical class Root {
+          long read(Box box) {
+            region arena = new region(32, 1);
+            drop(arena);
+            return box.pair.value;
+          }
+        }
+        """;
+    var machine = new VirtualMachine(nestedProgram(), source.getBytes(StandardCharsets.UTF_8), 1);
+    machine.run();
+
+    assertEquals(2, machine.global("operationCount"));
+    assertEquals(0, machine.global("argumentCount"));
+    assertEquals(3, machine.global("firstKind"));
+    assertEquals(3, machine.global("secondKind"));
+    assertEquals("box.pair", source.substring(Math.toIntExact(machine.global("secondOwnerStart")),
+        Math.toIntExact(machine.global("secondOwnerEnd"))));
+  }
+
+  @Test
   void fixedArrayConstructorBracketsAreNotIndexes() throws Exception {
     String source = "new long[4](1, 2, 3, 4)";
     VirtualMachine machine = new VirtualMachine(nestedProgram(),

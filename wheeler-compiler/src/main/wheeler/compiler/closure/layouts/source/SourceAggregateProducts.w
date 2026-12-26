@@ -1,4 +1,4 @@
-//! Parses source-local record, variant, and enum products before source release.
+//! Indexes record, variant and enum declarations at class member boundaries.
 
 module wheeler.compiler.closure.source_aggregate_products;
 
@@ -6,99 +6,30 @@ import wheeler.compiler.closure.imported_nominal_products;
 import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.closure.source_aggregate_syntax;
 import wheeler.compiler.compiler_token_limits;
+import wheeler.compiler.encoding;
 import wheeler.compiler.keyword_tokens;
-import wheeler.compiler.source_words;
+import wheeler.compiler.module_headers;
+import wheeler.compiler.module_linker;
+import wheeler.compiler.source_member_fronts;
+import wheeler.compiler.source_member_modifiers;
+import wheeler.compiler.source_scalars;
+import wheeler.compiler.source_type_syntax;
 import wheeler.compiler.tokens;
-import wheeler.lexer.scanner;
+import wheeler.compiler.type_codes;
 
 classical class SourceAggregateProducts {
-  private const long AGGREGATE_ROWS = 832;
-  private const long CASE_ROWS = 640;
-  private const long ENUM_CASE_TOKENS = 3;
-  private const long VARIANT_CASE_TOKENS = 5;
-  private const long MAX_NAME_BYTES = 256;
   private const long MAX_AGGREGATES = 64;
   private const long MAX_CASES = 128;
   private const long MAX_MEMBERS = 256;
-  private const long MEMBER_ROWS = 2048;
-  private const long CASE_VISITS = MAX_CASES + 1;
-  private const long CASE_NAME_START = MAX_CASES;
-  private const long CASE_NAME_LENGTH = MAX_CASES * 2;
+  private const long MAX_NAME_BYTES = 256;
+  private const long AGGREGATE_ROWS = 13 * MAX_AGGREGATES;
+  private const long CASE_ROWS = 5 * MAX_CASES;
+  private const long MEMBER_ROWS = 8 * MAX_MEMBERS;
+  private const long SCRATCH_BYTES = (
+    3 * MAX_COMPILER_TOKENS + AGGREGATE_ROWS + CASE_ROWS + MEMBER_ROWS
+  ) * 8;
 
-  private boolean enumNameBefore(
-    borrow utf8 source,
-    long leftStart,
-    long leftLength,
-    long rightStart,
-    long rightLength
-  ) {
-    long shared = leftLength;
-    if (rightLength < shared) {
-      shared = rightLength;
-    }
-
-    long offset = 0;
-    while (offset < shared) limit MAX_NAME_BYTES {
-      long left = utf8Scalar(source, leftStart + offset);
-      long right = utf8Scalar(source, rightStart + offset);
-      if (left < right) {
-        return true;
-      }
-
-      if (right < left) {
-        return false;
-      }
-
-      offset += 1;
-    }
-
-    return leftLength < rightLength;
-  }
-
-  // Enum tags follow lexical case order. Owner and empty member windows stay fixed.
-  private void orderEnumCases(
-    borrow utf8 source,
-    long firstCase,
-    long caseCount,
-    borrow mut words cases
-  ) {
-    long row = firstCase + 1;
-    while (row < caseCount) limit MAX_CASES {
-      long nameStart = cases[CASE_NAME_START + row];
-      long nameLength = cases[CASE_NAME_LENGTH + row];
-      long position = row;
-      boolean moving = true;
-      while (moving) limit MAX_CASES {
-        if (position == firstCase) {
-          moving = false;
-        } else {
-          long prior = position - 1;
-          long priorStart = cases[CASE_NAME_START + prior];
-          long priorLength = cases[CASE_NAME_LENGTH + prior];
-          boolean before = enumNameBefore(
-            source,
-            nameStart,
-            nameLength,
-            priorStart,
-            priorLength
-          );
-          if (before) {
-            set(cases, CASE_NAME_START + position, priorStart);
-            set(cases, CASE_NAME_LENGTH + position, priorLength);
-            position = prior;
-          } else {
-            moving = false;
-          }
-        }
-      }
-
-      set(cases, CASE_NAME_START + position, nameStart);
-      set(cases, CASE_NAME_LENGTH + position, nameLength);
-      row += 1;
-    }
-  }
-
-  /// Reports the exact source-local aggregate, case, and member extents.
+  /// The counts on failure describe private staging. No caller rows changed.
   public record SourceAggregateProductPlan(
     long aggregateCount,
     long caseCount,
@@ -106,7 +37,446 @@ classical class SourceAggregateProducts {
     boolean valid
   ) {}
 
-  /// Publishes canonical aggregate, case, member, and local-type products atomically.
+  private SourceAggregateProductPlan rejected(SourceAggregateProductPlan plan) {
+    return new SourceAggregateProductPlan(
+      plan.aggregateCount,
+      plan.caseCount,
+      plan.memberCount,
+      false
+    );
+  }
+
+  // Only enums sort their cases. Each enum arm has the same owner and an
+  // empty payload, so moving its name moves the complete case identity.
+  private void orderEnumCases(borrow utf8 source, long first, long end, borrow mut words cases) {
+    long row = first + 1;
+    while (row < end) limit MAX_CASES {
+      long start = cases[128 + row];
+      long length = cases[256 + row];
+      long target = row;
+      while (first < target) limit MAX_CASES {
+        long prior = target - 1;
+        if (
+          compareAsciiSlices(source, start, length, cases[128 + prior], cases[256 + prior]) != -1
+        ) {
+          break;
+        }
+
+        set(cases, 128 + target, cases[128 + prior]);
+        set(cases, 256 + target, cases[256 + prior]);
+        target = prior;
+      }
+
+      set(cases, 128 + target, start);
+      set(cases, 256 + target, length);
+      row += 1;
+    }
+  }
+
+  // The member front checked field names, separators and type syntax.
+  // Keep each original byte range, including trivia inside a type. Store
+  // the array length separately so equivalent spellings share a descriptor.
+  private long fields(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long open,
+    long close,
+    long owner,
+    long arm,
+    long row,
+    borrow mut words members
+  ) {
+    long token = open + 1;
+    while (token < close) limit MAX_COMPILER_TOKENS {
+      if (row == MAX_MEMBERS) {
+        return -1;
+      }
+
+      SourceTypeFront type = sourceTypeFront(
+        source,
+        kinds,
+        starts,
+        lengths,
+        close,
+        token,
+        false
+      );
+      assert(type.valid);
+      long name = type.nextToken;
+      long end = starts[name - 1] + lengths[name - 1];
+      if (MAX_NAME_BYTES < lengths[name]) {
+        return -1;
+      }
+
+      long form = 0;
+      if (type.compound) {
+        if (name != token + 4) {
+          return -1;
+        }
+
+        if (
+          punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_SQUARE) == false
+        ) {
+          return -1;
+        }
+
+        long extent = parsedSignedNumber(source, starts, lengths, token + 2);
+        if (MAX_NATIVE_FIXED_ARRAY_LENGTH < extent) {
+          return -1;
+        }
+
+        form = 0 - extent;
+      }
+
+      set(members, row, owner);
+      set(members, 256 + row, arm);
+      set(members, 512 + row, starts[name]);
+      set(members, 768 + row, lengths[name]);
+      set(members, 1024 + row, starts[token]);
+      set(members, 1280 + row, end - starts[token]);
+      set(members, 1536 + row, form);
+      set(members, 1792 + row, type.baseType);
+      row += 1;
+      token = name + 2;
+    }
+
+    return row;
+  }
+
+  private SourceAggregateProductPlan arms(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    SourceMemberFront front,
+    SourceAggregateProductPlan before,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    long row = before.caseCount;
+    long member = before.memberCount;
+    long token = front.nameToken + 2;
+    long end = front.nextToken - 1;
+    while (token < end) limit MAX_COMPILER_TOKENS {
+      if (row == MAX_CASES) {
+        return rejected(before);
+      }
+
+      long name = token + 1;
+      if (MAX_NAME_BYTES < lengths[name]) {
+        return rejected(before);
+      }
+
+      long first = member;
+      if (front.kind == TOKEN_ENUM) {
+        token = name + 2;
+      } else {
+        long close = closingToken(source, kinds, starts, name + 1, end, 40, 41);
+        assert(-1 < close);
+        member = fields(
+          source,
+          kinds,
+          starts,
+          lengths,
+          name + 1,
+          close,
+          before.aggregateCount,
+          row,
+          first,
+          members
+        );
+        if (member < 0) {
+          return rejected(before);
+        }
+
+        token = close + 2;
+      }
+
+      set(cases, row, before.aggregateCount);
+      set(cases, 128 + row, starts[name]);
+      set(cases, 256 + row, lengths[name]);
+      set(cases, 384 + row, first);
+      set(cases, 512 + row, member - first);
+      row += 1;
+    }
+
+    if (front.kind == TOKEN_ENUM) {
+      orderEnumCases(source, before.caseCount, row, cases);
+    }
+
+    return new SourceAggregateProductPlan(before.aggregateCount + 1, row, member, true);
+  }
+
+  private long localRow(
+    borrow utf8 source,
+    long start,
+    long length,
+    long count,
+    borrow mut words aggregates
+  ) {
+    return aggregateNameRow(
+      source,
+      start,
+      length,
+      aggregates,
+      MAX_AGGREGATES,
+      MAX_AGGREGATES,
+      0,
+      count
+    );
+  }
+
+  private SourceAggregateProductPlan declaration(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token,
+    SourceMemberFront front,
+    SourceAggregateProductPlan before,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    long row = before.aggregateCount;
+    long name = front.nameToken;
+    if (row == MAX_AGGREGATES) {
+      return rejected(before);
+    }
+
+    if (MAX_NAME_BYTES < lengths[name]) {
+      return rejected(before);
+    }
+
+    if (localRow(source, starts[name], lengths[name], row, aggregates) != -1) {
+      return rejected(before);
+    }
+
+    long kind = 4;
+    SourceAggregateProductPlan after = before;
+    if (front.kind == TOKEN_RECORD) {
+      kind = 1;
+      long next = fields(
+        source,
+        kinds,
+        starts,
+        lengths,
+        name + 1,
+        front.nextToken - 3,
+        row,
+        -1,
+        before.memberCount,
+        members
+      );
+      if (next < 0) {
+        return rejected(before);
+      }
+
+      after = new SourceAggregateProductPlan(row + 1, before.caseCount, next, true);
+    } else {
+      after = arms(source, kinds, starts, lengths, front, before, cases, members);
+      if (after.valid == false) {
+        return after;
+      }
+    }
+
+    MemberModifiers visibility = sourceVisibilityModifiers(
+      source,
+      starts,
+      lengths,
+      token,
+      name
+    );
+    long last = front.nextToken - 1;
+    set(aggregates, row, kind);
+    set(aggregates, 64 + row, starts[name]);
+    set(aggregates, 128 + row, lengths[name]);
+    set(aggregates, 192 + row, before.caseCount);
+    set(aggregates, 256 + row, after.caseCount - before.caseCount);
+    set(aggregates, 320 + row, before.memberCount);
+    set(aggregates, 384 + row, after.memberCount - before.memberCount);
+    if (visibility.exported) {
+      set(aggregates, 448 + row, 1);
+    }
+
+    set(aggregates, 512 + row, starts[token]);
+    set(aggregates, 768 + row, starts[last] + lengths[last]);
+    return after;
+  }
+
+  private SourceAggregateProductPlan declarations(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    SourceAggregateProductPlan plan = new SourceAggregateProductPlan(0, 0, 0, true);
+    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    if (count < 1) {
+      return rejected(plan);
+    }
+
+    // The descriptor columns are still empty. Use the first two cells
+    // for module coordinates and clear them before staging any row.
+    long body = moduleBodyStart(source, kinds, starts, lengths, aggregates, count);
+    set(aggregates, 0, 0);
+    set(aggregates, 1, 0);
+    if (body < 0) {
+      return rejected(plan);
+    }
+
+    if (classPrefixValid(source, kinds, starts, lengths, body, count) == false) {
+      return rejected(plan);
+    }
+
+    // A keyword in a callable body or a module name cannot start a type.
+    long cursor = body + 4;
+    while (cursor < count) limit MAX_COMPILER_TOKENS {
+      if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
+        if (cursor + 1 == count) {
+          return plan;
+        }
+
+        return rejected(plan);
+      }
+
+      SourceMemberFront front = sourceMemberFront(
+        source,
+        kinds,
+        starts,
+        lengths,
+        count,
+        cursor
+      );
+      if (front.valid == false) {
+        return rejected(plan);
+      }
+
+      boolean nominal = front.kind == TOKEN_RECORD;
+      if (front.kind == TOKEN_VARIANT) {
+        nominal = true;
+      }
+
+      if (front.kind == TOKEN_ENUM) {
+        nominal = true;
+      }
+
+      if (nominal) {
+        plan = declaration(
+          source,
+          kinds,
+          starts,
+          lengths,
+          cursor,
+          front,
+          plan,
+          aggregates,
+          cases,
+          members
+        );
+        if (plan.valid == false) {
+          return plan;
+        }
+      }
+
+      cursor = front.nextToken;
+    }
+
+    return rejected(plan);
+  }
+
+  // Structural descriptors follow all named declarations. Their identity
+  // depends on the element and extent, independent of comments and spacing.
+  private long arrayRow(
+    SourceAggregateProductPlan named,
+    long count,
+    long member,
+    borrow mut words aggregates,
+    borrow mut words members
+  ) {
+    long element = members[1792 + member];
+    long extent = 0 - members[1536 + member];
+    long row = named.aggregateCount;
+    while (row < count) limit MAX_AGGREGATES {
+      if (aggregates[640 + row] == element) {
+        if (aggregates[704 + row] == extent) {
+          return row;
+        }
+      }
+
+      row += 1;
+    }
+
+    if (row == MAX_AGGREGATES) {
+      return -1;
+    }
+
+    long start = members[1024 + member];
+    long length = members[1280 + member];
+    if (MAX_NAME_BYTES < length) {
+      return -1;
+    }
+
+    set(aggregates, row, 2);
+    set(aggregates, 64 + row, start);
+    set(aggregates, 128 + row, length);
+    set(aggregates, 192 + row, named.caseCount);
+    set(aggregates, 320 + row, named.memberCount);
+    set(aggregates, 512 + row, start);
+    set(aggregates, 640 + row, element);
+    set(aggregates, 704 + row, extent);
+    set(aggregates, 768 + row, start + length);
+    return row;
+  }
+
+  private SourceAggregateProductPlan bindFields(
+    borrow utf8 source,
+    SourceAggregateProductPlan named,
+    borrow mut words aggregates,
+    borrow mut words members
+  ) {
+    long count = named.aggregateCount;
+    long member = 0;
+    while (member < named.memberCount) limit MAX_MEMBERS {
+      long target = -1;
+      if (members[1536 + member] < 0) {
+        target = arrayRow(named, count, member, aggregates, members);
+        if (target == count) {
+          count += 1;
+        }
+      } else {
+        if (members[1792 + member] < 0) {
+          target = localRow(
+            source,
+            members[1024 + member],
+            members[1280 + member],
+            named.aggregateCount,
+            aggregates
+          );
+        } else {
+          member += 1;
+          continue;
+        }
+      }
+
+      if (target < 0) {
+        return rejected(named);
+      }
+
+      set(members, 1536 + member, 1);
+      set(members, 1792 + member, target);
+      member += 1;
+    }
+
+    return new SourceAggregateProductPlan(count, named.caseCount, named.memberCount, true);
+  }
+
+  /// Resolves forward and recursive fields only after the class has closed.
   public SourceAggregateProductPlan materializeSourceAggregateProducts(
     borrow utf8 source,
     borrow mut words aggregateRows,
@@ -116,559 +486,42 @@ classical class SourceAggregateProducts {
     assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
     assert(bufferLength(caseRows) == CASE_ROWS);
     assert(bufferLength(memberRows) == MEMBER_ROWS);
-    region scratch = new region(/* bytes= */ 126464, /* allocations= */ 6);
-    words tokenKinds = allocate(scratch, MAX_COMPILER_TOKENS);
-    words tokenStarts = allocate(scratch, MAX_COMPILER_TOKENS);
-    words tokenLengths = allocate(scratch, MAX_COMPILER_TOKENS);
-    words scratchAggregates = allocate(scratch, AGGREGATE_ROWS);
-    words scratchCases = allocate(scratch, CASE_ROWS);
-    words scratchMembers = allocate(scratch, MEMBER_ROWS);
 
-    boolean valid = true;
-    long tokenCount = 0;
-    ScanResult scanned = scan(source, tokenKinds, tokenStarts, tokenLengths);
-    match (scanned) {
-      case ScanResult.Error(ScanDiagnostic diagnostic) {
-        valid = false;
-        tokenCount = diagnostic.offset - diagnostic.offset;
-      }
-      case ScanResult.Value(long scannedCount) {
-        tokenCount = scannedCount;
-      }
+    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 6);
+    words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
+    words starts = allocate(scratch, MAX_COMPILER_TOKENS);
+    words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
+    words aggregates = allocate(scratch, AGGREGATE_ROWS);
+    words cases = allocate(scratch, CASE_ROWS);
+    words members = allocate(scratch, MEMBER_ROWS);
+    SourceAggregateProductPlan plan = declarations(
+      source,
+      kinds,
+      starts,
+      lengths,
+      aggregates,
+      cases,
+      members
+    );
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+
+    if (plan.valid) {
+      plan = bindFields(source, plan, aggregates, members);
     }
 
-    long readToken = 0;
-    long semanticCount = 0;
-    while (readToken < tokenCount) limit MAX_COMPILER_TOKENS {
-      long kind = tokenKinds[readToken];
-      if (kind != 4) {
-        if (kind != 5) {
-          set(tokenKinds, semanticCount, kind);
-          set(tokenStarts, semanticCount, tokenStarts[readToken]);
-          set(tokenLengths, semanticCount, tokenLengths[readToken]);
-          semanticCount += 1;
-        }
-      }
-
-      readToken += 1;
+    if (plan.valid) {
+      publishAggregateRows(aggregates, aggregateRows, MAX_AGGREGATES, plan.aggregateCount);
+      publishAggregateRows(cases, caseRows, MAX_CASES, plan.caseCount);
+      publishAggregateRows(members, memberRows, MAX_MEMBERS, plan.memberCount);
+    } else {
+      drop(members);
+      drop(cases);
+      drop(aggregates);
     }
 
-    long aggregateCount = 0;
-    long caseCount = 0;
-    long memberCount = 0;
-    long cursor = 0;
-    while (cursor < semanticCount) limit MAX_COMPILER_TOKENS {
-      long declarationKind = sourceTokenCode(source, tokenStarts, tokenLengths, cursor);
-      if (declarationKind == TOKEN_RECORD) {
-        boolean recordValid = aggregateCount < MAX_AGGREGATES;
-        if (semanticCount < cursor + 6) {
-          recordValid = false;
-        }
-
-        if (recordValid) {
-          if (tokenKinds[cursor + 1] != 1) {
-            recordValid = false;
-          }
-
-          if (punctuation(source, tokenKinds, tokenStarts, cursor + 2, 40) == false) {
-            recordValid = false;
-          }
-        }
-
-        long recordClose = -1;
-        if (recordValid) {
-          recordClose = closingToken(
-            source,
-            tokenKinds,
-            tokenStarts,
-            cursor + 2,
-            semanticCount,
-            40,
-            41
-          );
-          if (recordClose < 0) {
-            recordValid = false;
-          }
-        }
-
-        if (recordValid) {
-          if (semanticCount < recordClose + 3) {
-            recordValid = false;
-          } else {
-            if (
-              punctuation(source, tokenKinds, tokenStarts, recordClose + 1, 123) == false
-            ) {
-              recordValid = false;
-            }
-
-            if (
-              punctuation(source, tokenKinds, tokenStarts, recordClose + 2, 125) == false
-            ) {
-              recordValid = false;
-            }
-          }
-        }
-
-        long recordNameStart = 0;
-        long recordNameLength = 0;
-        if (recordValid) {
-          recordNameStart = tokenStarts[cursor + 1];
-          recordNameLength = tokenLengths[cursor + 1];
-          if (
-            duplicateAggregateName(
-              source,
-              recordNameStart,
-              recordNameLength,
-              aggregateCount,
-              scratchAggregates
-            )
-          ) {
-            recordValid = false;
-          }
-        }
-
-        long firstRecordMember = memberCount;
-        if (recordValid) {
-          ParsedMembers parsedRecord = parseMembers(
-            source,
-            tokenKinds,
-            tokenStarts,
-            tokenLengths,
-            cursor + 2,
-            recordClose,
-            aggregateCount,
-            /* caseOwner= */ -1,
-            memberCount,
-            scratchMembers
-          );
-          recordValid = parsedRecord.valid;
-          memberCount = parsedRecord.nextMember;
-        }
-
-        if (recordValid) {
-          set(scratchAggregates, aggregateCount, 1);
-          set(scratchAggregates, 64 + aggregateCount, recordNameStart);
-          set(scratchAggregates, 128 + aggregateCount, recordNameLength);
-          set(scratchAggregates, 192 + aggregateCount, caseCount);
-          set(scratchAggregates, 256 + aggregateCount, 0);
-          set(scratchAggregates, 320 + aggregateCount, firstRecordMember);
-          set(scratchAggregates, 384 + aggregateCount, memberCount - firstRecordMember);
-          set(
-            scratchAggregates,
-            448 + aggregateCount,
-            declarationVisibility(source, tokenStarts, tokenLengths, cursor)
-          );
-          set(
-            scratchAggregates,
-            512 + aggregateCount,
-            declarationStart(source, tokenStarts, tokenLengths, cursor)
-          );
-          set(
-            scratchAggregates,
-            768 + aggregateCount,
-            tokenStarts[recordClose + 2] + tokenLengths[recordClose + 2]
-          );
-          aggregateCount += 1;
-          cursor = recordClose + 2;
-        } else {
-          valid = false;
-          cursor = semanticCount;
-        }
-      } else {
-        boolean enumeration = declarationKind == TOKEN_ENUM;
-        boolean variantDeclaration = declarationKind == TOKEN_VARIANT;
-        if (enumeration) {
-          variantDeclaration = true;
-        }
-
-        if (variantDeclaration) {
-          boolean variantValid = aggregateCount < MAX_AGGREGATES;
-          if (semanticCount < cursor + 5) {
-            variantValid = false;
-          }
-
-          if (variantValid) {
-            if (tokenKinds[cursor + 1] != 1) {
-              variantValid = false;
-            }
-
-            if (
-              punctuation(source, tokenKinds, tokenStarts, cursor + 2, 123) == false
-            ) {
-              variantValid = false;
-            }
-          }
-
-          long variantClose = -1;
-          if (variantValid) {
-            variantClose = closingToken(
-              source,
-              tokenKinds,
-              tokenStarts,
-              cursor + 2,
-              semanticCount,
-              123,
-              125
-            );
-            if (variantClose < 0) {
-              variantValid = false;
-            }
-          }
-
-          long variantNameStart = 0;
-          long variantNameLength = 0;
-          if (variantValid) {
-            variantNameStart = tokenStarts[cursor + 1];
-            variantNameLength = tokenLengths[cursor + 1];
-            if (enumeration) {
-              if (MAX_NAME_BYTES < variantNameLength) {
-                variantValid = false;
-              }
-            }
-
-            if (
-              duplicateAggregateName(
-                source,
-                variantNameStart,
-                variantNameLength,
-                aggregateCount,
-                scratchAggregates
-              )
-            ) {
-              variantValid = false;
-            }
-          }
-
-          long firstVariantCase = caseCount;
-          long firstVariantMember = memberCount;
-          long caseCursor = cursor + 3;
-          long minimumCaseTokens = VARIANT_CASE_TOKENS;
-          if (enumeration) {
-            minimumCaseTokens = ENUM_CASE_TOKENS;
-          }
-
-          while (variantValid) limit CASE_VISITS {
-            if (caseCursor == variantClose) {
-              break;
-            }
-
-            if (MAX_CASES < caseCount + 1) {
-              variantValid = false;
-            }
-
-            if (variantClose < caseCursor + minimumCaseTokens) {
-              variantValid = false;
-            }
-
-            if (variantValid) {
-              if (
-                sourceTokenCode(source, tokenStarts, tokenLengths, caseCursor) != TOKEN_CASE
-              ) {
-                variantValid = false;
-              }
-
-              if (tokenKinds[caseCursor + 1] != 1) {
-                variantValid = false;
-              }
-
-              if (enumeration == false) {
-                if (
-                  punctuation(source, tokenKinds, tokenStarts, caseCursor + 2, 40) == false
-                ) {
-                  variantValid = false;
-                }
-              }
-            }
-
-            long caseClose = caseCursor + 1;
-            if (variantValid) {
-              if (enumeration == false) {
-                caseClose = closingToken(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  caseCursor + 2,
-                  variantClose,
-                  40,
-                  41
-                );
-                if (caseClose < 0) {
-                  variantValid = false;
-                }
-              }
-            }
-
-            if (variantValid) {
-              if (variantClose < caseClose + 2) {
-                variantValid = false;
-              } else {
-                if (
-                  punctuation(source, tokenKinds, tokenStarts, caseClose + 1, 59) == false
-                ) {
-                  variantValid = false;
-                }
-              }
-            }
-
-            long caseNameStart = 0;
-            long caseNameLength = 0;
-            if (variantValid) {
-              caseNameStart = tokenStarts[caseCursor + 1];
-              caseNameLength = tokenLengths[caseCursor + 1];
-              if (enumeration) {
-                if (MAX_NAME_BYTES < caseNameLength) {
-                  variantValid = false;
-                }
-              }
-
-              if (
-                duplicateCaseName(
-                  source,
-                  caseNameStart,
-                  caseNameLength,
-                  firstVariantCase,
-                  caseCount - firstVariantCase,
-                  scratchCases
-                )
-              ) {
-                variantValid = false;
-              }
-            }
-
-            long firstCaseMember = memberCount;
-            if (variantValid) {
-              if (enumeration == false) {
-                ParsedMembers parsedCase = parseMembers(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  tokenLengths,
-                  caseCursor + 2,
-                  caseClose,
-                  aggregateCount,
-                  caseCount,
-                  memberCount,
-                  scratchMembers
-                );
-                variantValid = parsedCase.valid;
-                memberCount = parsedCase.nextMember;
-              }
-            }
-
-            if (variantValid) {
-              set(scratchCases, caseCount, aggregateCount);
-              set(scratchCases, 128 + caseCount, caseNameStart);
-              set(scratchCases, 256 + caseCount, caseNameLength);
-              set(scratchCases, 384 + caseCount, firstCaseMember);
-              set(scratchCases, 512 + caseCount, memberCount - firstCaseMember);
-              caseCount += 1;
-              caseCursor = caseClose + 2;
-            }
-          }
-
-          if (caseCount == firstVariantCase) {
-            variantValid = false;
-          }
-
-          if (variantValid) {
-            if (enumeration) {
-              orderEnumCases(source, firstVariantCase, caseCount, scratchCases);
-            }
-
-            set(scratchAggregates, aggregateCount, 4);
-            set(scratchAggregates, 64 + aggregateCount, variantNameStart);
-            set(scratchAggregates, 128 + aggregateCount, variantNameLength);
-            set(scratchAggregates, 192 + aggregateCount, firstVariantCase);
-            set(scratchAggregates, 256 + aggregateCount, caseCount - firstVariantCase);
-            set(scratchAggregates, 320 + aggregateCount, firstVariantMember);
-            set(scratchAggregates, 384 + aggregateCount, memberCount - firstVariantMember);
-            set(
-              scratchAggregates,
-              448 + aggregateCount,
-              declarationVisibility(source, tokenStarts, tokenLengths, cursor)
-            );
-            set(
-              scratchAggregates,
-              512 + aggregateCount,
-              declarationStart(source, tokenStarts, tokenLengths, cursor)
-            );
-            set(
-              scratchAggregates,
-              768 + aggregateCount,
-              tokenStarts[variantClose] + tokenLengths[variantClose]
-            );
-            aggregateCount += 1;
-            cursor = variantClose;
-          } else {
-            valid = false;
-            cursor = semanticCount;
-          }
-        }
-      }
-
-      cursor += 1;
-    }
-
-    long resolvedMember = 0;
-    while (resolvedMember < memberCount) limit MAX_MEMBERS {
-      long resolvedTypeStart = scratchMembers[1024 + resolvedMember];
-      long resolvedTypeLength = scratchMembers[1280 + resolvedMember];
-      long localTarget = -1;
-      long candidateAggregate = 0;
-      while (candidateAggregate < aggregateCount) limit MAX_AGGREGATES {
-        if (
-          sameRange(
-            source,
-            resolvedTypeStart,
-            resolvedTypeLength,
-            scratchAggregates[64 + candidateAggregate],
-            scratchAggregates[128 + candidateAggregate]
-          )
-        ) {
-          localTarget = candidateAggregate;
-        }
-
-        candidateAggregate += 1;
-      }
-
-      if (-1 < localTarget) {
-        set(scratchMembers, 1536 + resolvedMember, 1);
-        set(scratchMembers, 1792 + resolvedMember, localTarget);
-      } else {
-        StructuralType structure = structuralType(source, resolvedTypeStart, resolvedTypeLength);
-        if (structure.applies) {
-          boolean structuralUsable = structure.valid;
-          if (structuralUsable == false) {
-            valid = false;
-          }
-
-          if (structure.kind == 3) {
-            structuralUsable = false;
-            valid = false;
-          }
-
-          long structuralTarget = -1;
-          long structuralCandidate = 0;
-          while (structuralCandidate < aggregateCount) limit MAX_AGGREGATES {
-            if (scratchAggregates[structuralCandidate] == structure.kind) {
-              if (
-                sameRange(
-                  source,
-                  resolvedTypeStart,
-                  resolvedTypeLength,
-                  scratchAggregates[64 + structuralCandidate],
-                  scratchAggregates[128 + structuralCandidate]
-                )
-              ) {
-                structuralTarget = structuralCandidate;
-              }
-            }
-
-            structuralCandidate += 1;
-          }
-
-          if (structuralUsable) {
-            if (structuralTarget < 0) {
-              if (MAX_AGGREGATES < aggregateCount + 1) {
-                valid = false;
-              } else {
-                structuralTarget = aggregateCount;
-                set(scratchAggregates, aggregateCount, structure.kind);
-                set(scratchAggregates, 64 + aggregateCount, resolvedTypeStart);
-                set(scratchAggregates, 128 + aggregateCount, resolvedTypeLength);
-                set(scratchAggregates, 192 + aggregateCount, caseCount);
-                set(scratchAggregates, 256 + aggregateCount, 0);
-                set(scratchAggregates, 320 + aggregateCount, memberCount);
-                set(scratchAggregates, 384 + aggregateCount, 0);
-                set(scratchAggregates, 448 + aggregateCount, 0);
-                set(scratchAggregates, 512 + aggregateCount, resolvedTypeStart);
-                set(scratchAggregates, 576 + aggregateCount, 0);
-                set(scratchAggregates, 640 + aggregateCount, structure.element);
-                set(scratchAggregates, 704 + aggregateCount, structure.length);
-                set(
-                  scratchAggregates,
-                  768 + aggregateCount,
-                  resolvedTypeStart + resolvedTypeLength
-                );
-                aggregateCount += 1;
-              }
-            }
-
-            if (-1 < structuralTarget) {
-              set(scratchMembers, 1536 + resolvedMember, 1);
-              set(scratchMembers, 1792 + resolvedMember, structuralTarget);
-            }
-          }
-        } else {
-          long word = sourceWordCode(source, resolvedTypeStart, resolvedTypeLength);
-          long resolvedPrimitive = primitiveType(word);
-          if (resolvedPrimitive < 0) {
-            valid = false;
-          } else {
-            set(scratchMembers, 1536 + resolvedMember, 0);
-            set(scratchMembers, 1792 + resolvedMember, resolvedPrimitive);
-          }
-        }
-      }
-
-      resolvedMember += 1;
-    }
-
-    if (valid) {
-      long column = 0;
-      while (column < 13) limit 13 {
-        long aggregateRow = 0;
-        while (aggregateRow < aggregateCount) limit MAX_AGGREGATES {
-          set(
-            aggregateRows,
-            column * MAX_AGGREGATES + aggregateRow,
-            scratchAggregates[column * MAX_AGGREGATES + aggregateRow]
-          );
-          aggregateRow += 1;
-        }
-
-        column += 1;
-      }
-
-      column = 0;
-      while (column < 5) limit 5 {
-        long caseRow = 0;
-        while (caseRow < caseCount) limit MAX_CASES {
-          set(
-            caseRows,
-            column * MAX_CASES + caseRow,
-            scratchCases[column * MAX_CASES + caseRow]
-          );
-          caseRow += 1;
-        }
-
-        column += 1;
-      }
-
-      column = 0;
-      while (column < 8) limit 8 {
-        long memberRow = 0;
-        while (memberRow < memberCount) limit MAX_MEMBERS {
-          set(
-            memberRows,
-            column * MAX_MEMBERS + memberRow,
-            scratchMembers[column * MAX_MEMBERS + memberRow]
-          );
-          memberRow += 1;
-        }
-
-        column += 1;
-      }
-    }
-
-    drop(scratchMembers);
-    drop(scratchCases);
-    drop(scratchAggregates);
-    drop(tokenLengths);
-    drop(tokenStarts);
-    drop(tokenKinds);
     drop(scratch);
-    return new SourceAggregateProductPlan(aggregateCount, caseCount, memberCount, valid);
+    return plan;
   }
-
 }

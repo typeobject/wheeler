@@ -161,6 +161,24 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsAggregateDeclarationsAndOperationsInNativeFrames() throws Exception {
+    String layouts = "compiler/closure/layouts/";
+    String instructions = layouts + "source/instructions/";
+    checkFrames(
+        "compiler/backend/AggregateCodegen.w",
+        "compiler/frontend/members/SourceNominalFronts.w",
+        layouts + "CountedAggregateLayouts.w",
+        layouts + "source/SourceAggregateLayouts.w",
+        layouts + "source/SourceAggregateProducts.w",
+        layouts + "source/SourceAggregateSyntax.w",
+        layouts + "source/projections/AggregateExpressionProjection.w",
+        instructions + "AggregateConstructorTargets.w",
+        instructions + "AggregateInstructionProducts.w",
+        instructions + "AggregateProjectionTargets.w",
+        instructions + "SourceAggregateOperations.w");
+  }
+
+  @Test
   void keepsDeclarationIntakeWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames(
         "compiler/closure/inputs/DeclarationInputs.w",
