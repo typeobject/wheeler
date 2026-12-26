@@ -155,7 +155,7 @@ Compatibility wrappers do not remain in production. The seven-frame path stays o
 - [x] `compiler/closure/ModuleManifest.w` owns canonical syntax, binding, root, cycle, and reachability validation. Conformance identity publication calls that owner.
 - [x] `ArchiveModuleSources.w` joins every manifest-selected physical compiler module to exact digest-matching archive ranges. A mismatched source identity leaves publication untouched.
 - [x] The manifest parser materializes counted module, external, import-owner, and resolved-target columns through 512 modules and 3,072 imports. Graph validation traverses each selected owner's counted edge window instead of rescanning all imports.
-- [x] `ClosurePlan.w` publishes archive source ranges, first-import offsets, direct-import counts, import ranks, leaf-first order, and executable-owner bits only after complete validation.
+- [x] `CompilerInputs.w` opens the archive and manifest for both physical compilation and the eight-module fixture. `ClosurePlan.w` checks every module and import name against its source header before the caller consumes the plan. Missing, extra and substituted edges reject even when all source digests match.
 - [x] A 257-module chain plans and classifies with its root last. The complete physical compiler closure plans and classifies without truncation.
 - [x] Every physical compiler source is at most 32,768 bytes and classifies within 4,096 semantic tokens. Shared loop-body layouts brought the last oversized source below the archive publication ceiling. Backend statement, compiler-core, and local-type owners replaced the earlier oversized modules.
 - [x] `SmallClosureExecutor.w` bridges an exact seven-import counted fixture to the differential executor. Direct constants, a redundant DAG, three executable owners beside four constants, and private helper edges match stage 0 byte for byte from package and manifest inputs.
@@ -198,20 +198,24 @@ Counted edge owners are therefore nondecreasing. Binding changes targets, not
 owners or row order. The private graph validator consumes those parser-owned
 columns, not an independently supplied graph.
 
-`firstOwnerEdge` finds the first counted row whose owner is at least the query.
-Two lower bounds delimit one selected owner's half-open edge window. Empty owners
-have empty windows. The key after module 511 locates the end of the table without
-reading a 513th module or a 3,073rd edge. Per-owner traversal remains bounded by
-sixty-four imports, including external edges. Negative external targets do not
-enter local indegrees or reachability.
+The parser records each owner's exclusive edge end in a single pass. Two
+adjacent ends delimit one import window. Empty owners share an end with their
+predecessor. Negative targets refer to external modules and have no local row.
 
-Candidate selection stops at the first unremoved zero-incoming module, preserving
-the former lowest-index choice. Incoming counts, removal, and rooted reachability
-retain their three 512-word buffers in a 12,288-byte arena. The full-edge scan and
-unused source loan are deleted. No cache, allocation, count, or publication limit
-is added. Cycle and detached-component checks still precede identity publication.
+The walk starts at the root and follows each owner's imports in header order.
+It records the module on exit, matching the source linker's order for function
+and type IDs. Choosing the lowest ready module can move a later subtree ahead
+of the first import. The private-helper fixture checks the exact order across
+four constants and a three-function dependency chain.
 
-Six focused methods exercise diamonds under every root position, empty and last
+Three 512-word columns hold edge ends, parents and resume positions. A zero
+position means unseen. A positive position marks an active module. An edge to
+an active module closes a cycle. A negative position marks a completed module,
+so a shared dependency contributes one row. Each step consumes one import or
+finishes one module. A short order rejects detached components before identity
+publication. The closure planner uses this order without sorting the graph again.
+
+Focused tests exercise diamonds under every root position, empty and last
 owner windows, external targets, local row zero, reachable and detached cycles,
 512-module chains in both directions, and independent module/import excess.
 Small cases compare complete input and forty-byte output storage, including the
@@ -220,11 +224,9 @@ and combined-capacity cases discard all history and claim no rewind evidence.
 Parser columns remain private scratch, not atomic caller products.
 
 A single canonical manifest fills 512 module rows, 3,072 import rows, and all
-sixty-four external declarations. Its graph work falls from 26,333,204 to
-2,908,647 transitions. Complete admission and SHA publication fall from 77,310,207
-to 53,885,648. A four-million-transition regression bound covers the validator and
-both owner-window searches. This is metadata occupancy, not source-artifact or
-function occupancy.
+sixty-four external declarations. A four-million-transition regression check
+covers the validator, including the complete walk. This test measures metadata
+occupancy. It does not compile the modules.
 
 The unchanged 216,281-byte nominal-overlay manifest previously reached the
 89-million ceiling without an identity. With counted windows, the same bytes

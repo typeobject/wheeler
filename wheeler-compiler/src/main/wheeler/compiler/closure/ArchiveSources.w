@@ -167,6 +167,108 @@ classical class ArchiveSources {
     return bufferLength(dataLengths) == MAX_ARCHIVE_ENTRIES;
   }
 
+  // The package header stores the length as an unsigned 64-bit value.
+  // Reject the high word before reading the low word into a signed local.
+  private long dataLengthError(borrow byteview source, long offset) {
+    long index = 8;
+    while (4 < index) limit 4 {
+      index -= 1;
+      if (source[offset + index] != 0) {
+        return offset + index;
+      }
+    }
+
+    return -1;
+  }
+
+  private long indexEntries(
+    borrow byteview source,
+    ArchiveSourceIndex index,
+    borrow mut bytes digest,
+    borrow mut region arena,
+    borrow mut words pathStarts,
+    borrow mut words pathLengths,
+    borrow mut words dataStarts,
+    borrow mut words dataLengths
+  ) {
+    long end = index.payloadLength;
+    if (digestMatches(source, 0, end, end, digest, arena) == false) {
+      return end;
+    }
+
+    long cursor = index.manifestStart + index.manifestLength;
+    long entry = 0;
+    while (entry < index.entryCount) limit MAX_ARCHIVE_ENTRIES {
+      if (end - ENTRY_HEADER_BYTES < cursor) {
+        return cursor;
+      }
+
+      long pathLength = readUnsigned(source, cursor, 4);
+      if (pathLength == 0) {
+        return cursor;
+      }
+
+      if (MAX_PATH_BYTES < pathLength) {
+        return cursor;
+      }
+
+      long error = dataLengthError(source, cursor + 4);
+      if (-1 < error) {
+        return error;
+      }
+
+      long dataLength = readUnsigned(source, cursor + 4, 4);
+      if (MAX_ARCHIVE_BYTES < dataLength) {
+        return cursor + 4;
+      }
+
+      // Check both ranges before examining the first path byte. Strict
+      // ordering makes each path unique across the entire archive.
+      long pathStart = cursor + ENTRY_HEADER_BYTES;
+      long dataStart = pathStart + pathLength + ARCHIVE_DIGEST_BYTES;
+      if (end - dataLength < dataStart) {
+        return cursor;
+      }
+
+      if (canonicalPath(source, pathStart, pathLength) == false) {
+        return pathStart;
+      }
+
+      if (0 < entry) {
+        long order = compareAsciiRanges(
+          source,
+          pathStarts[entry - 1],
+          pathLengths[entry - 1],
+          pathStart,
+          pathLength
+        );
+        if (-1 < order) {
+          return pathStart;
+        }
+      }
+
+      long identity = pathStart + pathLength;
+      if (
+        digestMatches(source, dataStart, dataLength, identity, digest, arena) == false
+      ) {
+        return identity;
+      }
+
+      set(pathStarts, entry, pathStart);
+      set(pathLengths, entry, pathLength);
+      set(dataStarts, entry, dataStart);
+      set(dataLengths, entry, dataLength);
+      cursor = dataStart + dataLength;
+      entry += 1;
+    }
+
+    if (cursor != end) {
+      return cursor;
+    }
+
+    return -1;
+  }
+
   /// Validates one archive completely before publishing exact source-entry offsets.
   public ArchiveSourceIndexResult indexArchiveSources(
     borrow byteview source,
@@ -223,127 +325,23 @@ classical class ArchiveSources {
     words scratchDataLengths = allocate(indexArena, MAX_ARCHIVE_ENTRIES);
     region hashArena = new region(/* bytes= */ ARCHIVE_HASH_ARENA_BYTES, /* allocations= */ 1540);
     bytes digest = allocateBytes(hashArena, ARCHIVE_DIGEST_BYTES);
-    boolean valid = digestMatches(source, 0, payloadLength, payloadLength, digest, hashArena);
-    long errorOffset = payloadLength;
-    long entry = 0;
-    long priorPathStart = 0;
-    long priorPathLength = 0;
-    while (entry < entryCount) limit MAX_ARCHIVE_ENTRIES {
-      if (valid) {
-        if (cursor + ENTRY_HEADER_BYTES < payloadLength + 1) {} else {
-          valid = false;
-          errorOffset = cursor;
-        }
-      }
-
-      long pathLength = 0;
-      long dataLength = 0;
-      long pathStart = 0;
-      long dataStart = 0;
-      if (valid) {
-        pathLength = readUnsigned(source, cursor, 4);
-        long dataLengthOffset = cursor + 4;
-        if (source[dataLengthOffset + 4] == 0) {} else {
-          valid = false;
-          errorOffset = dataLengthOffset + 4;
-        }
-
-        if (source[dataLengthOffset + 5] == 0) {} else {
-          valid = false;
-          errorOffset = dataLengthOffset + 5;
-        }
-
-        if (source[dataLengthOffset + 6] == 0) {} else {
-          valid = false;
-          errorOffset = dataLengthOffset + 6;
-        }
-
-        if (source[dataLengthOffset + 7] == 0) {} else {
-          valid = false;
-          errorOffset = dataLengthOffset + 7;
-        }
-
-        if (valid) {
-          dataLength = readUnsigned(source, dataLengthOffset, 4);
-          if (dataLength < MAX_ARCHIVE_BYTES + 1) {} else {
-            valid = false;
-            errorOffset = dataLengthOffset;
-          }
-        }
-
-        if (0 < pathLength) {} else {
-          valid = false;
-          errorOffset = cursor;
-        }
-
-        if (pathLength < MAX_PATH_BYTES + 1) {} else {
-          valid = false;
-          errorOffset = cursor;
-        }
-
-        pathStart = cursor + ENTRY_HEADER_BYTES;
-        dataStart = pathStart + pathLength + ARCHIVE_DIGEST_BYTES;
-        if (valid) {
-          if (dataStart + dataLength < payloadLength + 1) {} else {
-            valid = false;
-            errorOffset = cursor;
-          }
-        }
-      }
-
-      if (valid) {
-        valid = canonicalPath(source, pathStart, pathLength);
-        if (valid) {} else {
-          errorOffset = pathStart;
-        }
-      }
-
-      if (valid) {
-        if (0 < entry) {
-          if (
-            compareAsciiRanges(source, priorPathStart, priorPathLength, pathStart, pathLength) < 0
-          ) {} else {
-            valid = false;
-            errorOffset = pathStart;
-          }
-        }
-      }
-
-      if (valid) {
-        valid = digestMatches(
-          source,
-          dataStart,
-          dataLength,
-          pathStart + pathLength,
-          digest,
-          hashArena
-        );
-        if (valid) {} else {
-          errorOffset = pathStart + pathLength;
-        }
-      }
-
-      if (valid) {
-        set(scratchPathStarts, entry, pathStart);
-        set(scratchPathLengths, entry, pathLength);
-        set(scratchDataStarts, entry, dataStart);
-        set(scratchDataLengths, entry, dataLength);
-        priorPathStart = pathStart;
-        priorPathLength = pathLength;
-        cursor = dataStart + dataLength;
-      }
-
-      entry += 1;
-    }
-
-    if (valid) {
-      if (cursor == payloadLength) {} else {
-        valid = false;
-        errorOffset = cursor;
-      }
-    }
-
-    if (valid) {
+    ArchiveSourceIndex index = new ArchiveSourceIndex(
+      16,
+      manifestLength,
+      entryCount,
+      payloadLength
+    );
+    long errorOffset = indexEntries(
+      source,
+      index,
+      digest,
+      hashArena,
+      scratchPathStarts,
+      scratchPathLengths,
+      scratchDataStarts,
+      scratchDataLengths
+    );
+    if (errorOffset < 0) {
       long publish = 0;
       while (publish < entryCount) limit MAX_ARCHIVE_ENTRIES {
         set(pathStarts, publish, scratchPathStarts[publish]);
@@ -361,13 +359,8 @@ classical class ArchiveSources {
     drop(scratchPathLengths);
     drop(scratchPathStarts);
     drop(indexArena);
-    if (valid) {
-      ArchiveSourceIndex index = new ArchiveSourceIndex(
-        /* manifestStart= */ 16,
-        manifestLength,
-        entryCount,
-        payloadLength
-      );
+
+    if (errorOffset < 0) {
       return new ArchiveSourceIndexResult.Value(index);
     }
 

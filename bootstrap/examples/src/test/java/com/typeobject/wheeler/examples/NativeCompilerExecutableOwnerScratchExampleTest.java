@@ -29,8 +29,8 @@ final class NativeCompilerExecutableOwnerScratchExampleTest {
     CompilerMachineRunner.runWithoutRewindHistory(machine);
     assertArrayEquals(expected(512), machine.hostOutput());
     assertEquals(1, machine.global("published"));
-    // Two host buffers, five caller columns, five pass columns, and one lease per module.
-    assertEquals(512 + 12, machine.snapshot().buffers().size());
+    // Two host buffers, eight caller columns, five pass columns and one lease per module.
+    assertEquals(512 + 15, machine.snapshot().buffers().size());
   }
 
   @Test
@@ -193,12 +193,16 @@ final class NativeCompilerExecutableOwnerScratchExampleTest {
         classical class OwnerScratch {
           state long published = 0;
           entry void main(borrow byteview input, borrow mut bytes output) {
-            region columns = new region(/* bytes= */ COLUMN_BYTES, /* allocations= */ 5);
+            region columns = new region(/* bytes= */ COLUMN_BYTES, /* allocations= */ 8);
             words nameStarts = allocate(columns, COUNT);
             words nameLengths = allocate(columns, COUNT);
             words sourceStarts = allocate(columns, COUNT);
             words sourceLengths = allocate(columns, COUNT);
             words owners = allocate(columns, COUNT + 8);
+            words edgeOwners = allocate(columns, 1);
+            words edgeStarts = allocate(columns, 1);
+            words edgeLengths = allocate(columns, 1);
+
             long owner = 0;
             while (owner < COUNT) limit 512 {
               long start = owner * SOURCE_BYTES;
@@ -215,7 +219,8 @@ final class NativeCompilerExecutableOwnerScratchExampleTest {
             }
             CountedClosurePlan plan = new CountedClosurePlan(COUNT, 0, 0, COUNT - 1);
             classifyClosureExecutableOwners(
-              input, input, plan, nameStarts, nameLengths, sourceStarts, sourceLengths, owners
+              input, input, plan, nameStarts, nameLengths, sourceStarts, sourceLengths,
+              edgeOwners, edgeStarts, edgeLengths, owners
             );
             owner = 0;
             while (owner < COUNT + 8) limit 520 {
@@ -223,6 +228,10 @@ final class NativeCompilerExecutableOwnerScratchExampleTest {
               owner += 1;
             }
             published = 1;
+
+            drop(edgeLengths);
+            drop(edgeStarts);
+            drop(edgeOwners);
             drop(owners);
             drop(sourceLengths);
             drop(sourceStarts);
@@ -231,7 +240,7 @@ final class NativeCompilerExecutableOwnerScratchExampleTest {
             drop(columns);
           }
         }
-        """.replace("COLUMN_BYTES", Integer.toString((count * 5 + 8) * 8))
+        """.replace("COLUMN_BYTES", Integer.toString((count * 5 + 11) * 8))
         .replace("COUNT", Integer.toString(count))
         .replace("SOURCE_BYTES", Integer.toString(SOURCE_BYTES))
         .replace("NAME_OFFSET", Integer.toString(COMMENT.getBytes(StandardCharsets.UTF_8).length + 7)));

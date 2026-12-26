@@ -50,8 +50,7 @@ final class NativeCompilerArchiveClosureProgram {
     Map<String, String> sources = new LinkedHashMap<>();
     CoreSources.addBinaryClosure(sources);
     sources.put("Sha256.w", CoreSources.read("crypto/Sha256.w"));
-    sources.putAll(CompilerSources.moduleClosure(
-        "wheeler.compiler.closure.archive_module_sources"));
+    sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.compiler_inputs"));
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_dependency_products"));
     sources.putAll(CompilerSources.moduleClosure(
@@ -77,9 +76,7 @@ final class NativeCompilerArchiveClosureProgram {
         "wheeler.compiler.closure.imported_structured_archive_module_compiler"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.module_callables"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.module_symbols"));
-    sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.package_target"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.product_root_source"));
-    sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.plan"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.schedule"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.scoped_constant_products"));
     sources.putAll(CompilerSources.moduleClosure(
@@ -89,8 +86,6 @@ final class NativeCompilerArchiveClosureProgram {
     sources.put("ArchiveClosureExample.w", """
         module example.archive_closure;
 
-        import wheeler.compiler.closure.archive_module_sources;
-        import wheeler.compiler.closure.archive_sources;
         import wheeler.compiler.closure.callable_dependency_products;
         import wheeler.compiler.closure.callable_function_rows;
         import wheeler.compiler.closure.callable_identities;
@@ -98,15 +93,14 @@ final class NativeCompilerArchiveClosureProgram {
         import wheeler.compiler.closure.compiled_body_archive;
         import wheeler.compiler.closure.compiled_callable_bodies;
         import wheeler.compiler.closure.compiled_function_products;
+        import wheeler.compiler.closure.compiler_inputs;
         import wheeler.compiler.closure.counted_constant_executor;
         import wheeler.compiler.closure.imported_call_relocations;
         import wheeler.compiler.closure.imported_callable_stubs;
         import wheeler.compiler.closure.imported_constant_values;
         import wheeler.compiler.closure.imported_structured_archive_module_compiler;
         import wheeler.compiler.closure.module_callables;
-        import wheeler.compiler.closure.module_manifest;
         import wheeler.compiler.closure.module_symbols;
-        import wheeler.compiler.closure.package_target;
         import wheeler.compiler.closure.plan;
         import wheeler.compiler.closure.product_root_source;
         import wheeler.compiler.closure.scalar_module_identities;
@@ -120,11 +114,7 @@ final class NativeCompilerArchiveClosureProgram {
         import wheeler.compiler.packages.manifest_kinds;
 
         classical class ArchiveClosureExample {
-          private const long MAX_ARCHIVE_BYTES = 16777216;
-          private const long MAX_ARCHIVE_ENTRIES = 1024;
-          private const long MAX_EXTERNALS = 64;
           private const long MAX_IMPORTS = 3072;
-          private const long MAX_MANIFEST_BYTES = 262144;
           private const long MAX_MODULES = 512;
           private const long MAX_SYMBOLS = MAX_CONSTANT_PRODUCTS;
           private const long NATIVE_WORD_BYTES = 8;
@@ -196,46 +186,15 @@ final class NativeCompilerArchiveClosureProgram {
           state long published = 0;
 
           entry void main(borrow byteview source, borrow mut bytes output) {
-            long archiveLength = source[0]
-              + source[1] * 256
-              + source[2] * 65536
-              + source[3] * 16777216;
-            assert(archiveLength < MAX_ARCHIVE_BYTES + 1);
-            long manifestLength = bufferLength(source) - archiveLength - 4;
-            assert(0 < manifestLength);
-            assert(manifestLength < MAX_MANIFEST_BYTES + 1);
+            CompilerInputFrame frame = compilerInputFrame(source);
             region inputArena = new region(/* bytes= */ 17039360, /* allocations= */ 2);
-            bytes archive = allocateBytes(inputArena, archiveLength);
-            bytes manifest = allocateBytes(inputArena, manifestLength);
-            long cursor = 0;
-            while (cursor < archiveLength) limit MAX_ARCHIVE_BYTES {
-              setByte(archive, cursor, source[cursor + 4]);
-              cursor += 1;
-            }
+            bytes archive = allocateBytes(inputArena, frame.archiveLength);
+            bytes manifest = allocateBytes(inputArena, frame.manifestLength);
+            copyCompilerInputs(source, archive, manifest);
 
-            cursor = 0;
-            while (cursor < manifestLength) limit MAX_MANIFEST_BYTES {
-              setByte(manifest, cursor, source[archiveLength + cursor + 4]);
-              cursor += 1;
-            }
-
-            region columns = new region(/* bytes= */ 6702120, /* allocations= */ 101);
-            words archivePathStarts = allocate(columns, MAX_ARCHIVE_ENTRIES);
-            words archivePathLengths = allocate(columns, MAX_ARCHIVE_ENTRIES);
-            words archiveDataStarts = allocate(columns, MAX_ARCHIVE_ENTRIES);
-            words archiveDataLengths = allocate(columns, MAX_ARCHIVE_ENTRIES);
-            words externalStarts = allocate(columns, MAX_EXTERNALS);
-            words externalLengths = allocate(columns, MAX_EXTERNALS);
-            words moduleStarts = allocate(columns, MAX_MODULES);
-            words moduleLengths = allocate(columns, MAX_MODULES);
-            words sourceStarts = allocate(columns, MAX_MODULES);
-            words sourceLengths = allocate(columns, MAX_MODULES);
+            region columns = new region(/* bytes= */ 6573864, /* allocations= */ 86);
             words identityStarts = allocate(columns, MAX_MODULES);
-            words edgeOwners = allocate(columns, MAX_IMPORTS);
-            words edgeStarts = allocate(columns, MAX_IMPORTS);
-            words edgeLengths = allocate(columns, MAX_IMPORTS);
             words edgeTargets = allocate(columns, MAX_IMPORTS);
-            words moduleEntries = allocate(columns, MAX_MODULES);
             words archiveSourceStarts = allocate(columns, MAX_MODULES);
             words archiveSourceLengths = allocate(columns, MAX_MODULES);
             words firstImports = allocate(columns, MAX_MODULES);
@@ -324,81 +283,15 @@ final class NativeCompilerArchiveClosureProgram {
             bytes rejectedCallableIdentities = allocateBytes(columns, /* length= */ 131072);
             bytes compiledCallableArtifact = allocateBytes(columns, /* length= */ 32768);
             bytes compiledCallableIdentity = allocateBytes(columns, /* length= */ 32);
-            bytes expected = allocateBytes(columns, /* length= */ 256);
-            ArchiveSourceIndexResult indexed = indexArchiveSources(
-              archive,
-              archivePathStarts,
-              archivePathLengths,
-              archiveDataStarts,
-              archiveDataLengths
+
+            CompilerInputResult indexed = openCompilerInputs(
+              archive, manifest, identityStarts, edgeTargets, archiveSourceStarts,
+              archiveSourceLengths, firstImports, directImportCounts, importRanks,
+              leafFirstOrder, executableOwners
             );
             match (indexed) {
-              case ArchiveSourceIndexResult.Value(ArchiveSourceIndex archiveIndex) {
-                BootstrapModuleManifestPlan manifestPlan = parseBootstrapModuleManifest(
-                  manifest,
-                  expected,
-                  externalStarts,
-                  externalLengths,
-                  moduleStarts,
-                  moduleLengths,
-                  sourceStarts,
-                  sourceLengths,
-                  identityStarts,
-                  edgeOwners,
-                  edgeStarts,
-                  edgeLengths,
-                  edgeTargets
-                );
-                long selectedCompilerTarget = -1;
-                CompilerToolTargetResult selectedTarget = validateCompilerToolTarget(
-                  archive,
-                  archiveIndex,
-                  manifest,
-                  manifestPlan,
-                  moduleStarts,
-                  moduleLengths,
-                  sourceStarts,
-                  sourceLengths
-                );
-                match (selectedTarget) {
-                  case CompilerToolTargetResult.Value(CompilerToolTarget target) {
-                    selectedCompilerTarget = target.target;
-                  }
-                  case CompilerToolTargetResult.Error(long targetOffset) {
-                    assert(targetOffset < 0);
-                  }
-                }
-                assert(-1 < selectedCompilerTarget);
-                ArchiveModuleSourcePlan plan = joinArchiveModuleSources(
-                  archive,
-                  archiveIndex,
-                  archivePathStarts,
-                  archivePathLengths,
-                  archiveDataStarts,
-                  archiveDataLengths,
-                  manifest,
-                  manifestPlan,
-                  sourceStarts,
-                  sourceLengths,
-                  identityStarts,
-                  moduleEntries
-                );
-                CountedClosurePlan closure = planClosureStructure(
-                  archive,
-                  manifest,
-                  manifestPlan,
-                  edgeOwners,
-                  edgeTargets,
-                  moduleEntries,
-                  archiveDataStarts,
-                  archiveDataLengths,
-                  archiveSourceStarts,
-                  archiveSourceLengths,
-                  firstImports,
-                  directImportCounts,
-                  importRanks,
-                  leafFirstOrder
-                );
+              case CompilerInputResult.Value(CompilerInputPlan plan) {
+                CountedClosurePlan closure = plan.closure;
                 CountedModuleSymbolPlan symbols = indexCountedModuleSymbols(
                   archive,
                   manifest,
@@ -628,16 +521,6 @@ final class NativeCompilerArchiveClosureProgram {
                   symbolResolved,
                   moduleIdentities
                 );
-                classifyClosureExecutableOwners(
-                  archive,
-                  manifest,
-                  closure,
-                  moduleStarts,
-                  moduleLengths,
-                  archiveSourceStarts,
-                  archiveSourceLengths,
-                  executableOwners
-                );
                 CountedConstantExecution constantExecution = compileCountedConstantRoot(
                   archive,
                   closure.rootModule,
@@ -669,7 +552,6 @@ final class NativeCompilerArchiveClosureProgram {
                   moduleSlots,
                   moduleGenerations
                 );
-                long selectedRootEntry = moduleEntries[plan.rootModule];
                 long executableModule = 0;
                 long parsedExecutables = 0;
                 long largestImportedSymbols = 0;
@@ -708,18 +590,18 @@ final class NativeCompilerArchiveClosureProgram {
                 ) limit MAX_MODULES {
                   selectedRootOrder += 1;
                 }
-                moduleCount = plan.moduleCount;
-                importCount = manifestPlan.importCount;
+                moduleCount = closure.moduleCount;
+                importCount = closure.importCount;
                 archiveEntryCount = plan.archiveEntryCount;
-                rootEntry = selectedRootEntry;
-                rootDataStart = archiveDataStarts[selectedRootEntry];
-                rootDataLength = archiveDataLengths[selectedRootEntry];
+                rootEntry = plan.rootEntry;
+                rootDataStart = archiveSourceStarts[closure.rootModule];
+                rootDataLength = archiveSourceLengths[closure.rootModule];
                 rootOrder = selectedRootOrder;
                 rootExecutable = executableOwners[closure.rootModule];
                 executableCount = parsedExecutables;
                 peakActiveSources = schedule.peakActiveSources;
                 rootGeneration = moduleGenerations[closure.rootModule];
-                compilerTarget = selectedCompilerTarget;
+                compilerTarget = plan.compilerTarget;
                 symbolCount = symbols.symbolCount;
                 resolvedSymbolCount = parsedResolvedSymbols;
                 rootLocalSymbols = moduleSymbolCounts[closure.rootModule];
@@ -821,11 +703,11 @@ final class NativeCompilerArchiveClosureProgram {
 
                 published = 1;
               }
-              case ArchiveSourceIndexResult.Error(long offset) {
+              case CompilerInputResult.Error(long offset) {
                 assert(offset < 0);
               }
             }
-            drop(expected);
+
             drop(compiledCallableIdentity);
             drop(compiledCallableArtifact);
             drop(rejectedCallableIdentities);
@@ -912,22 +794,8 @@ final class NativeCompilerArchiveClosureProgram {
             drop(firstImports);
             drop(archiveSourceLengths);
             drop(archiveSourceStarts);
-            drop(moduleEntries);
             drop(edgeTargets);
-            drop(edgeLengths);
-            drop(edgeStarts);
-            drop(edgeOwners);
             drop(identityStarts);
-            drop(sourceLengths);
-            drop(sourceStarts);
-            drop(moduleLengths);
-            drop(moduleStarts);
-            drop(externalLengths);
-            drop(externalStarts);
-            drop(archiveDataLengths);
-            drop(archiveDataStarts);
-            drop(archivePathLengths);
-            drop(archivePathStarts);
             drop(columns);
             drop(manifest);
             drop(archive);

@@ -97,6 +97,55 @@ classical class CompilerPackageTarget {
     return true;
   }
 
+  private boolean matchesRoot(
+    borrow utf8 manifest,
+    borrow mut words rows,
+    long base,
+    borrow byteview graph,
+    long root,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths
+  ) {
+    if (rows[base + TARGET_KIND] != PACKAGE_TARGET_TOOL) {
+      return false;
+    }
+
+    if (rows[base + TARGET_TEST] != 0) {
+      return false;
+    }
+
+    if (
+      compilerName(manifest, rows[base + TARGET_NAME_START], rows[base + TARGET_NAME_LENGTH])
+        == false
+    ) {
+      return false;
+    }
+
+    if (
+      sameRange(
+        manifest,
+        rows[base + TARGET_MODULE_START],
+        rows[base + TARGET_MODULE_LENGTH],
+        graph,
+        moduleStarts[root],
+        moduleLengths[root]
+      ) == false
+    ) {
+      return false;
+    }
+
+    return sameRange(
+      manifest,
+      rows[base + TARGET_ROOT_START],
+      rows[base + TARGET_ROOT_LENGTH],
+      graph,
+      sourceStarts[root],
+      sourceLengths[root]
+    );
+  }
+
   /// Validates the complete package manifest before selecting one matching `compiler` tool.
   ///
   /// The selected target module and root path must name the root row already validated by the
@@ -190,53 +239,29 @@ classical class CompilerPackageTarget {
     long target = 0;
     while (target < targetCount) limit MAX_PACKAGE_TARGETS {
       long base = target * TARGET_ROW_WIDTH;
-      long nameStart = targetRows[base + TARGET_NAME_START];
-      long nameLength = targetRows[base + TARGET_NAME_LENGTH];
-      long rootStart = targetRows[base + TARGET_ROOT_START];
-      long rootLength = targetRows[base + TARGET_ROOT_LENGTH];
-      long moduleStart = targetRows[base + TARGET_MODULE_START];
-      long moduleLength = targetRows[base + TARGET_MODULE_LENGTH];
-      boolean matching = targetRows[base + TARGET_KIND] == PACKAGE_TARGET_TOOL;
-      if (matching) {
-        matching = compilerName(manifest, nameStart, nameLength);
-      }
-
-      if (matching) {
-        matching = targetRows[base + TARGET_TEST] == 0;
-      }
-
-      if (matching) {
-        matching = sameRange(
+      if (
+        matchesRoot(
           manifest,
-          moduleStart,
-          moduleLength,
+          targetRows,
+          base,
           moduleManifest,
-          moduleStarts[modulePlan.rootModule],
-          moduleLengths[modulePlan.rootModule]
-        );
-      }
-
-      if (matching) {
-        matching = sameRange(
-          manifest,
-          rootStart,
-          rootLength,
-          moduleManifest,
-          sourceStarts[modulePlan.rootModule],
-          sourceLengths[modulePlan.rootModule]
-        );
-      }
-
-      if (matching) {
-        if (selected < 0) {
-          selected = target;
-          selectedRootStart = rootStart;
-          selectedRootLength = rootLength;
-          selectedModuleStart = moduleStart;
-          selectedModuleLength = moduleLength;
-        } else {
+          modulePlan.rootModule,
+          moduleStarts,
+          moduleLengths,
+          sourceStarts,
+          sourceLengths
+        )
+      ) {
+        if (-1 < selected) {
           valid = false;
+          break;
         }
+
+        selected = target;
+        selectedRootStart = targetRows[base + TARGET_ROOT_START];
+        selectedRootLength = targetRows[base + TARGET_ROOT_LENGTH];
+        selectedModuleStart = targetRows[base + TARGET_MODULE_START];
+        selectedModuleLength = targetRows[base + TARGET_MODULE_LENGTH];
       }
 
       target += 1;

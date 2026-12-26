@@ -19,10 +19,15 @@ classical class ExecutableOwnerKinds {
   public record ExecutableOwnerKind(
     long moduleStart,
     long moduleLength,
+    long bodyToken,
     long helperCount,
     boolean executable,
     boolean valid
   ) {}
+
+  private ExecutableOwnerKind invalidOwner() {
+    return new ExecutableOwnerKind(0, 0, 0, 0, false, false);
+  }
 
   /// Returns the token after one complete bounded executable member.
   public long executableFunctionEnd(
@@ -99,23 +104,23 @@ classical class ExecutableOwnerKinds {
     borrow mut words module
   ) {
     if (bufferLength(tokenKinds) < MAX_COMPILER_TOKENS) {
-      return new ExecutableOwnerKind(0, 0, 0, false, false);
+      return invalidOwner();
     }
 
     if (bufferLength(tokenStarts) < MAX_COMPILER_TOKENS) {
-      return new ExecutableOwnerKind(0, 0, 0, false, false);
+      return invalidOwner();
     }
 
     if (bufferLength(tokenLengths) < MAX_COMPILER_TOKENS) {
-      return new ExecutableOwnerKind(0, 0, 0, false, false);
+      return invalidOwner();
     }
 
     if (bufferLength(module) < 2) {
-      return new ExecutableOwnerKind(0, 0, 0, false, false);
+      return invalidOwner();
     }
 
     long tokenCount = scanSemanticTokens(source, tokenKinds, tokenStarts, tokenLengths);
-    ExecutableOwnerKind result = new ExecutableOwnerKind(0, 0, 0, false, false);
+    ExecutableOwnerKind result = invalidOwner();
     if (-1 < tokenCount) {
       long body = moduleBodyStart(
         source,
@@ -224,6 +229,7 @@ classical class ExecutableOwnerKinds {
             result = new ExecutableOwnerKind(
               module[0],
               module[1],
+              body,
               helperCount,
               executable,
               true
