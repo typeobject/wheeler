@@ -2,6 +2,7 @@
 
 module wheeler.compiler.tokens;
 
+import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.source_words;
@@ -59,6 +60,84 @@ classical class Tokens {
     }
 
     return false;
+  }
+
+  private long groupEnd(long scalar) {
+    if (scalar == PUNCTUATION_OPEN_PAREN) {
+      return PUNCTUATION_CLOSE_PAREN;
+    }
+
+    if (scalar == PUNCTUATION_OPEN_SQUARE) {
+      return PUNCTUATION_CLOSE_SQUARE;
+    }
+
+    if (scalar == PUNCTUATION_OPEN_BRACE) {
+      return PUNCTUATION_CLOSE_BRACE;
+    }
+
+    return 0;
+  }
+
+  /// Matches scanner-owned delimiters in private scratch. An unmatched
+  /// opener points to its parent. When it closes, replace that link with
+  /// the matching token. Ordinary tokens point to themselves so callers
+  /// can reuse scanner space without clearing it first.
+  public boolean pairSourceGroups(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long count,
+    borrow mut words pairs
+  ) {
+    if (count < 0) {
+      return false;
+    }
+
+    assert(count < MAX_COMPILER_TOKENS + 1);
+    assert(count < bufferLength(kinds) + 1);
+    assert(count < bufferLength(starts) + 1);
+    assert(count < bufferLength(pairs) + 1);
+
+    long top = -1;
+    long token = 0;
+    while (token < count) limit MAX_COMPILER_TOKENS {
+      set(pairs, token, token);
+      if (kinds[token] == 3) {
+        long scalar = utf8Scalar(source, starts[token]);
+        if (0 < groupEnd(scalar)) {
+          set(pairs, token, top);
+          top = token;
+        } else {
+          boolean end = scalar == PUNCTUATION_CLOSE_PAREN;
+          if (scalar == PUNCTUATION_CLOSE_SQUARE) {
+            end = true;
+          }
+
+          if (scalar == PUNCTUATION_CLOSE_BRACE) {
+            end = true;
+          }
+
+          if (end) {
+            if (top < 0) {
+              return false;
+            }
+
+            if (groupEnd(utf8Scalar(source, starts[top])) != scalar) {
+              return false;
+            }
+
+            long open = top;
+            top = pairs[open];
+            set(pairs, open, token);
+            set(pairs, token, open);
+          }
+        }
+      }
+
+      token += 1;
+    }
+
+    return top == -1;
   }
 
   /// Checks whether `tokenText` denotes the same canonical value.

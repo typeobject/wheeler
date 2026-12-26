@@ -143,6 +143,26 @@ final class NativeCompilerSourceLoopProductsExampleTest {
   }
 
   @Test
+  void rejectsALaterBlockWithAnotherBlocksClosingBrace() throws Exception {
+    // The second loop's close is also a valid scanner token. Moving the
+    // first loop's end there would assign its sibling to the wrong body.
+    int open = SOURCE.indexOf('{', SOURCE.indexOf("while (cursor"));
+    int next = SOURCE.indexOf('{', SOURCE.indexOf("while (0"));
+    int length = matchingClose(SOURCE, next) + 1 - open;
+    var machine = new VirtualMachine(
+        program(SOURCE, "set(blocks, 4097, " + length + ");"),
+        SOURCE.getBytes(StandardCharsets.UTF_8), 1);
+    machine.run();
+
+    assertEquals(1, machine.global("blocksValid"));
+    assertEquals(0, machine.global("loopsValid"));
+    assertEquals(0, machine.global("statementCount"));
+    assertEquals(91, machine.global("firstLoopLimit"));
+    assertEquals(92, machine.global("firstConditionLeftStart"));
+    assertEquals(93, machine.global("firstLoopStart"));
+  }
+
+  @Test
   void rejectsForgedBlockParentsWithoutPublishingRows() throws Exception {
     VirtualMachine machine = new VirtualMachine(
         program(SOURCE, /* forgeParent= */ true),
@@ -178,6 +198,10 @@ final class NativeCompilerSourceLoopProductsExampleTest {
   }
 
   private static Program program(String source, boolean forgeParent) throws Exception {
+    return program(source, forgeParent ? "set(blocks, 1024, 1024);" : "");
+  }
+
+  private static Program program(String source, String changeBlocks) throws Exception {
     int firstStart = source.indexOf("{", source.indexOf("nested()"));
     int firstEnd = matchingClose(source, firstStart) + 1;
     int secondStart = source.indexOf("{", source.indexOf("empty()"));
@@ -303,7 +327,7 @@ final class NativeCompilerSourceLoopProductsExampleTest {
             firstEnd - firstStart,
             secondStart,
             secondEnd - secondStart,
-            forgeParent ? "set(blocks, 1024, 1024);" : ""));
+            changeBlocks));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.source_loop_products");
   }

@@ -43,72 +43,6 @@ classical class SourceAggregateOperations {
     return new Operation(kind, 0, 0, -1, 0, 0, -1);
   }
 
-  private long closing(long scalar) {
-    if (scalar == PUNCTUATION_OPEN_PAREN) {
-      return PUNCTUATION_CLOSE_PAREN;
-    }
-
-    if (scalar == PUNCTUATION_OPEN_SQUARE) {
-      return PUNCTUATION_CLOSE_SQUARE;
-    }
-
-    if (scalar == PUNCTUATION_OPEN_BRACE) {
-      return PUNCTUATION_CLOSE_BRACE;
-    }
-
-    return 0;
-  }
-
-  // An unmatched opener points to its parent. Once it closes, replace
-  // that link with the matching token. This one table serves both walks.
-  private boolean pairGroups(
-    borrow utf8 source,
-    borrow mut words kinds,
-    borrow mut words starts,
-    long count,
-    borrow mut words pairs
-  ) {
-    long top = -1;
-    long token = 0;
-    while (token < count) limit MAX_COMPILER_TOKENS {
-      if (kinds[token] == 3) {
-        long scalar = utf8Scalar(source, starts[token]);
-        if (0 < closing(scalar)) {
-          set(pairs, token, top);
-          top = token;
-        } else {
-          boolean end = scalar == PUNCTUATION_CLOSE_PAREN;
-          if (scalar == PUNCTUATION_CLOSE_SQUARE) {
-            end = true;
-          }
-
-          if (scalar == PUNCTUATION_CLOSE_BRACE) {
-            end = true;
-          }
-
-          if (end) {
-            if (top < 0) {
-              return false;
-            }
-
-            if (closing(utf8Scalar(source, starts[top])) != scalar) {
-              return false;
-            }
-
-            long open = top;
-            top = pairs[open];
-            set(pairs, open, token);
-            set(pairs, token, open);
-          }
-        }
-      }
-
-      token += 1;
-    }
-
-    return top == -1;
-  }
-
   private long stageArguments(
     borrow utf8 source,
     borrow mut words kinds,
@@ -544,7 +478,7 @@ classical class SourceAggregateOperations {
     SourceAggregateOperationPlan plan = new SourceAggregateOperationPlan(0, 0, false);
     if (-1 < count) {
       if (-1 < first) {
-        if (pairGroups(source, kinds, starts, count, pairs)) {
+        if (pairSourceGroups(source, kinds, starts, count, pairs)) {
           plan = operations(
             source,
             kinds,

@@ -2,108 +2,31 @@
 
 module wheeler.compiler.closure.source_value_products;
 
-import wheeler.compiler.closure.direct_buffer_operands;
-import wheeler.compiler.closure.direct_statement_coordinates;
-import wheeler.compiler.closure.loop_body_instruction_encoding;
+import wheeler.compiler.closure.callable_signature_products;
 import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.loop_body_values;
-import wheeler.compiler.closure.source_call_argument_layouts;
-import wheeler.compiler.closure.source_call_argument_products;
 import wheeler.compiler.closure.source_global_assertion_profile;
-import wheeler.compiler.closure.source_global_references;
-import wheeler.compiler.closure.source_reversible_result_relations;
+import wheeler.compiler.closure.statement_frames;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
-import wheeler.compiler.local_opcodes;
-import wheeler.compiler.opcodes;
+import wheeler.compiler.module_linker;
 import wheeler.compiler.source_scalars;
-import wheeler.compiler.statement_opcodes;
 import wheeler.compiler.tokens;
-import wheeler.compiler.type_codes;
-import wheeler.lexer.scanner;
 
 classical class SourceValueProducts {
-  private const long FUNCTION_LOCAL_ROWS = 64;
   private const long MAX_CALLABLES = 4096;
   private const long MAX_LOCAL_CALLABLES = 64;
   private const long MAX_FRAME_LOCALS = 256;
   private const long MAX_STATEMENTS = 4096;
-  private const long MAX_VALUES = 1024;
-  private const long SOURCE_STATEMENT_ROWS = 24576;
-  private const long VALUE_ROWS = 7168;
-  private const long TOKEN_COLUMNS = 3;
-  private const long STATEMENT_LOCAL_COLUMNS = 2;
-  private const long STATEMENT_LOCAL_ROWS = MAX_STATEMENTS * STATEMENT_LOCAL_COLUMNS;
-  private const long WORD_BYTES = 8;
-  private const long STAGING_WORDS = MAX_COMPILER_TOKENS * TOKEN_COLUMNS + VALUE_ROWS
-    + FUNCTION_LOCAL_ROWS + STATEMENT_LOCAL_ROWS;
-  private const long STAGING_BYTES = STAGING_WORDS * WORD_BYTES;
-  private const long STAGING_BUFFERS = TOKEN_COLUMNS + 3;
+  private const long MAX_CALLS = 256;
+  private const long SOURCE_STATEMENT_ROWS = 6 * MAX_STATEMENTS;
+  private const long STATEMENT_LOCAL_ROWS = 2 * MAX_STATEMENTS;
+  private const long STAGING_WORDS = MAX_COMPILER_TOKENS * 3 + LOOP_VALUE_ROWS + MAX_LOCAL_CALLABLES
+    + STATEMENT_LOCAL_ROWS;
+  private const long STAGING_BYTES = STAGING_WORDS * 8;
 
-  private long bufferWidth(
-    borrow utf8 source,
-    long token,
-    long count,
-    borrow mut words kinds,
-    borrow mut words starts,
-    borrow mut words lengths,
-    long word,
-    long owner,
-    long ordinal,
-    long valueCount,
-    borrow mut words values
-  ) {
-    boolean initializer = word == TOKEN_LONG;
-    if (initializer) {
-      token += 3;
-    } else {
-      if (bufferWriteWord(word) == false) {
-        return 0;
-      }
-    }
-
-    BufferForm form = directBufferForm(
-      source,
-      token,
-      count,
-      kinds,
-      starts,
-      lengths,
-      initializer
-    );
-    if (form.valid == false) {
-      return 0;
-    }
-
-    LoopBodyValue buffer = resolveLoopBodyValue(
-      source,
-      starts[form.buffer],
-      lengths[form.buffer],
-      owner,
-      ordinal,
-      valueCount,
-      values
-    );
-    if (buffer.valid == false) {
-      return 0;
-    }
-
-    long type = directBufferLocalType(
-      source,
-      owner,
-      buffer.local,
-      valueCount,
-      values,
-      count,
-      starts,
-      lengths
-    );
-    BufferLayout layout = directBufferLayout(form, type);
-    return layout.locals;
-  }
-
-  /// Reports named values and reserved widths, not complete operand-name admission.
-  /// Instruction binding must still validate every assertion before statement publication.
+  /// The instruction pass still has to bind every operand. Frame planning
+  /// publishes the names and widths it needs to do that work.
   public record SourceValueProductPlan(
     long valueCount,
     long failureFunction,
@@ -112,56 +35,575 @@ classical class SourceValueProducts {
     boolean valid
   ) {}
 
-  /// Publishes named locals for ordinary bodies that contain no calls.
-  public SourceValueProductPlan materializeSourceValueProducts(
-    borrow utf8 source,
-    borrow byteview globalNames,
-    long globalCount,
-    long globalProductStart,
-    borrow mut words globals,
-    long archiveSourceStart,
+  private record SourceWindow(
+    long archiveStart,
     long firstCallable,
     long callableCount,
-    borrow mut words bodyStarts,
     long statementCount,
-    borrow mut words statementRows,
-    long statementStartRow,
-    long statementLengthRow,
+    long startRow,
+    long lengthRow,
+    long callCount,
+    long globalCount,
+    long globalStart
+  ) {}
+
+  private SourceValueProductPlan failure(long owner, long statement, long code) {
+    return new SourceValueProductPlan(0, owner, statement, code, false);
+  }
+
+  private void requireWindow(
+    SourceWindow window,
+    borrow utf8 source,
+    borrow mut words globals,
+    borrow mut words effects,
+    borrow mut words bodies,
+    borrow mut words statements,
+    borrow mut words calls,
+    borrow mut words callStatements,
+    borrow mut words values,
+    borrow mut words counts,
+    borrow mut words locals
+  ) {
+    assert(-1 < window.archiveStart);
+    assert(-1 < window.firstCallable);
+    assert(-1 < window.callableCount);
+    assert(window.callableCount < MAX_LOCAL_CALLABLES + 1);
+    assert(window.firstCallable < MAX_CALLABLES - window.callableCount + 1);
+    assert(window.callableCount < bufferLength(effects) + 1);
+    assert(bufferLength(bodies) == MAX_CALLABLES);
+
+    assert(-1 < window.statementCount);
+    assert(window.statementCount < MAX_STATEMENTS + 1);
+    long rows = bufferLength(statements);
+    if (rows != SOURCE_STATEMENT_ROWS) {
+      assert(rows == LOOP_STATEMENT_ROWS);
+    }
+
+    assert(-1 < window.startRow);
+    assert(-1 < window.lengthRow);
+    assert(window.startRow < rows - window.statementCount + 1);
+    assert(window.lengthRow < rows - window.statementCount + 1);
+    assert(-1 < window.callCount);
+    assert(window.callCount < MAX_CALLS + 1);
+    assert(bufferLength(calls) == MAX_CALLS * 4);
+    assert(bufferLength(callStatements) == MAX_CALLS);
+    assert(bufferLength(values) == LOOP_VALUE_ROWS);
+    assert(bufferLength(counts) == MAX_LOCAL_CALLABLES);
+    assert(bufferLength(locals) == STATEMENT_LOCAL_ROWS);
+    requireSourceGlobalDeclarationRanges(
+      source,
+      window.globalCount,
+      window.globalStart,
+      globals
+    );
+  }
+
+  // The block pass groups siblings together. Index its rows by source
+  // ordinal so a nested declaration precedes the next outer statement.
+  // Plain statement tables number from one. Loop tables number from zero.
+  private boolean schedule(
+    SourceWindow window,
+    borrow mut words statements,
+    borrow mut words callStatements,
+    borrow mut words ends,
+    borrow mut words work
+  ) {
+    long owner = 0;
+    long row = 0;
+    while (row < window.statementCount) limit MAX_STATEMENTS {
+      owner = statements[row];
+      if (owner < 0) {
+        return false;
+      }
+
+      if (window.callableCount - 1 < owner) {
+        return false;
+      }
+
+      set(ends, owner, ends[owner] + 1);
+      row += 1;
+    }
+
+    owner = 1;
+    while (owner < window.callableCount) limit MAX_LOCAL_CALLABLES {
+      set(ends, owner, ends[owner - 1] + ends[owner]);
+      owner += 1;
+    }
+
+    long first = 0;
+    if (bufferLength(statements) == SOURCE_STATEMENT_ROWS) {
+      first = 1;
+    }
+
+    row = 0;
+    while (row < window.statementCount) limit MAX_STATEMENTS {
+      owner = statements[row];
+      long start = 0;
+      if (0 < owner) {
+        start = ends[owner - 1];
+      }
+
+      long ordinal = statements[LOOP_STATEMENT_ORDINAL_ROW + row];
+      if (ordinal < first) {
+        return false;
+      }
+
+      if (ends[owner] - start + first - 1 < ordinal) {
+        return false;
+      }
+
+      long position = start + ordinal - first;
+      if (work[position] != 0) {
+        return false;
+      }
+
+      set(work, position, row + 1);
+      row += 1;
+    }
+
+    // Both indexes use one-based references so zero can mean absent.
+    // Each call must have its own statement before the base replaces it.
+    long call = 0;
+    while (call < window.callCount) limit MAX_CALLS {
+      long statement = callStatements[call];
+      if (statement < 0) {
+        return false;
+      }
+
+      if (window.statementCount - 1 < statement) {
+        return false;
+      }
+
+      if (work[MAX_STATEMENTS + statement] != 0) {
+        return false;
+      }
+
+      set(work, MAX_STATEMENTS + statement, call + 1);
+      call += 1;
+    }
+
+    return true;
+  }
+
+  private void bind(
+    borrow mut words values,
+    long row,
+    long owner,
+    long name,
+    long size,
+    long local,
+    long ordinal,
+    long start,
+    long length
+  ) {
+    set(values, row, owner);
+    set(values, LOOP_VALUE_COUNT_LIMIT + row, name);
+    set(values, 2 * LOOP_VALUE_COUNT_LIMIT + row, size);
+    set(values, 3 * LOOP_VALUE_COUNT_LIMIT + row, local);
+    set(values, 4 * LOOP_VALUE_COUNT_LIMIT + row, ordinal);
+    set(values, 5 * LOOP_VALUE_COUNT_LIMIT + row, start);
+    set(values, 6 * LOOP_VALUE_COUNT_LIMIT + row, length);
+  }
+
+  // The callable front already checked the header. Walk back from the
+  // opening brace to find its matching parameter list in scanner storage.
+  private long parameterOpen(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long body
+  ) {
+    if (body < 2) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, body, PUNCTUATION_OPEN_BRACE) == false) {
+      return -1;
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, body - 1, PUNCTUATION_CLOSE_PAREN) == false
+    ) {
+      return -1;
+    }
+
+    long depth = 1;
+    long token = body - 2;
+    while (-1 < token) limit MAX_COMPILER_TOKENS {
+      if (punctuationAt(source, kinds, starts, token, PUNCTUATION_CLOSE_PAREN)) {
+        depth += 1;
+      }
+
+      if (punctuationAt(source, kinds, starts, token, PUNCTUATION_OPEN_PAREN)) {
+        depth -= 1;
+        if (depth == 0) {
+          return token;
+        }
+      }
+
+      token -= 1;
+    }
+
+    return -1;
+  }
+
+  private long parameters(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long owner,
+    long bodyStart,
+    long valueCount,
+    borrow mut words values
+  ) {
+    long body = tokenAtStart(bodyStart, count, starts);
+    long open = parameterOpen(source, kinds, starts, body);
+    if (open < 0) {
+      return -1;
+    }
+
+    long close = body - 1;
+    long total = parameterCount(source, kinds, starts, open, close);
+    if (total < 0) {
+      return -1;
+    }
+
+    if (LOOP_VALUE_COUNT_LIMIT - valueCount < total) {
+      return -1;
+    }
+
+    long local = 0;
+    long cursor = open + 1;
+    while (cursor < close) limit MAX_CALLABLE_PARAMETERS {
+      long first = cursor;
+      while (cursor < close) limit MAX_COMPILER_TOKENS {
+        if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_COMMA)) {
+          break;
+        }
+
+        cursor += 1;
+      }
+
+      long token = cursor - 1;
+      if (token < first + 1) {
+        return -1;
+      }
+
+      if (kinds[token] != 1) {
+        return -1;
+      }
+
+      if (total - 1 < local) {
+        return -1;
+      }
+
+      long start = starts[token];
+      long length = lengths[token];
+      bind(values, valueCount + local, owner, start, length, local, 0, start, length);
+      local += 1;
+      cursor += 1;
+    }
+
+    if (local != total) {
+      return -1;
+    }
+
+    return total;
+  }
+
+  private long measure(
+    SourceWindow window,
+    borrow utf8 source,
+    borrow byteview globalNames,
+    borrow mut words globals,
+    borrow mut words statements,
+    borrow mut words calls,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    long row,
+    long rootBlock,
+    long effect,
+    long base,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words work
+  ) {
+    long token = tokenAtStart(statements[window.startRow + row], count, starts);
+    if (token < 0) {
+      return -1;
+    }
+
+    if (count - 2 < token) {
+      return -1;
+    }
+
+    long word = sourceTokenCode(source, starts, lengths, token);
+    boolean root = statements[MAX_STATEMENTS + row] == rootBlock;
+    boolean guarded = false;
+    if (root) {
+      if (word == TOKEN_IF) {
+        if (bufferLength(statements) == LOOP_STATEMENT_ROWS) {
+          guarded = statements[LOOP_STATEMENT_CHILD_COUNT_ROW + row] == 1;
+        }
+      }
+    }
+
+    FrameInput input = new FrameInput(
+      token,
+      statements[window.lengthRow + row],
+      count,
+      word,
+      statements[row],
+      statements[LOOP_STATEMENT_ORDINAL_ROW + row],
+      work[MAX_STATEMENTS + row] - 1,
+      effect,
+      root,
+      guarded
+    );
+    StatementFrame frame = statementFrame(
+      input,
+      source,
+      kinds,
+      starts,
+      lengths,
+      globalNames,
+      window.globalCount,
+      window.globalStart,
+      globals,
+      calls,
+      valueCount,
+      values
+    );
+    if (frame.width < 0) {
+      return -1;
+    }
+
+    if (MAX_FRAME_LOCALS - base < frame.width) {
+      return -1;
+    }
+
+    if (-1 < frame.destination) {
+      if (frame.width - 1 < frame.destination) {
+        return -1;
+      }
+
+      if (kinds[token + 1] != 1) {
+        return -1;
+      }
+
+      if (valueCount == LOOP_VALUE_COUNT_LIMIT) {
+        return -1;
+      }
+
+      bind(
+        values,
+        valueCount,
+        input.owner,
+        starts[token + 1],
+        lengths[token + 1],
+        base + frame.destination,
+        input.ordinal,
+        starts[token],
+        input.length
+      );
+      valueCount += 1;
+    }
+
+    // The caller consumes this width before replacing it with the base.
+    set(work, MAX_STATEMENTS + row, frame.width);
+    return valueCount;
+  }
+
+  // An ordinal can order a nested statement before the next sibling.
+  // Check the result against the original bytes before allowing one
+  // declaration to enter another statement's scope.
+  private boolean ordered(
+    SourceWindow window,
+    long extent,
+    long prior,
+    long position,
+    long end,
+    borrow mut words statements,
+    borrow mut words work
+  ) {
+    while (position < end) limit MAX_STATEMENTS {
+      long row = work[position] - 1;
+      long offset = statements[window.startRow + row];
+      long size = statements[window.lengthRow + row];
+      if (offset < prior + 1) {
+        return false;
+      }
+
+      if (size < 1) {
+        return false;
+      }
+
+      if (extent - size < offset) {
+        return false;
+      }
+
+      prior = offset;
+      position += 1;
+    }
+
+    return true;
+  }
+
+  private SourceValueProductPlan planFrames(
+    SourceWindow window,
+    borrow utf8 source,
+    borrow byteview globalNames,
+    borrow mut words globals,
+    borrow mut words effects,
+    borrow mut words bodies,
+    borrow mut words statements,
+    borrow mut words calls,
+    borrow mut words callStatements,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words values,
+    borrow mut words counts,
+    borrow mut words work
+  ) {
+    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    if (count < 0) {
+      return failure(-1, -1, 1);
+    }
+
+    if (schedule(window, statements, callStatements, counts, work) == false) {
+      return failure(-1, -1, 2);
+    }
+
+    long owner = 0;
+    long position = 0;
+    long valueCount = 0;
+    while (owner < window.callableCount) limit MAX_LOCAL_CALLABLES {
+      long start = bodies[window.firstCallable + owner];
+      if (start < window.archiveStart) {
+        return failure(owner, -1, 1);
+      }
+
+      long base = parameters(
+        source,
+        kinds,
+        starts,
+        lengths,
+        count,
+        owner,
+        start - window.archiveStart,
+        valueCount,
+        values
+      );
+      if (base < 0) {
+        return failure(owner, -1, 1);
+      }
+
+      valueCount += base;
+      long root = loopBodyRootBlockForOwner(owner, window.statementCount, statements);
+      long end = counts[owner];
+      if (
+        ordered(
+          window,
+          bufferLength(source),
+          start - window.archiveStart,
+          position,
+          end,
+          statements,
+          work
+        ) == false
+      ) {
+        return failure(owner, -1, 2);
+      }
+
+      while (position < end) limit MAX_STATEMENTS {
+        long row = work[position] - 1;
+        valueCount = measure(
+          window,
+          source,
+          globalNames,
+          globals,
+          statements,
+          calls,
+          kinds,
+          starts,
+          lengths,
+          count,
+          row,
+          root,
+          effects[owner],
+          base,
+          valueCount,
+          values,
+          work
+        );
+        if (valueCount < 0) {
+          return failure(owner, row, 2);
+        }
+
+        // The schedule still gives the next row. Store this row's base
+        // in place of its width so the next base also marks its end.
+        long width = work[MAX_STATEMENTS + row];
+        set(work, MAX_STATEMENTS + row, base);
+        base += width;
+        position += 1;
+      }
+
+      set(counts, owner, base);
+      owner += 1;
+    }
+
+    return new SourceValueProductPlan(valueCount, -1, -1, 0, true);
+  }
+
+  private void publish(
+    SourceWindow window,
+    long valueCount,
+    borrow mut words statements,
+    borrow mut words values,
+    borrow mut words counts,
+    borrow mut words work,
     borrow mut words valueRows,
     borrow mut words functionLocalCounts,
     borrow mut words statementLocalRows
   ) {
-    region noCalls = new region(/* bytes= */ 10752, /* allocations= */ 3);
-    words effects = allocate(noCalls, MAX_LOCAL_CALLABLES);
-    words callRows = allocate(noCalls, /* length= */ 1024);
-    words callStatements = allocate(noCalls, /* length= */ 256);
-    SourceValueProductPlan plan = materializeSourceValueProductsWithCalls(
-      source,
-      globalNames,
-      globalCount,
-      globalProductStart,
-      globals,
-      archiveSourceStart,
-      firstCallable,
-      callableCount,
-      effects,
-      bodyStarts,
-      statementCount,
-      statementRows,
-      statementStartRow,
-      statementLengthRow,
-      /* callCount= */ 0,
-      callRows,
-      callStatements,
-      valueRows,
-      functionLocalCounts,
-      statementLocalRows
-    );
-    drop(callStatements);
-    drop(callRows);
-    drop(effects);
-    drop(noCalls);
-    return plan;
+    long column = 0;
+    while (column < 7) limit 7 {
+      long value = 0;
+      while (value < valueCount) limit LOOP_VALUE_COUNT_LIMIT {
+        long cell = column * LOOP_VALUE_COUNT_LIMIT + value;
+        set(valueRows, cell, values[cell]);
+        value += 1;
+      }
+
+      column += 1;
+    }
+
+    long owner = 0;
+    while (owner < window.callableCount) limit MAX_LOCAL_CALLABLES {
+      set(functionLocalCounts, owner, counts[owner]);
+      owner += 1;
+    }
+
+    long position = window.statementCount;
+    long end = 0;
+    while (0 < position) limit MAX_STATEMENTS {
+      position -= 1;
+      long row = work[position] - 1;
+      if (owner != statements[row]) {
+        owner = statements[row];
+        end = counts[owner];
+      }
+
+      long base = work[MAX_STATEMENTS + row];
+      set(statementLocalRows, row, base);
+      set(statementLocalRows, MAX_STATEMENTS + row, end - base);
+      end = base;
+    }
   }
 
   /// Publishes named locals from statement and exact source-call products.
@@ -187,780 +629,130 @@ classical class SourceValueProducts {
     borrow mut words functionLocalCounts,
     borrow mut words statementLocalRows
   ) {
-    assert(-1 < archiveSourceStart);
-    assert(-1 < firstCallable);
-    assert(firstCallable < MAX_CALLABLES + 1);
-    assert(-1 < callableCount);
-    assert(callableCount < MAX_LOCAL_CALLABLES + 1);
-    assert(callableCount < MAX_CALLABLES - firstCallable + 1);
-    assert(callableCount < bufferLength(effects) + 1);
+    SourceWindow window = new SourceWindow(
+      archiveSourceStart,
+      firstCallable,
+      callableCount,
+      statementCount,
+      statementStartRow,
+      statementLengthRow,
+      callCount,
+      globalCount,
+      globalProductStart
+    );
+    requireWindow(
+      window,
+      source,
+      globals,
+      effects,
+      bodyStarts,
+      statementRows,
+      callRows,
+      callStatements,
+      valueRows,
+      functionLocalCounts,
+      statementLocalRows
+    );
 
-    assert(bufferLength(bodyStarts) == MAX_CALLABLES);
-    assert(-1 < statementCount);
-    assert(statementCount < MAX_STATEMENTS + 1);
-    boolean statementRowsValid = bufferLength(statementRows) == SOURCE_STATEMENT_ROWS;
-    if (bufferLength(statementRows) == LOOP_STATEMENT_ROWS) {
-      statementRowsValid = true;
-    }
+    region staging = new region(STAGING_BYTES, /* allocations= */ 6);
+    words kinds = allocate(staging, MAX_COMPILER_TOKENS);
+    words starts = allocate(staging, MAX_COMPILER_TOKENS);
+    words lengths = allocate(staging, MAX_COMPILER_TOKENS);
+    words values = allocate(staging, LOOP_VALUE_ROWS);
+    words counts = allocate(staging, MAX_LOCAL_CALLABLES);
+    words work = allocate(staging, STATEMENT_LOCAL_ROWS);
 
-    assert(statementRowsValid);
-    assert(-1 < statementStartRow);
-    assert(-1 < statementLengthRow);
-    assert(statementStartRow < bufferLength(statementRows));
-    assert(statementLengthRow < bufferLength(statementRows));
-    assert(-1 < callCount);
-    assert(callCount < 257);
-    assert(bufferLength(callRows) == 1024);
-    assert(bufferLength(callStatements) == 256);
-    assert(bufferLength(valueRows) == VALUE_ROWS);
-    assert(bufferLength(functionLocalCounts) == FUNCTION_LOCAL_ROWS);
-    assert(bufferLength(statementLocalRows) == STATEMENT_LOCAL_ROWS);
-    requireSourceGlobalDeclarationRanges(source, globalCount, globalProductStart, globals);
-
-    region staging = new region(STAGING_BYTES, STAGING_BUFFERS);
-    words tokenKinds = allocate(staging, MAX_COMPILER_TOKENS);
-    words tokenStarts = allocate(staging, MAX_COMPILER_TOKENS);
-    words tokenLengths = allocate(staging, MAX_COMPILER_TOKENS);
-    words stagedValues = allocate(staging, VALUE_ROWS);
-    words stagedLocalCounts = allocate(staging, FUNCTION_LOCAL_ROWS);
-    words stagedStatementLocals = allocate(staging, STATEMENT_LOCAL_ROWS);
-    boolean valid = true;
-    long failureFunction = -1;
-    long failureStatement = -1;
-    long failureCode = 0;
-    long tokenCount = 0;
-    ScanResult scanned = scan(source, tokenKinds, tokenStarts, tokenLengths);
-    match (scanned) {
-      case ScanResult.Error(ScanDiagnostic diagnostic) {
-        valid = false;
-        tokenCount = diagnostic.offset - diagnostic.offset;
-      }
-      case ScanResult.Value(long scannedCount) {
-        tokenCount = scannedCount;
-      }
-    }
-
-    long readToken = 0;
-    long semanticCount = 0;
-    while (readToken < tokenCount) limit MAX_COMPILER_TOKENS {
-      long kind = tokenKinds[readToken];
-      if (kind != 4) {
-        if (kind != 5) {
-          set(tokenKinds, semanticCount, kind);
-          set(tokenStarts, semanticCount, tokenStarts[readToken]);
-          set(tokenLengths, semanticCount, tokenLengths[readToken]);
-          semanticCount += 1;
-        }
-      }
-
-      readToken += 1;
-    }
-
-    long valueCount = 0;
-    long localFunction = 0;
-    while (localFunction < callableCount) limit MAX_LOCAL_CALLABLES {
-      long callable = firstCallable + localFunction;
-      long functionRootBlock = loopBodyRootBlockForOwner(
-        localFunction,
-        statementCount,
-        statementRows
+    SourceValueProductPlan result = planFrames(
+      window,
+      source,
+      globalNames,
+      globals,
+      effects,
+      bodyStarts,
+      statementRows,
+      callRows,
+      callStatements,
+      kinds,
+      starts,
+      lengths,
+      values,
+      counts,
+      work
+    );
+    if (result.valid) {
+      publish(
+        window,
+        result.valueCount,
+        statementRows,
+        values,
+        counts,
+        work,
+        valueRows,
+        functionLocalCounts,
+        statementLocalRows
       );
-      long bodyStart = bodyStarts[callable] - archiveSourceStart;
-      long openBody = -1;
-      long bodyMatches = 0;
-      long token = 0;
-      while (token < semanticCount) limit MAX_COMPILER_TOKENS {
-        if (tokenStarts[token] == bodyStart) {
-          if (punctuationAt(source, tokenKinds, tokenStarts, token, 123)) {
-            openBody = token;
-            bodyMatches += 1;
-          }
-        }
-
-        token += 1;
-      }
-
-      if (bodyMatches != 1) {
-        valid = false;
-      }
-
-      long closeParameters = openBody - 1;
-      if (closeParameters < 0) {
-        valid = false;
-      } else {
-        if (
-          punctuationAt(source, tokenKinds, tokenStarts, closeParameters, 41) == false
-        ) {
-          valid = false;
-        }
-      }
-
-      long openParameters = -1;
-      long parameterDepth = 0;
-      long reverseToken = closeParameters;
-      while (-1 < reverseToken) limit MAX_COMPILER_TOKENS {
-        if (punctuationAt(source, tokenKinds, tokenStarts, reverseToken, 41)) {
-          parameterDepth += 1;
-        }
-
-        if (punctuationAt(source, tokenKinds, tokenStarts, reverseToken, 40)) {
-          parameterDepth -= 1;
-          if (parameterDepth == 0) {
-            openParameters = reverseToken;
-            reverseToken = -1;
-          }
-        }
-
-        if (-1 < reverseToken) {
-          reverseToken -= 1;
-        }
-      }
-
-      if (openParameters < 0) {
-        valid = false;
-      }
-
-      if (valid == false) {
-        if (failureCode == 0) {
-          failureFunction = localFunction;
-          failureCode = 1;
-        }
-      }
-
-      long parameterCount = 0;
-      long parameterToken = openParameters + 1;
-      while (parameterToken < closeParameters) limit MAX_COMPILER_TOKENS {
-        if (tokenKinds[parameterToken] == 1) {
-          boolean parameterName = parameterToken + 1 == closeParameters;
-          if (parameterToken + 1 < closeParameters) {
-            parameterName = punctuationAt(
-              source,
-              tokenKinds,
-              tokenStarts,
-              parameterToken + 1,
-              44
-            );
-          }
-
-          if (parameterName) {
-            if (MAX_VALUES < valueCount + 1) {
-              valid = false;
-            } else {
-              set(stagedValues, valueCount, localFunction);
-              set(stagedValues, 1024 + valueCount, tokenStarts[parameterToken]);
-              set(stagedValues, 2048 + valueCount, tokenLengths[parameterToken]);
-              set(stagedValues, 3072 + valueCount, parameterCount);
-              set(stagedValues, 4096 + valueCount, 0);
-              set(stagedValues, 5120 + valueCount, tokenStarts[parameterToken]);
-              set(stagedValues, 6144 + valueCount, tokenLengths[parameterToken]);
-              valueCount += 1;
-              parameterCount += 1;
-            }
-          }
-        }
-
-        parameterToken += 1;
-      }
-
-      long localBase = parameterCount;
-      long priorStatementOrdinal = -1;
-      boolean selectingStatement = true;
-      while (selectingStatement) limit MAX_STATEMENTS {
-        long statement = -1;
-        long selectedStatementOrdinal = MAX_STATEMENTS + 1;
-        long statementCandidate = 0;
-        while (statementCandidate < statementCount) limit MAX_STATEMENTS {
-          if (statementRows[statementCandidate] == localFunction) {
-            long candidateOrdinal = statementRows[8192 + statementCandidate];
-            if (priorStatementOrdinal < candidateOrdinal) {
-              if (candidateOrdinal < selectedStatementOrdinal) {
-                statement = statementCandidate;
-                selectedStatementOrdinal = candidateOrdinal;
-              }
-            }
-          }
-
-          statementCandidate += 1;
-        }
-
-        if (statement < 0) {
-          selectingStatement = false;
-        } else {
-          priorStatementOrdinal = selectedStatementOrdinal;
-          long statementStart = statementRows[statementStartRow + statement];
-          long statementToken = -1;
-          long statementTokenMatches = 0;
-          token = 0;
-          while (token < semanticCount) limit MAX_COMPILER_TOKENS {
-            if (tokenStarts[token] == statementStart) {
-              statementToken = token;
-              statementTokenMatches += 1;
-            }
-
-            token += 1;
-          }
-
-          if (statementTokenMatches != 1) {
-            valid = false;
-          }
-
-          long opcode = -1;
-          long localWidth = 0;
-          long resultLocal = -1;
-          long statementCall = -1;
-          long statementCallMatches = 0;
-          long candidateCall = 0;
-          while (candidateCall < callCount) limit 256 {
-            if (callStatements[candidateCall] == statement) {
-              statementCall = candidateCall;
-              statementCallMatches += 1;
-            }
-
-            candidateCall += 1;
-          }
-
-          if (1 < statementCallMatches) {
-            valid = false;
-          }
-
-          if (-1 < statementToken) {
-            opcode = statementOpcode(source, tokenStarts, tokenLengths, statementToken);
-            if (-1 < opcode) {
-              localWidth = statementLocalCount(opcode);
-              resultLocal = statementResultLocal(opcode, localBase);
-              if (
-                punctuationAt(source, tokenKinds, tokenStarts, statementToken + 4, 91)
-              ) {
-                if (tokenKinds[statementToken + 5] != 1) {
-                  if (tokenKinds[statementToken + 7] == 1) {
-                    localWidth += 2;
-                    resultLocal += 2;
-                  }
-                }
-              }
-
-              long statementWordCode = sourceTokenCode(
-                source,
-                tokenStarts,
-                tokenLengths,
-                statementToken
-              );
-              boolean indexedBufferCopy = loopBufferSetToken(statementWordCode);
-
-              if (indexedBufferCopy) {
-                indexedBufferCopy = punctuationAt(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  statementToken + 7,
-                  91
-                );
-              }
-
-              if (indexedBufferCopy) {
-                LoopBodyValue indexedWriteOwner = resolveLoopBodyValue(
-                  source,
-                  tokenStarts[statementToken + 2],
-                  tokenLengths[statementToken + 2],
-                  localFunction,
-                  statementRows[8192 + statement],
-                  valueCount,
-                  stagedValues
-                );
-                LoopBodyValue indexedReadOwner = resolveLoopBodyValue(
-                  source,
-                  tokenStarts[statementToken + 6],
-                  tokenLengths[statementToken + 6],
-                  localFunction,
-                  statementRows[8192 + statement],
-                  valueCount,
-                  stagedValues
-                );
-                if (indexedWriteOwner.valid) {
-                  if (indexedReadOwner.valid) {
-                    localWidth = 3;
-                    if (
-                      borrowedLoopBodyLocal(
-                        source,
-                        localFunction,
-                        indexedWriteOwner.local,
-                        valueCount,
-                        stagedValues,
-                        semanticCount,
-                        tokenStarts,
-                        tokenLengths
-                      )
-                    ) {
-                      localWidth += 1;
-                    }
-
-                    if (
-                      borrowedLoopBodyLocal(
-                        source,
-                        localFunction,
-                        indexedReadOwner.local,
-                        valueCount,
-                        stagedValues,
-                        semanticCount,
-                        tokenStarts,
-                        tokenLengths
-                      )
-                    ) {
-                      localWidth += 1;
-                    }
-
-                    if (
-                      punctuationAt(source, tokenKinds, tokenStarts, statementToken + 9, 43)
-                    ) {
-                      localWidth += 2;
-                    }
-                  } else {
-                    valid = false;
-                  }
-                } else {
-                  valid = false;
-                }
-              }
-            } else {
-              if (tokenKinds[statementToken] == 1) {
-                if (tokenKinds[statementToken + 1] == 1) {
-                  localWidth = 2;
-                  resultLocal = localBase + 1;
-                  if (
-                    punctuationAt(source, tokenKinds, tokenStarts, statementToken + 4, 91)
-                  ) {
-                    LoopBodyValue readOwner = resolveLoopBodyValue(
-                      source,
-                      tokenStarts[statementToken + 3],
-                      tokenLengths[statementToken + 3],
-                      localFunction,
-                      statementRows[8192 + statement],
-                      valueCount,
-                      stagedValues
-                    );
-                    if (readOwner.valid) {
-                      localWidth = 3;
-                      long readType = directBufferLocalType(
-                        source,
-                        localFunction,
-                        readOwner.local,
-                        valueCount,
-                        stagedValues,
-                        semanticCount,
-                        tokenStarts,
-                        tokenLengths
-                      );
-                      boolean byteRead = readType == TYPE_BYTE_VIEW;
-                      if (readType == TYPE_BYTES) {
-                        byteRead = true;
-                      }
-
-                      if (readType == TYPE_BYTES_BORROW) {
-                        byteRead = true;
-                      }
-
-                      if (byteRead) {
-                        localWidth = 4;
-                      } else {
-                        if (
-                          borrowedWordsLoopBodyLocal(
-                            source,
-                            localFunction,
-                            readOwner.local,
-                            valueCount,
-                            stagedValues,
-                            semanticCount,
-                            tokenStarts,
-                            tokenLengths
-                          )
-                        ) {
-                          localWidth += 1;
-                        }
-
-                        if (tokenKinds[statementToken + 5] != 1) {
-                          if (tokenKinds[statementToken + 7] == 1) {
-                            localWidth += 2;
-                          }
-                        }
-                      }
-
-                      resultLocal = localBase + localWidth - 1;
-                    } else {
-                      valid = false;
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          if (-1 < statementToken) {
-            long valueWordCode = sourceTokenCode(
-              source,
-              tokenStarts,
-              tokenLengths,
-              statementToken
-            );
-            if (valueWordCode == TOKEN_IF) {
-              if (statementRows[4096 + statement] == functionRootBlock) {
-                if (statementRows[LOOP_STATEMENT_CHILD_COUNT_ROW + statement] == 1) {
-                  localWidth = 3;
-                  if (-1 < statementCall) {
-                    long guardedArity = callRows[512 + statementCall];
-                    if (guardedArity < 0) {
-                      valid = false;
-                    } else {
-                      if (SOURCE_CALL_ARITY_LIMIT < guardedArity) {
-                        valid = false;
-                      } else {
-                        localWidth = guardedArity * 2 + 1;
-                      }
-                    }
-                  }
-
-                  resultLocal = -1;
-                }
-              }
-            }
-
-            if (statementCall < 0) {
-              long store = sourceStoreOperation(
-                source,
-                statementToken,
-                semanticCount,
-                tokenKinds,
-                tokenStarts
-              );
-              long extra = 0;
-              if (-1 < store) {
-                if (store != OPCODE_LOCAL_STORE_GLOBAL) {
-                  // Local updates reuse their destination. Global updates
-                  // read the old value into a temporary after the right side.
-                  if (
-                    sourceGlobalOrdinal(
-                      source,
-                      tokenStarts[statementToken],
-                      tokenLengths[statementToken],
-                      globalNames,
-                      globalCount,
-                      globalProductStart,
-                      globals
-                    ) < 0
-                  ) {
-                    store = -1;
-                  }
-
-                  extra = 1;
-                }
-              }
-
-              if (-1 < store) {
-                SourceReversibleResultRelation assigned = sourceScalarRelation(
-                  source,
-                  statementToken + 2 + extra,
-                  semanticCount,
-                  tokenKinds,
-                  tokenStarts,
-                  tokenLengths,
-                  PUNCTUATION_SEMICOLON
-                );
-                localWidth = SCALAR_RESULT_LOCALS + extra;
-                if (assigned.valid) {
-                  localWidth = scalarRelationValueWidth(assigned.kind) + extra;
-                }
-
-                resultLocal = -1;
-              }
-            }
-
-            boolean declares = valueWordCode == TOKEN_LONG;
-            if (valueWordCode == TOKEN_BOOLEAN) {
-              declares = true;
-            }
-
-            if (declares) {
-              SourceReversibleResultRelation initializerRelation = sourceScalarRelation(
-                source,
-                statementToken + 3,
-                semanticCount,
-                tokenKinds,
-                tokenStarts,
-                tokenLengths,
-                PUNCTUATION_SEMICOLON
-              );
-              if (initializerRelation.valid) {
-                long initializerWidth = scalarRelationValueWidth(initializerRelation.kind);
-                localWidth = initializerWidth + SCALAR_RESULT_LOCALS;
-                resultLocal = localBase + initializerWidth;
-              }
-
-            }
-
-            // Direct reads and writes share their temporary layout with
-            // code generation. The loop planner handles indexed copies.
-            if (statementRows[4096 + statement] == functionRootBlock) {
-              if (statementCall < 0) {
-                long width = bufferWidth(
-                  source,
-                  statementToken,
-                  semanticCount,
-                  tokenKinds,
-                  tokenStarts,
-                  tokenLengths,
-                  valueWordCode,
-                  localFunction,
-                  statementRows[8192 + statement],
-                  valueCount,
-                  stagedValues
-                );
-                if (0 < width) {
-                  localWidth = width;
-                  resultLocal = -1;
-                  if (declares) {
-                    resultLocal = localBase + width - 1;
-                  }
-                }
-              }
-            }
-
-            if (valueWordCode == TOKEN_ASSERT) {
-              SourceReversibleResultRelation assertion = sourceAssertionRelation(
-                source,
-                statementToken,
-                semanticCount,
-                tokenKinds,
-                tokenStarts,
-                tokenLengths
-              );
-              if (assertion.valid) {
-                localWidth = scalarRelationValueWidth(assertion.kind);
-                if (statementRows[4096 + statement] == functionRootBlock) {
-                  long assertionGlobal = globalLiteralAssertionOrdinal(
-                    assertion,
-                    source,
-                    tokenStarts,
-                    tokenLengths,
-                    globalNames,
-                    globalCount,
-                    globalProductStart,
-                    globals
-                  );
-                  if (-1 < assertionGlobal) {
-                    localWidth = 0;
-                  }
-                }
-
-                resultLocal = -1;
-              } else {
-                valid = false;
-              }
-            }
-
-            if (valueWordCode == TOKEN_RETURN) {
-              if (statementCall < 0) {
-                if (
-                  punctuationAt(
-                    source,
-                    tokenKinds,
-                    tokenStarts,
-                    statementToken + 1,
-                    PUNCTUATION_SEMICOLON
-                  )
-                ) {
-                  localWidth = 0;
-                  resultLocal = -1;
-                } else {
-                  if (tokenKinds[statementToken + 1] != 1) {
-                    localWidth = 1;
-                    resultLocal = -1;
-                  } else {
-                    SourceReversibleResultRelation relation = sourceReversibleResultRelation(
-                      source,
-                      statementToken,
-                      semanticCount,
-                      tokenKinds,
-                      tokenStarts,
-                      tokenLengths
-                    );
-                    if (relation.valid == false) {
-                      valid = false;
-                    } else {
-                      if (effects[localFunction] == 0) {
-                        localWidth = scalarRelationValueWidth(relation.kind);
-                      }
-
-                      resultLocal = -1;
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          if (-1 < statementCall) {
-            if (-1 < statementToken) {
-              long callArity = callRows[512 + statementCall];
-              long word = sourceTokenCode(source, tokenStarts, tokenLengths, statementToken);
-              if (word != TOKEN_IF) {
-                long headTokens = sourceCallHeadTokens(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  tokenLengths,
-                  semanticCount,
-                  statementToken
-                );
-                boolean completeCall = sourceCallStatementValid(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  tokenLengths,
-                  semanticCount,
-                  statementToken,
-                  statementRows[statementLengthRow + statement],
-                  callRows[statementCall],
-                  callRows[256 + statementCall],
-                  callArity,
-                  headTokens
-                );
-                if (headTokens == 2) {
-                  if (statementRows[4096 + statement] != functionRootBlock) {
-                    completeCall = false;
-                  }
-                }
-
-                if (completeCall) {
-                  localWidth = callArity * SOURCE_CALL_ARGUMENT_PHASES;
-                  resultLocal = -1;
-                  if (0 < headTokens) {
-                    localWidth += SCALAR_RESULT_LOCALS;
-                  }
-
-                  if (headTokens == 3) {
-                    localWidth += SCALAR_RESULT_LOCALS;
-                    resultLocal = localBase + localWidth - 1;
-                  }
-                } else {
-                  valid = false;
-                }
-              }
-            }
-          }
-
-          if (localWidth < 0) {
-            valid = false;
-          }
-
-          if (MAX_FRAME_LOCALS < localBase + localWidth) {
-            valid = false;
-          }
-
-          if (-1 < resultLocal) {
-            if (MAX_VALUES < valueCount + 1) {
-              valid = false;
-            } else {
-              long nameToken = statementToken + 1;
-              if (tokenKinds[nameToken] != 1) {
-                valid = false;
-              }
-
-              set(stagedValues, valueCount, localFunction);
-              set(stagedValues, 1024 + valueCount, tokenStarts[nameToken]);
-              set(stagedValues, 2048 + valueCount, tokenLengths[nameToken]);
-              set(stagedValues, 3072 + valueCount, resultLocal);
-              set(stagedValues, 4096 + valueCount, statementRows[8192 + statement]);
-              set(stagedValues, 5120 + valueCount, statementStart);
-              set(
-                stagedValues,
-                6144 + valueCount,
-                statementRows[statementLengthRow + statement]
-              );
-              valueCount += 1;
-            }
-          }
-
-          if (valid == false) {
-            if (failureCode == 0) {
-              failureFunction = localFunction;
-              failureStatement = statement;
-              failureCode = 2;
-            }
-          }
-
-          set(stagedStatementLocals, statement, localBase);
-          set(stagedStatementLocals, 4096 + statement, localWidth);
-          localBase += localWidth;
-        }
-      }
-
-      if (MAX_FRAME_LOCALS < localBase) {
-        valid = false;
-        if (failureCode == 0) {
-          failureFunction = localFunction;
-          failureCode = 3;
-        }
-      }
-
-      set(stagedLocalCounts, localFunction, localBase);
-      localFunction += 1;
     }
 
-    if (valid) {
-      long column = 0;
-      while (column < 7) limit 7 {
-        long valueRow = 0;
-        while (valueRow < valueCount) limit MAX_VALUES {
-          set(
-            valueRows,
-            column * MAX_VALUES + valueRow,
-            stagedValues[column * MAX_VALUES + valueRow]
-          );
-          valueRow += 1;
-        }
-
-        column += 1;
-      }
-
-      long row = 0;
-      while (row < callableCount) limit MAX_LOCAL_CALLABLES {
-        set(functionLocalCounts, row, stagedLocalCounts[row]);
-        row += 1;
-      }
-
-      column = 0;
-      while (column < 2) limit 2 {
-        long statementRow = 0;
-        while (statementRow < statementCount) limit MAX_STATEMENTS {
-          set(
-            statementLocalRows,
-            column * MAX_STATEMENTS + statementRow,
-            stagedStatementLocals[column * MAX_STATEMENTS + statementRow]
-          );
-          statementRow += 1;
-        }
-
-        column += 1;
-      }
-    }
-
-    drop(stagedStatementLocals);
-    drop(stagedLocalCounts);
-    drop(stagedValues);
-    drop(tokenLengths);
-    drop(tokenStarts);
-    drop(tokenKinds);
+    drop(work);
+    drop(counts);
+    drop(values);
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
     drop(staging);
-    if (valid == false) {
-      return new SourceValueProductPlan(
-        0,
-        failureFunction,
-        failureStatement,
-        failureCode,
-        false
-      );
-    }
-
-    return new SourceValueProductPlan(valueCount, -1, -1, 0, true);
+    return result;
   }
 
+  /// Publishes named locals for ordinary bodies that contain no calls.
+  public SourceValueProductPlan materializeSourceValueProducts(
+    borrow utf8 source,
+    borrow byteview globalNames,
+    long globalCount,
+    long globalProductStart,
+    borrow mut words globals,
+    long archiveSourceStart,
+    long firstCallable,
+    long callableCount,
+    borrow mut words bodyStarts,
+    long statementCount,
+    borrow mut words statementRows,
+    long statementStartRow,
+    long statementLengthRow,
+    borrow mut words valueRows,
+    borrow mut words functionLocalCounts,
+    borrow mut words statementLocalRows
+  ) {
+    region noCalls = new region(/* bytes= */ 10752, /* allocations= */ 3);
+    words effects = allocate(noCalls, MAX_LOCAL_CALLABLES);
+    words callRows = allocate(noCalls, MAX_CALLS * 4);
+    words callStatements = allocate(noCalls, MAX_CALLS);
+    SourceValueProductPlan plan = materializeSourceValueProductsWithCalls(
+      source,
+      globalNames,
+      globalCount,
+      globalProductStart,
+      globals,
+      archiveSourceStart,
+      firstCallable,
+      callableCount,
+      effects,
+      bodyStarts,
+      statementCount,
+      statementRows,
+      statementStartRow,
+      statementLengthRow,
+      /* callCount= */ 0,
+      callRows,
+      callStatements,
+      valueRows,
+      functionLocalCounts,
+      statementLocalRows
+    );
+
+    drop(callStatements);
+    drop(callRows);
+    drop(effects);
+    drop(noCalls);
+    return plan;
+  }
 }
