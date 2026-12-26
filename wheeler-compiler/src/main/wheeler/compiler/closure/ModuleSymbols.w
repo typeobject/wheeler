@@ -3,8 +3,8 @@
 module wheeler.compiler.closure.module_symbols;
 
 import wheeler.compiler.closure.active_source_slots;
+import wheeler.compiler.closure.declaration_inputs;
 import wheeler.compiler.closure.imported_constant_values;
-import wheeler.compiler.closure.manifest_assertions;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.closure.symbol_identities;
 import wheeler.compiler.compiler_token_limits;
@@ -22,8 +22,10 @@ classical class CountedModuleSymbols {
   private const long MAX_IMPORTS = 3072;
   private const long MAX_LOCAL_MODULES = 512;
   private const long MAX_SOURCE_BYTES = 32768;
-  private const long SYMBOL_ARENA_BYTES = 2068192;
+  private const long INDEX_BYTES = 8 * (7 * MAX_LOCAL_MODULES + MAX_IMPORTS);
+  private const long DECLARATION_BYTES = 8 * 8 * MAX_CLOSURE_SYMBOLS;
   private const long TOKEN_ARENA_BYTES = 98336;
+  private const long IMPORT_BYTES = 8 * (CONSTANT_PRODUCT_ROWS + MAX_LOCAL_MODULES);
 
   /// Names one scalar constant symbol.
   public const long MODULE_SYMBOL_CONSTANT = 1;
@@ -39,87 +41,6 @@ classical class CountedModuleSymbols {
     long peakActiveSources,
     long finalGeneration
   ) {}
-
-  private boolean columnsValid(
-    borrow mut words moduleFirstSymbols,
-    borrow mut words moduleSymbolCounts,
-    borrow mut words moduleProductNameStarts,
-    borrow mut words moduleProductNameLengths,
-    borrow mut words classNameStarts,
-    borrow mut words classNameLengths,
-    borrow mut words moduleImportedSymbolCounts,
-    borrow mut words edgeSymbolCounts,
-    borrow mut words symbolOwners,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words symbolKinds,
-    borrow mut words symbolVisibilities,
-    borrow mut words symbolTypes,
-    borrow mut words symbolValues,
-    borrow mut words symbolResolved
-  ) {
-    if (bufferLength(moduleFirstSymbols) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(moduleSymbolCounts) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(moduleProductNameStarts) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(moduleProductNameLengths) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(classNameStarts) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(classNameLengths) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(moduleImportedSymbolCounts) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
-
-    if (bufferLength(edgeSymbolCounts) == MAX_IMPORTS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolOwners) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolStarts) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolLengths) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolKinds) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolVisibilities) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolTypes) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    if (bufferLength(symbolValues) == MAX_CLOSURE_SYMBOLS) {} else {
-      return false;
-    }
-
-    return bufferLength(symbolResolved) == MAX_CLOSURE_SYMBOLS;
-  }
 
   private long stateEnd(
     borrow utf8 source,
@@ -179,175 +100,19 @@ classical class CountedModuleSymbols {
     return true;
   }
 
-  private long publicSymbolCount(
-    long module,
-    borrow mut words moduleFirstSymbols,
-    borrow mut words moduleSymbolCounts,
-    borrow mut words symbolVisibilities
-  ) {
-    long first = moduleFirstSymbols[module];
-    long count = moduleSymbolCounts[module];
-    long publicCount = 0;
-    long offset = 0;
-    while (offset < count) limit MAX_CLASS_CONSTANTS {
-      if (symbolVisibilities[first + offset] == 1) {
-        publicCount += 1;
-      }
-
-      offset += 1;
-    }
-
-    return publicCount;
-  }
-
-  private long indexModuleConstants(
-    borrow byteview archive,
+  private void evaluateDeclarations(
     borrow utf8 source,
-    long archiveStart,
-    long module,
-    long firstSymbol,
+    borrow byteview archive,
     borrow mut words importedRows,
-    borrow mut words tokenKinds,
     borrow mut words tokenStarts,
     borrow mut words tokenLengths,
-    borrow mut words moduleRange,
-    borrow mut words classRange,
-    borrow mut words symbolOwners,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words symbolKinds,
-    borrow mut words symbolVisibilities,
-    borrow mut words symbolTypes,
+    long firstDeclaration,
+    long declaration,
+    long firstSymbol,
+    long symbolCount,
     borrow mut words symbolValues,
     borrow mut words symbolResolved
   ) {
-    long tokenCount = scanSemanticTokens(source, tokenKinds, tokenStarts, tokenLengths);
-    if (0 < tokenCount) {} else {
-      return -1;
-    }
-
-    long body = moduleBodyStart(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      moduleRange,
-      tokenCount
-    );
-    if (-1 < body) {} else {
-      return -1;
-    }
-
-    if (
-      classPrefixValid(source, tokenKinds, tokenStarts, tokenLengths, body, tokenCount)
-    ) {} else {
-      return -1;
-    }
-
-    long classToken = body + 2;
-    set(classRange, 0, tokenStarts[classToken]);
-    set(classRange, 1, tokenLengths[classToken]);
-    long declaration = stateEnd(source, tokenStarts, tokenLengths, body + 4, tokenCount);
-    if (-1 < declaration) {} else {
-      return -1;
-    }
-
-    long firstDeclaration = declaration;
-    long symbolCount = 0;
-    boolean indexing = true;
-    while (indexing) limit MAX_CLASS_CONSTANTS + 1 {
-      if (declaration < tokenCount) {} else {
-        break;
-      }
-
-      long constant = constantToken(source, tokenStarts, tokenLengths, declaration);
-      if (-1 < constant) {
-        if (symbolCount < MAX_CLASS_CONSTANTS) {} else {
-          return -1;
-        }
-
-        long declarationEnd = constantDeclarationEnd(
-          source,
-          tokenStarts,
-          tokenLengths,
-          declaration,
-          tokenCount
-        );
-        if (declaration < declarationEnd) {} else {
-          return -1;
-        }
-
-        long visibilityWordCode = sourceTokenCode(
-          source,
-          tokenStarts,
-          tokenLengths,
-          declaration
-        );
-        long visibility = -1;
-        if (visibilityWordCode == TOKEN_PUBLIC) {
-          visibility = 1;
-        } else {
-          if (visibilityWordCode == TOKEN_PRIVATE) {
-            visibility = 0;
-          }
-        }
-
-        if (-1 < visibility) {} else {
-          return -1;
-        }
-
-        long name = constantNameToken(source, tokenStarts, tokenLengths, declaration);
-        if (tokenKinds[name] == 1) {} else {
-          return -1;
-        }
-
-        long prior = 0;
-        while (prior < symbolCount) limit MAX_CLASS_CONSTANTS {
-          long priorSymbol = firstSymbol + prior;
-          if (
-            sameName(
-              source,
-              symbolStarts[priorSymbol] - archiveStart,
-              symbolLengths[priorSymbol],
-              tokenStarts[name],
-              tokenLengths[name]
-            )
-          ) {
-            return -1;
-          }
-
-          prior += 1;
-        }
-
-        long symbol = firstSymbol + symbolCount;
-        if (symbol < MAX_CLOSURE_SYMBOLS) {} else {
-          return -1;
-        }
-
-        set(symbolOwners, symbol, module);
-        set(symbolStarts, symbol, archiveStart + tokenStarts[name]);
-        set(symbolLengths, symbol, tokenLengths[name]);
-        set(symbolKinds, symbol, MODULE_SYMBOL_CONSTANT);
-        set(symbolVisibilities, symbol, visibility);
-        long symbolType = MODULE_SYMBOL_BOOLEAN;
-        if (constantTypeSigned(source, tokenStarts, tokenLengths, declaration)) {
-          symbolType = MODULE_SYMBOL_SIGNED;
-        }
-
-        set(symbolTypes, symbol, symbolType);
-        symbolCount += 1;
-        declaration = declarationEnd;
-      } else {
-        indexing = false;
-      }
-    }
-
-    if (
-      constantPrefixComplete(source, tokenStarts, tokenLengths, declaration, tokenCount)
-    ) {} else {
-      return -1;
-    }
-
     long evaluatedDeclaration = firstDeclaration;
     long evaluatedSymbol = 0;
     while (evaluatedSymbol < symbolCount) limit MAX_CLASS_CONSTANTS {
@@ -384,8 +149,516 @@ classical class CountedModuleSymbols {
       );
       evaluatedSymbol += 1;
     }
+  }
 
+  private long indexDeclaration(
+    borrow utf8 source,
+    long archiveStart,
+    long module,
+    long declaration,
+    long tokenCount,
+    long firstSymbol,
+    long symbolCount,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolKinds,
+    borrow mut words symbolVisibilities,
+    borrow mut words symbolTypes
+  ) {
+    long declarationEnd = constantDeclarationEnd(
+      source,
+      tokenStarts,
+      tokenLengths,
+      declaration,
+      tokenCount
+    );
+    if (declaration < declarationEnd) {} else {
+      return -1;
+    }
+
+    long visibilityWordCode = sourceTokenCode(source, tokenStarts, tokenLengths, declaration);
+    long visibility = -1;
+    if (visibilityWordCode == TOKEN_PUBLIC) {
+      visibility = 1;
+    } else {
+      if (visibilityWordCode == TOKEN_PRIVATE) {
+        visibility = 0;
+      }
+    }
+
+    if (visibility < 0) {
+      return -1;
+    }
+
+    long name = constantNameToken(source, tokenStarts, tokenLengths, declaration);
+    if (tokenKinds[name] == 1) {} else {
+      return -1;
+    }
+
+    long prior = 0;
+    while (prior < symbolCount) limit MAX_CLASS_CONSTANTS {
+      long priorSymbol = firstSymbol + prior;
+      if (
+        sameName(
+          source,
+          symbolStarts[priorSymbol] - archiveStart,
+          symbolLengths[priorSymbol],
+          tokenStarts[name],
+          tokenLengths[name]
+        )
+      ) {
+        return -1;
+      }
+
+      prior += 1;
+    }
+
+    long symbol = firstSymbol + symbolCount;
+    if (symbol < MAX_CLOSURE_SYMBOLS) {} else {
+      return -1;
+    }
+
+    set(symbolOwners, symbol, module);
+    set(symbolStarts, symbol, archiveStart + tokenStarts[name]);
+    set(symbolLengths, symbol, tokenLengths[name]);
+    set(symbolKinds, symbol, MODULE_SYMBOL_CONSTANT);
+    set(symbolVisibilities, symbol, visibility);
+    long symbolType = MODULE_SYMBOL_BOOLEAN;
+    if (constantTypeSigned(source, tokenStarts, tokenLengths, declaration)) {
+      symbolType = MODULE_SYMBOL_SIGNED;
+    }
+
+    set(symbolTypes, symbol, symbolType);
+    return declarationEnd;
+  }
+
+  private long indexModuleConstants(
+    borrow byteview archive,
+    borrow utf8 source,
+    long archiveStart,
+    long module,
+    long firstSymbol,
+    borrow mut words importedRows,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words moduleRange,
+    borrow mut words classRange,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolKinds,
+    borrow mut words symbolVisibilities,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved
+  ) {
+    long tokenCount = scanSemanticTokens(source, tokenKinds, tokenStarts, tokenLengths);
+    if (tokenCount < 1) {
+      return -1;
+    }
+
+    long body = moduleBodyStart(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      moduleRange,
+      tokenCount
+    );
+    if (body < 0) {
+      return -1;
+    }
+
+    if (
+      classPrefixValid(source, tokenKinds, tokenStarts, tokenLengths, body, tokenCount)
+    ) {} else {
+      return -1;
+    }
+
+    long classToken = body + 2;
+    set(classRange, 0, tokenStarts[classToken]);
+    set(classRange, 1, tokenLengths[classToken]);
+    long declaration = stateEnd(source, tokenStarts, tokenLengths, body + 4, tokenCount);
+    if (declaration < 0) {
+      return -1;
+    }
+
+    // Collect all names first. A constant may refer to a later declaration.
+    long firstDeclaration = declaration;
+    long symbolCount = 0;
+    while (declaration < tokenCount) limit MAX_CLASS_CONSTANTS + 1 {
+      if (constantToken(source, tokenStarts, tokenLengths, declaration) < 0) {
+        break;
+      }
+
+      if (symbolCount == MAX_CLASS_CONSTANTS) {
+        return -1;
+      }
+
+      long declarationEnd = indexDeclaration(
+        source,
+        archiveStart,
+        module,
+        declaration,
+        tokenCount,
+        firstSymbol,
+        symbolCount,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        symbolOwners,
+        symbolStarts,
+        symbolLengths,
+        symbolKinds,
+        symbolVisibilities,
+        symbolTypes
+      );
+      if (declarationEnd < 0) {
+        return -1;
+      }
+
+      symbolCount += 1;
+      declaration = declarationEnd;
+    }
+
+    if (
+      constantPrefixComplete(source, tokenStarts, tokenLengths, declaration, tokenCount)
+    ) {} else {
+      return -1;
+    }
+
+    evaluateDeclarations(
+      source,
+      archive,
+      importedRows,
+      tokenStarts,
+      tokenLengths,
+      firstDeclaration,
+      declaration,
+      firstSymbol,
+      symbolCount,
+      symbolValues,
+      symbolResolved
+    );
     return symbolCount;
+  }
+
+  private long packVisibleValues(
+    CountedClosurePlan plan,
+    long module,
+    borrow mut words processed,
+    borrow mut words firstImports,
+    borrow mut words directImportCounts,
+    borrow mut words edgeTargets,
+    borrow mut words importRanks,
+    borrow mut words scratchFirstSymbols,
+    borrow mut words scratchSymbolCounts,
+    borrow mut words scratchVisibilities,
+    borrow mut words scratchEdgeCounts,
+    borrow mut words scratchModuleNameStarts,
+    borrow mut words scratchModuleNameLengths,
+    borrow mut words scratchStarts,
+    borrow mut words scratchLengths,
+    borrow mut words scratchTypes,
+    borrow mut words scratchValues,
+    borrow mut words scratchResolved,
+    borrow mut words scratchImportedRows
+  ) {
+    long importedCount = countVisibleDeclarations(
+      plan,
+      module,
+      processed,
+      firstImports,
+      directImportCounts,
+      edgeTargets,
+      scratchFirstSymbols,
+      scratchSymbolCounts,
+      scratchVisibilities,
+      scratchEdgeCounts
+    );
+    long rank = 0;
+    while (rank < directImportCounts[module]) limit 64 {
+      assert(importRanks[firstImports[module] + rank] == rank);
+      rank += 1;
+    }
+
+    long packedImported = writeDirectImportedValues(
+      firstImports[module],
+      directImportCounts[module],
+      edgeTargets,
+      scratchFirstSymbols,
+      scratchSymbolCounts,
+      scratchModuleNameStarts,
+      scratchModuleNameLengths,
+      scratchStarts,
+      scratchLengths,
+      scratchVisibilities,
+      scratchTypes,
+      scratchValues,
+      scratchResolved,
+      scratchImportedRows
+    );
+    assert(packedImported == importedCount);
+
+    return importedCount;
+  }
+
+  private CountedModuleSymbolPlan stageSymbols(
+    borrow byteview archive,
+    CountedClosurePlan plan,
+    borrow mut words edgeTargets,
+    borrow mut words firstImports,
+    borrow mut words directImportCounts,
+    borrow mut words importRanks,
+    borrow mut words leafFirstOrder,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words scratchFirstSymbols,
+    borrow mut words scratchSymbolCounts,
+    borrow mut words scratchModuleNameStarts,
+    borrow mut words scratchModuleNameLengths,
+    borrow mut words scratchClassNameStarts,
+    borrow mut words scratchClassNameLengths,
+    borrow mut words scratchImportedCounts,
+    borrow mut words scratchEdgeCounts,
+    borrow mut words scratchOwners,
+    borrow mut words scratchStarts,
+    borrow mut words scratchLengths,
+    borrow mut words scratchKinds,
+    borrow mut words scratchVisibilities,
+    borrow mut words scratchTypes,
+    borrow mut words scratchValues,
+    borrow mut words scratchResolved
+  ) {
+    region slotArena = new region(
+      /* bytes= */ ACTIVE_SOURCE_SLOT_ARENA_BYTES,
+      /* allocations= */ ACTIVE_SOURCE_SLOT_BUFFERS
+    );
+    bytes storage = allocateBytes(slotArena, ACTIVE_SOURCE_SLOT_BYTES);
+    words owners = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    words generations = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    words activeLengths = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    words live = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    assert(initializeActiveSourceSlots(storage, owners, generations, activeLengths, live));
+
+    region work = new region(/* bytes= */ IMPORT_BYTES, /* allocations= */ 2);
+    words scratchImportedRows = allocate(work, CONSTANT_PRODUCT_ROWS);
+    words processed = allocate(work, MAX_LOCAL_MODULES);
+
+    // Each scan overwrites its active token prefix. Keep those columns for
+    // the whole pass so a long chain needs only one set of buffer IDs.
+    region tokenArena = new region(/* bytes= */ TOKEN_ARENA_BYTES, /* allocations= */ 5);
+    words tokenKinds = allocate(tokenArena, MAX_COMPILER_TOKENS);
+    words tokenStarts = allocate(tokenArena, MAX_COMPILER_TOKENS);
+    words tokenLengths = allocate(tokenArena, MAX_COMPILER_TOKENS);
+    words moduleRange = allocate(tokenArena, 2);
+    words classRange = allocate(tokenArena, 2);
+
+    long symbolCount = 0;
+    long finalGeneration = 0;
+    long position = 0;
+    while (position < plan.moduleCount) limit MAX_LOCAL_MODULES {
+      long module = leafFirstOrder[position];
+      long importedCount = packVisibleValues(
+        plan,
+        module,
+        processed,
+        firstImports,
+        directImportCounts,
+        edgeTargets,
+        importRanks,
+        scratchFirstSymbols,
+        scratchSymbolCounts,
+        scratchVisibilities,
+        scratchEdgeCounts,
+        scratchModuleNameStarts,
+        scratchModuleNameLengths,
+        scratchStarts,
+        scratchLengths,
+        scratchTypes,
+        scratchValues,
+        scratchResolved,
+        scratchImportedRows
+      );
+
+      long sourceStart = sourceStarts[module];
+      long sourceLength = sourceLengths[module];
+      region sourceArena = new region(/* bytes= */ MAX_SOURCE_BYTES, /* allocations= */ 1);
+      bytes activeBytes = allocateBytes(sourceArena, sourceLength);
+      ActiveSourceHandle selected = stageDeclarationSource(
+        archive,
+        module,
+        sourceStart,
+        storage,
+        owners,
+        generations,
+        activeLengths,
+        live,
+        activeBytes
+      );
+      utf8 activeSource = freezeUtf8(activeBytes);
+
+      set(scratchFirstSymbols, module, symbolCount);
+      long localSymbols = indexModuleConstants(
+        archive,
+        activeSource,
+        sourceStart,
+        module,
+        symbolCount,
+        scratchImportedRows,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        moduleRange,
+        classRange,
+        scratchOwners,
+        scratchStarts,
+        scratchLengths,
+        scratchKinds,
+        scratchVisibilities,
+        scratchTypes,
+        scratchValues,
+        scratchResolved
+      );
+      assert(-1 < localSymbols);
+      set(scratchModuleNameStarts, module, sourceStart + moduleRange[0]);
+      set(scratchModuleNameLengths, module, moduleRange[1]);
+      set(scratchClassNameStarts, module, sourceStart + classRange[0]);
+      set(scratchClassNameLengths, module, classRange[1]);
+      symbolCount += localSymbols;
+      assert(symbolCount < MAX_CLOSURE_SYMBOLS + 1);
+      set(scratchSymbolCounts, module, localSymbols);
+      set(scratchImportedCounts, module, importedCount);
+      set(processed, module, 1);
+
+      finalGeneration = selected.generation;
+      assert(
+        releaseActiveSource(selected, storage, owners, generations, activeLengths, live)
+      );
+      drop(activeSource);
+      drop(sourceArena);
+      position += 1;
+    }
+
+    CountedModuleSymbolPlan result = new CountedModuleSymbolPlan(
+      plan.moduleCount,
+      symbolCount,
+      /* peakActiveSources= */ 1,
+      finalGeneration
+    );
+
+    drop(classRange);
+    drop(moduleRange);
+    drop(tokenLengths);
+    drop(tokenStarts);
+    drop(tokenKinds);
+    drop(tokenArena);
+
+    drop(processed);
+    drop(scratchImportedRows);
+    drop(work);
+
+    drop(live);
+    drop(activeLengths);
+    drop(generations);
+    drop(owners);
+    drop(storage);
+    drop(slotArena);
+    return result;
+  }
+
+  // Keep the declaration columns private until every dependency and source
+  // passes. The caller then publishes the module and import windows.
+  private CountedModuleSymbolPlan indexSymbolRows(
+    borrow byteview archive,
+    CountedClosurePlan plan,
+    borrow mut words edgeTargets,
+    borrow mut words firstImports,
+    borrow mut words directImportCounts,
+    borrow mut words importRanks,
+    borrow mut words leafFirstOrder,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words scratchFirstSymbols,
+    borrow mut words scratchSymbolCounts,
+    borrow mut words scratchModuleNameStarts,
+    borrow mut words scratchModuleNameLengths,
+    borrow mut words scratchClassNameStarts,
+    borrow mut words scratchClassNameLengths,
+    borrow mut words scratchImportedCounts,
+    borrow mut words scratchEdgeCounts,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolKinds,
+    borrow mut words symbolVisibilities,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved
+  ) {
+    assert(bufferLength(symbolOwners) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolStarts) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolLengths) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolKinds) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolVisibilities) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolTypes) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolValues) == MAX_CLOSURE_SYMBOLS);
+    assert(bufferLength(symbolResolved) == MAX_CLOSURE_SYMBOLS);
+
+    region arena = new region(/* bytes= */ DECLARATION_BYTES, /* allocations= */ 8);
+    words scratchOwners = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchStarts = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchLengths = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchKinds = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchVisibilities = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchTypes = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchValues = allocate(arena, MAX_CLOSURE_SYMBOLS);
+    words scratchResolved = allocate(arena, MAX_CLOSURE_SYMBOLS);
+
+    CountedModuleSymbolPlan result = stageSymbols(
+      archive,
+      plan,
+      edgeTargets,
+      firstImports,
+      directImportCounts,
+      importRanks,
+      leafFirstOrder,
+      sourceStarts,
+      sourceLengths,
+      scratchFirstSymbols,
+      scratchSymbolCounts,
+      scratchModuleNameStarts,
+      scratchModuleNameLengths,
+      scratchClassNameStarts,
+      scratchClassNameLengths,
+      scratchImportedCounts,
+      scratchEdgeCounts,
+      scratchOwners,
+      scratchStarts,
+      scratchLengths,
+      scratchKinds,
+      scratchVisibilities,
+      scratchTypes,
+      scratchValues,
+      scratchResolved
+    );
+
+    publishDeclarationColumn(scratchOwners, symbolOwners, result.symbolCount);
+    publishDeclarationColumn(scratchStarts, symbolStarts, result.symbolCount);
+    publishDeclarationColumn(scratchLengths, symbolLengths, result.symbolCount);
+    publishDeclarationColumn(scratchKinds, symbolKinds, result.symbolCount);
+    publishDeclarationColumn(scratchVisibilities, symbolVisibilities, result.symbolCount);
+    publishDeclarationColumn(scratchTypes, symbolTypes, result.symbolCount);
+    publishDeclarationColumn(scratchValues, symbolValues, result.symbolCount);
+    publishDeclarationColumn(scratchResolved, symbolResolved, result.symbolCount);
+
+    drop(arena);
+    return result;
   }
 
   /// Stages each source once, then publishes declaration names and scalar products.
@@ -394,7 +667,6 @@ classical class CountedModuleSymbols {
   /// completed. Module, class, and symbol names remain validated immutable archive ranges.
   public CountedModuleSymbolPlan indexCountedModuleSymbols(
     borrow byteview archive,
-    borrow byteview manifest,
     CountedClosurePlan plan,
     borrow mut words edgeTargets,
     borrow mut words firstImports,
@@ -420,275 +692,73 @@ classical class CountedModuleSymbols {
     borrow mut words symbolValues,
     borrow mut words symbolResolved
   ) {
-    requireMetadata(0 < plan.moduleCount);
-    requireMetadata(plan.moduleCount < MAX_LOCAL_MODULES + 1);
-    requireMetadata(plan.importCount < MAX_IMPORTS + 1);
-    requireMetadata(
-      columnsValid(
-        moduleFirstSymbols,
-        moduleSymbolCounts,
-        moduleProductNameStarts,
-        moduleProductNameLengths,
-        classNameStarts,
-        classNameLengths,
-        moduleImportedSymbolCounts,
-        edgeSymbolCounts,
-        symbolOwners,
-        symbolStarts,
-        symbolLengths,
-        symbolKinds,
-        symbolVisibilities,
-        symbolTypes,
-        symbolValues,
-        symbolResolved
-      )
+    assert(0 < plan.moduleCount);
+    assert(plan.moduleCount < MAX_LOCAL_MODULES + 1);
+    assert(-1 < plan.importCount);
+    assert(plan.importCount < MAX_IMPORTS + 1);
+
+    assert(bufferLength(moduleFirstSymbols) == MAX_LOCAL_MODULES);
+    assert(bufferLength(moduleSymbolCounts) == MAX_LOCAL_MODULES);
+    assert(bufferLength(moduleProductNameStarts) == MAX_LOCAL_MODULES);
+    assert(bufferLength(moduleProductNameLengths) == MAX_LOCAL_MODULES);
+    assert(bufferLength(classNameStarts) == MAX_LOCAL_MODULES);
+    assert(bufferLength(classNameLengths) == MAX_LOCAL_MODULES);
+    assert(bufferLength(moduleImportedSymbolCounts) == MAX_LOCAL_MODULES);
+    assert(bufferLength(edgeSymbolCounts) == MAX_IMPORTS);
+
+    region arena = new region(/* bytes= */ INDEX_BYTES, /* allocations= */ 8);
+    words scratchFirstSymbols = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchSymbolCounts = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchModuleNameStarts = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchModuleNameLengths = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchClassNameStarts = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchClassNameLengths = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchImportedCounts = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchEdgeCounts = allocate(arena, MAX_IMPORTS);
+
+    CountedModuleSymbolPlan result = indexSymbolRows(
+      archive,
+      plan,
+      edgeTargets,
+      firstImports,
+      directImportCounts,
+      importRanks,
+      leafFirstOrder,
+      sourceStarts,
+      sourceLengths,
+      scratchFirstSymbols,
+      scratchSymbolCounts,
+      scratchModuleNameStarts,
+      scratchModuleNameLengths,
+      scratchClassNameStarts,
+      scratchClassNameLengths,
+      scratchImportedCounts,
+      scratchEdgeCounts,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolKinds,
+      symbolVisibilities,
+      symbolTypes,
+      symbolValues,
+      symbolResolved
     );
 
-    region slotArena = new region(
-      /* bytes= */ ACTIVE_SOURCE_SLOT_ARENA_BYTES,
-      /* allocations= */ ACTIVE_SOURCE_SLOT_BUFFERS
+    publishDeclarationColumn(scratchFirstSymbols, moduleFirstSymbols, plan.moduleCount);
+    publishDeclarationColumn(scratchSymbolCounts, moduleSymbolCounts, plan.moduleCount);
+    publishDeclarationColumn(scratchModuleNameStarts, moduleProductNameStarts, plan.moduleCount);
+    publishDeclarationColumn(
+      scratchModuleNameLengths,
+      moduleProductNameLengths,
+      plan.moduleCount
     );
-    bytes storage = allocateBytes(slotArena, ACTIVE_SOURCE_SLOT_BYTES);
-    words owners = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    words generations = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    words activeLengths = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    words live = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    assert(initializeActiveSourceSlots(storage, owners, generations, activeLengths, live));
-    region symbolArena = new region(/* bytes= */ SYMBOL_ARENA_BYTES, /* allocations= */ 18);
-    words scratchFirstSymbols = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchSymbolCounts = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchModuleNameStarts = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchModuleNameLengths = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchClassNameStarts = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchClassNameLengths = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchImportedCounts = allocate(symbolArena, MAX_LOCAL_MODULES);
-    words scratchEdgeCounts = allocate(symbolArena, MAX_IMPORTS);
-    words scratchOwners = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchStarts = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchLengths = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchKinds = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchVisibilities = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchTypes = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchValues = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchResolved = allocate(symbolArena, MAX_CLOSURE_SYMBOLS);
-    words scratchImportedRows = allocate(symbolArena, CONSTANT_PRODUCT_ROWS);
-    words processed = allocate(symbolArena, MAX_LOCAL_MODULES);
+    publishDeclarationColumn(scratchClassNameStarts, classNameStarts, plan.moduleCount);
+    publishDeclarationColumn(scratchClassNameLengths, classNameLengths, plan.moduleCount);
+    publishDeclarationColumn(scratchImportedCounts, moduleImportedSymbolCounts, plan.moduleCount);
 
-    long symbolCount = 0;
-    long finalGeneration = 0;
-    long position = 0;
-    while (position < plan.moduleCount) limit MAX_LOCAL_MODULES {
-      long module = leafFirstOrder[position];
-      requireMetadata(-1 < module);
-      requireMetadata(module < plan.moduleCount);
-      requireMetadata(processed[module] == 0);
-      long importedCount = 0;
-      long rank = 0;
-      while (rank < directImportCounts[module]) limit 64 {
-        long edge = firstImports[module] + rank;
-        requireMetadata(edge < plan.importCount);
-        requireMetadata(importRanks[edge] == rank);
-        long dependency = edgeTargets[edge];
-        long edgeCount = 0;
-        if (-1 < dependency) {
-          requireMetadata(dependency < plan.moduleCount);
-          requireMetadata(processed[dependency] == 1);
-          edgeCount = publicSymbolCount(
-            dependency,
-            scratchFirstSymbols,
-            scratchSymbolCounts,
-            scratchVisibilities
-          );
-        }
+    publishDeclarationColumn(scratchEdgeCounts, edgeSymbolCounts, plan.importCount);
 
-        set(scratchEdgeCounts, edge, edgeCount);
-        importedCount += edgeCount;
-        rank += 1;
-      }
-
-      long packedImported = writeDirectImportedValues(
-        firstImports[module],
-        directImportCounts[module],
-        edgeTargets,
-        scratchFirstSymbols,
-        scratchSymbolCounts,
-        scratchModuleNameStarts,
-        scratchModuleNameLengths,
-        scratchStarts,
-        scratchLengths,
-        scratchVisibilities,
-        scratchTypes,
-        scratchValues,
-        scratchResolved,
-        scratchImportedRows
-      );
-      requireMetadata(packedImported == importedCount);
-      long sourceStart = sourceStarts[module];
-      long sourceLength = sourceLengths[module];
-      requireMetadata(0 < sourceLength);
-      requireMetadata(sourceLength < MAX_SOURCE_BYTES + 1);
-      requireMetadata(-1 < sourceStart);
-      requireMetadata(sourceLength < bufferLength(archive) - sourceStart + 1);
-      ActiveSourceHandle selected = new ActiveSourceHandle(0, 0, 0);
-      ActiveSourceAcquireResult acquired = acquireActiveSourceSlot(
-        module,
-        storage,
-        owners,
-        generations,
-        activeLengths,
-        live
-      );
-      match (acquired) {
-        case ActiveSourceAcquireResult.Value(ActiveSourceHandle handle) {
-          selected = handle;
-        }
-        case ActiveSourceAcquireResult.Full(long owner) {
-          requireMetadata(owner < 0);
-        }
-      }
-
-      requireMetadata(
-        publishActiveSource(
-          selected,
-          archive,
-          sourceStart,
-          sourceLength,
-          storage,
-          owners,
-          generations,
-          activeLengths,
-          live
-        )
-      );
-      region sourceArena = new region(/* bytes= */ MAX_SOURCE_BYTES, /* allocations= */ 1);
-      bytes activeBytes = allocateBytes(sourceArena, sourceLength);
-      requireMetadata(
-        copyActiveSource(
-          selected,
-          storage,
-          owners,
-          generations,
-          activeLengths,
-          live,
-          activeBytes
-        )
-      );
-      utf8 activeSource = freezeUtf8(activeBytes);
-      region tokenArena = new region(/* bytes= */ TOKEN_ARENA_BYTES, /* allocations= */ 5);
-      words tokenKinds = allocate(tokenArena, MAX_COMPILER_TOKENS);
-      words tokenStarts = allocate(tokenArena, MAX_COMPILER_TOKENS);
-      words tokenLengths = allocate(tokenArena, MAX_COMPILER_TOKENS);
-      words moduleRange = allocate(tokenArena, 2);
-      words classRange = allocate(tokenArena, 2);
-      set(scratchFirstSymbols, module, symbolCount);
-      long localSymbols = indexModuleConstants(
-        archive,
-        activeSource,
-        sourceStart,
-        module,
-        symbolCount,
-        scratchImportedRows,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        moduleRange,
-        classRange,
-        scratchOwners,
-        scratchStarts,
-        scratchLengths,
-        scratchKinds,
-        scratchVisibilities,
-        scratchTypes,
-        scratchValues,
-        scratchResolved
-      );
-      requireMetadata(-1 < localSymbols);
-      set(scratchModuleNameStarts, module, sourceStart + moduleRange[0]);
-      set(scratchModuleNameLengths, module, moduleRange[1]);
-      set(scratchClassNameStarts, module, sourceStart + classRange[0]);
-      set(scratchClassNameLengths, module, classRange[1]);
-      symbolCount += localSymbols;
-      requireMetadata(symbolCount < MAX_CLOSURE_SYMBOLS + 1);
-      set(scratchSymbolCounts, module, localSymbols);
-      set(scratchImportedCounts, module, importedCount);
-      set(processed, module, 1);
-      finalGeneration = selected.generation;
-      requireMetadata(
-        releaseActiveSource(selected, storage, owners, generations, activeLengths, live)
-      );
-      drop(classRange);
-      drop(moduleRange);
-      drop(tokenLengths);
-      drop(tokenStarts);
-      drop(tokenKinds);
-      drop(tokenArena);
-      drop(activeSource);
-      drop(sourceArena);
-      position += 1;
-    }
-
-    CountedModuleSymbolPlan result = new CountedModuleSymbolPlan(
-      plan.moduleCount,
-      symbolCount,
-      /* peakActiveSources= */ 1,
-      finalGeneration
-    );
-    long publishedModule = 0;
-    while (publishedModule < plan.moduleCount) limit MAX_LOCAL_MODULES {
-      set(moduleFirstSymbols, publishedModule, scratchFirstSymbols[publishedModule]);
-      set(moduleSymbolCounts, publishedModule, scratchSymbolCounts[publishedModule]);
-      set(moduleProductNameStarts, publishedModule, scratchModuleNameStarts[publishedModule]);
-      set(moduleProductNameLengths, publishedModule, scratchModuleNameLengths[publishedModule]);
-      set(classNameStarts, publishedModule, scratchClassNameStarts[publishedModule]);
-      set(classNameLengths, publishedModule, scratchClassNameLengths[publishedModule]);
-      set(moduleImportedSymbolCounts, publishedModule, scratchImportedCounts[publishedModule]);
-      publishedModule += 1;
-    }
-
-    long publishedEdge = 0;
-    while (publishedEdge < plan.importCount) limit MAX_IMPORTS {
-      set(edgeSymbolCounts, publishedEdge, scratchEdgeCounts[publishedEdge]);
-      publishedEdge += 1;
-    }
-
-    long symbol = 0;
-    while (symbol < symbolCount) limit MAX_CLOSURE_SYMBOLS {
-      set(symbolOwners, symbol, scratchOwners[symbol]);
-      set(symbolStarts, symbol, scratchStarts[symbol]);
-      set(symbolLengths, symbol, scratchLengths[symbol]);
-      set(symbolKinds, symbol, scratchKinds[symbol]);
-      set(symbolVisibilities, symbol, scratchVisibilities[symbol]);
-      set(symbolTypes, symbol, scratchTypes[symbol]);
-      set(symbolValues, symbol, scratchValues[symbol]);
-      set(symbolResolved, symbol, scratchResolved[symbol]);
-      symbol += 1;
-    }
-
-    drop(processed);
-    drop(scratchImportedRows);
-    drop(scratchResolved);
-    drop(scratchValues);
-    drop(scratchTypes);
-    drop(scratchVisibilities);
-    drop(scratchKinds);
-    drop(scratchLengths);
-    drop(scratchStarts);
-    drop(scratchOwners);
-    drop(scratchEdgeCounts);
-    drop(scratchImportedCounts);
-    drop(scratchClassNameLengths);
-    drop(scratchClassNameStarts);
-    drop(scratchModuleNameLengths);
-    drop(scratchModuleNameStarts);
-    drop(scratchSymbolCounts);
-    drop(scratchFirstSymbols);
-    drop(symbolArena);
-    drop(live);
-    drop(activeLengths);
-    drop(generations);
-    drop(owners);
-    drop(storage);
-    drop(slotArena);
+    drop(arena);
     return result;
   }
 }

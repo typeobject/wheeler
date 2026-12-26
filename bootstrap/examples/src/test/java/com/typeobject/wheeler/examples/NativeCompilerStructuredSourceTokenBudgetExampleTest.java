@@ -113,6 +113,14 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         "compiler/closure/products/ProductRootSource.w");
   }
 
+  @Test
+  void keepsDeclarationIntakeWithinTheScannerAndFrameLimits() throws Exception {
+    checkFrames(
+        "compiler/closure/inputs/DeclarationInputs.w",
+        "compiler/closure/ModuleSymbols.w",
+        "compiler/closure/products/ModuleCallables.w");
+  }
+
   private static void checkFrames(String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.

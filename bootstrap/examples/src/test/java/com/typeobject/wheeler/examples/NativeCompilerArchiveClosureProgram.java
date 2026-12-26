@@ -294,7 +294,6 @@ final class NativeCompilerArchiveClosureProgram {
                 CountedClosurePlan closure = plan.closure;
                 CountedModuleSymbolPlan symbols = indexCountedModuleSymbols(
                   archive,
-                  manifest,
                   closure,
                   edgeTargets,
                   firstImports,
