@@ -273,6 +273,43 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void updatesEarlierFrameValuesAfterEvaluatingTheRightSide() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        private long adjust(long value) {
+          long total = value;
+          total += total + 1;
+          total -= value;
+          value = total;
+          value ^= 2;
+          return value;
+        }
+        entry void main() {
+          long n = adjust(30);
+          boolean ok = false;
+          ok = n == 29;
+          ok ^= false;
+          assert(ok);
+          n += product.values::VALUE;
+          outcome = n;
+        }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void rejectsMistypedOrUnboundFrameUpdatesWithoutPublishing() throws Exception {
+    var compiler = serializedCompiler();
+    for (String statement : List.of("ok += true;", "ok -= false;", "ok ^= 1;", "ok = 0;",
+        "value += ok;", "value = false;", "missing -= 1;", "value + = 1;", "value *= 2;")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("", """
+          entry void main() { boolean ok = true; long value = 0; %s outcome = value; }
+          """.formatted(statement));
+      var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void evaluatesUpdatesBeforeLoadingTheDeclaredGlobal() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
         state long other = 5;

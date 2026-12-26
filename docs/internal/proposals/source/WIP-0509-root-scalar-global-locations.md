@@ -33,11 +33,11 @@ or `LOCAL_LOAD_GLOBAL` from that declaration ordinal. Scalar relations carry the
 load opcode explicitly for each named operand. The same relation and encoding
 owners handle arithmetic, comparisons, declarations, and ordinary returns.
 
-`DirectGlobalStoreProducts.w` binds the destination separately from its value.
-It uses the existing scalar relation and constant lookup, then emits
-`LOCAL_STORE_GLOBAL`. A destination never becomes a local binding. Its value may
-occupy real temporary locals before the store. Later loads read the changed
-state, not a cached initializer.
+`DirectScalarStores.w` binds the destination separately from its value.
+A global store uses the existing scalar relation and constant lookup, then
+emits `LOCAL_STORE_GLOBAL`. A frame assignment writes the earlier local
+after the last operand load. Neither form introduces a new binding. Later
+loads read the changed value.
 
 The scalar destination emitter handles returns and stores through one value
 sequence. It rejects unknown load and destination opcodes. The reversible return

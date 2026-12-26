@@ -8,11 +8,11 @@ import wheeler.compiler.closure.direct_buffer_products;
 import wheeler.compiler.closure.direct_call_conditional_returns;
 import wheeler.compiler.closure.direct_call_destinations;
 import wheeler.compiler.closure.direct_conditional_return_products;
-import wheeler.compiler.closure.direct_global_store_products;
 import wheeler.compiler.closure.direct_return_instructions;
 import wheeler.compiler.closure.direct_scalar_declarations;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_relations;
+import wheeler.compiler.closure.direct_scalar_stores;
 import wheeler.compiler.closure.direct_statement_coordinates;
 import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.loop_body_layouts;
@@ -610,7 +610,7 @@ classical class DirectStatementProducts {
                       } else {
                         statementValid = false;
                         if (effect == 0) {
-                          DirectScalarExtent stored = writeDirectGlobalStore(
+                          DirectScalarExtent stored = writeDirectStore(
                             source,
                             constantNames,
                             constants,
@@ -640,6 +640,8 @@ classical class DirectStatementProducts {
                             symbolTypes,
                             symbolValues,
                             symbolResolved,
+                            stagedTypes,
+                            typeCount,
                             stagedCode,
                             cursor,
                             physicalStatementBase
@@ -647,20 +649,7 @@ classical class DirectStatementProducts {
                           if (stored.valid) {
                             cursor = stored.next;
                             productInstructions = stored.instructionCount;
-                            assert(stored.localCount < MAX_STATEMENTS - typeCount + 1);
-                            long storeLocal = 0;
-                            while (storeLocal < stored.localCount) limit 4 {
-                              set(stagedTypes, typeCount, owner);
-                              set(
-                                stagedTypes,
-                                MAX_STATEMENTS + typeCount,
-                                physicalStatementBase + storeLocal
-                              );
-                              set(stagedTypes, MAX_STATEMENTS * 2 + typeCount, TYPE_SIGNED);
-                              typeCount += 1;
-                              storeLocal += 1;
-                            }
-
+                            typeCount += stored.localCount;
                             statementValid = true;
                           }
                         }
