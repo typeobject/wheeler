@@ -4,10 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
-import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.util.List;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -16,7 +12,7 @@ final class NativeCompilerVoidCallFormsAndWidthsPhysicalProductExampleTest {
   @Tag("closure-evidence")
   @Test
   void retainsFormsAndWidthsAndRelocatesTheirClassifierCalls() throws Exception {
-    var modules = modules();
+    var modules = NativeCompilerPhysicalBatch.VOID_CALLS.callable();
     long expectedFunctions = 0;
     long expectedInstructions = 0;
     for (var module : modules) {
@@ -33,35 +29,12 @@ final class NativeCompilerVoidCallFormsAndWidthsPhysicalProductExampleTest {
     assertEquals(6, expectedFunctions);
     assertEquals(343, expectedInstructions);
 
-    Program productProgram = NativeCompilerPhysicalPrograms.callable(modules);
-    var manifest = CompilerSources.bootstrapModuleManifest();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(
-        productProgram,
-        framed(CompilerSources.packageArchive(), manifest.canonicalBytes()),
-        1_048_576);
+    var product = NativeCompilerPhysicalBatch.VOID_CALLS.compile();
 
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
-
-    assertEquals(expectedFunctions, machine.global("physicalRetainedFunctionCount"));
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(3, machine.global("physicalCallableProductCount"));
-    assertEquals(4, machine.global("physicalCallableRelocationCount"));
-    assertEquals(4, machine.global("physicalResolvedCallableTargetCount"));
-  }
-
-  private static List<NativeCompilerArchiveClosureProgram.PhysicalModule> modules() {
-    return List.of(
-        NativeCompilerPhysicalSelection.callable("wheeler.compiler.void_call_source_forms"),
-        NativeCompilerPhysicalSelection.callable("wheeler.compiler.void_call_source_widths"),
-        NativeCompilerPhysicalSelection.callable("wheeler.compiler.void_call_widths"));
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
+    assertEquals(expectedFunctions, product.functions());
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(3, product.callableCount());
+    assertEquals(4, product.relocations());
+    assertEquals(4, product.resolved());
   }
 }

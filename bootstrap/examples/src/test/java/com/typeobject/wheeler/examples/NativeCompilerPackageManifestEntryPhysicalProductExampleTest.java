@@ -8,14 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
-import com.typeobject.wheeler.core.vm.VirtualMachine;
-import com.typeobject.wheeler.core.vm.VmTrap;
 import java.io.ByteArrayOutputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -25,15 +20,8 @@ final class NativeCompilerPackageManifestEntryPhysicalProductExampleTest {
   @Tag("closure-evidence")
   @Test
   void retainsEntriesCapacitiesAndCoordinatesWithExactCallTargets() throws Exception {
-    var comparable = List.of(
-        NativeCompilerPhysicalSelection.comparable("wheeler.compiler.packages.manifest_rows"),
-        NativeCompilerPhysicalSelection.comparable(
-            "wheeler.compiler.packages.manifest_dependency_coordinates"),
-        NativeCompilerPhysicalSelection.comparable(
-            "wheeler.compiler.packages.manifest_capability_coordinates"));
-    var callable = List.of(
-        NativeCompilerPhysicalSelection.callable("wheeler.compiler.packages.manifest_dependency"),
-        NativeCompilerPhysicalSelection.callable("wheeler.compiler.packages.manifest_capability"));
+    var comparable = NativeCompilerPhysicalBatch.ENTRIES.comparable();
+    var callable = NativeCompilerPhysicalBatch.ENTRIES.callable();
     ByteArrayOutputStream prefix = new ByteArrayOutputStream();
     for (var module : comparable) {
       prefix.writeBytes(new BytecodeWriter().write(
@@ -46,25 +34,15 @@ final class NativeCompilerPackageManifestEntryPhysicalProductExampleTest {
           CompilerSources.moduleClosure(module.name()), module.name()));
     }
     var manifest = CompilerSources.bootstrapModuleManifest();
-    var machine = VirtualMachine.withBinaryInput(
-        NativeCompilerArchiveClosureProgram.program(true, comparable, callable),
-        framed(CompilerSources.packageArchive(), manifest.canonicalBytes()),
-        prefix.size() + 1_048_576);
-    try {
-      CompilerMachineRunner.runWithoutRewindHistory(machine);
-    } catch (VmTrap failure) {
-      int owner = Math.toIntExact(machine.global("physicalModuleOwner"));
-      throw new AssertionError("physical module " + manifest.modules().get(owner).name(), failure);
-    }
 
-    byte[] transport = machine.hostOutput();
-    assertEquals(1, machine.global("published"));
-    assertEquals(comparable.size(), machine.global("physicalModuleProductCount"));
-    assertEquals(callable.size(), machine.global("physicalCallableProductCount"));
-    assertEquals(prefix.size(), machine.global("physicalModuleProductLength"));
+    var product = NativeCompilerPhysicalBatch.ENTRIES.compile();
+    byte[] transport = product.transport();
+    assertEquals(comparable.size(), product.moduleCount());
+    assertEquals(callable.size(), product.callableCount());
+    assertEquals(prefix.size(), product.moduleLength());
     assertArrayEquals(prefix.toByteArray(), Arrays.copyOf(transport, prefix.size()));
-    assertEquals(29, machine.global("physicalCallableRelocationCount"));
-    assertEquals(29, machine.global("physicalResolvedCallableTargetCount"));
+    assertEquals(29, product.relocations());
+    assertEquals(29, product.resolved());
     NativeCompilerPhysicalProductAssertions.assertCallables(manifest, references, transport);
 
     byte[] misbound = transport.clone();
@@ -73,14 +51,5 @@ final class NativeCompilerPackageManifestEntryPhysicalProductExampleTest {
     misbound[lastTarget] -= 1;
     assertThrows(AssertionError.class,
         () -> NativeCompilerPhysicalProductAssertions.assertCallables(manifest, references, misbound));
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
   }
 }

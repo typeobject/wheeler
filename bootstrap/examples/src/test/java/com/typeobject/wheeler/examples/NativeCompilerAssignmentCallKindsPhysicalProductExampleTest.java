@@ -5,9 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.InstructionForm.OperandRole;
 import com.typeobject.wheeler.core.bytecode.Program;
-import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -44,30 +41,14 @@ final class NativeCompilerAssignmentCallKindsPhysicalProductExampleTest {
               .startsWith(module.name() + "::");
         }).count();
 
-    Program productProgram = NativeCompilerPhysicalPrograms.callable(module);
     var manifest = CompilerSources.bootstrapModuleManifest();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(
-        productProgram,
-        framed(CompilerSources.packageArchive(), manifest.canonicalBytes()),
-        1_048_576);
-
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
-
-    assertEquals(localFunctions.size(), machine.global("physicalRetainedFunctionCount"));
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(1, machine.global("physicalCallableProductCount"));
-    assertEquals(expectedRelocations, machine.global("physicalCallableRelocationCount"));
-    assertEquals(expectedRelocations, machine.global("physicalResolvedCallableTargetCount"));
+    var product = NativeCompilerPhysicalBatch.callable(module);
+    assertEquals(localFunctions.size(), product.functions());
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(1, product.callableCount());
+    assertEquals(expectedRelocations, product.relocations());
+    assertEquals(expectedRelocations, product.resolved());
     NativeCompilerPhysicalProductAssertions.assertCallables(
-        manifest, Map.of(module.name(), expectedProgram), machine.hostOutput());
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
+        manifest, Map.of(module.name(), expectedProgram), product.transport());
   }
 }

@@ -3,9 +3,6 @@ package com.typeobject.wheeler.examples;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
-import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -28,27 +25,11 @@ final class NativeCompilerPackageManifestTargetRootPhysicalProductExampleTest {
         expectedInstructions += function.inverse().size();
       }
     }
-    var machine = VirtualMachine.withBinaryInput(
-        NativeCompilerPhysicalPrograms.callable(module),
-        framed(
-            CompilerSources.packageArchive(),
-            CompilerSources.bootstrapModuleManifest().canonicalBytes()),
-        1_048_576);
 
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
-
-    assertEquals(expectedFunctions, machine.global("physicalRetainedFunctionCount"));
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(3, machine.global("physicalCallableRelocationCount"));
-    assertEquals(3, machine.global("physicalResolvedCallableTargetCount"));
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
+    var product = NativeCompilerPhysicalBatch.callable(module);
+    assertEquals(expectedFunctions, product.functions());
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(3, product.relocations());
+    assertEquals(3, product.resolved());
   }
 }

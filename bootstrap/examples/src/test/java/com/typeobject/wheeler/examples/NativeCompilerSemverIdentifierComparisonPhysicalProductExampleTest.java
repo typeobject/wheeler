@@ -6,8 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -35,20 +33,11 @@ final class NativeCompilerSemverIdentifierComparisonPhysicalProductExampleTest {
       }
     }
 
-    var productProgram = NativeCompilerPhysicalPrograms.callable(module);
-    byte[] archive = CompilerSources.packageArchive();
-    byte[] manifest = CompilerSources.bootstrapModuleManifest().canonicalBytes();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(
-        productProgram,
-        framed(archive, manifest),
-        1_048_576);
-
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
-
-    assertEquals(expectedFunctions, machine.global("physicalRetainedFunctionCount"));
-    byte[] output = machine.hostOutput();
+    var product = NativeCompilerPhysicalBatch.callable(module);
+    assertEquals(expectedFunctions, product.functions());
+    byte[] output = product.transport();
     int metadata = output.length - 14
-        - Math.toIntExact(machine.global("physicalCallableRelocationCount")) * 6;
+        - Math.toIntExact(product.relocations()) * 6;
     int artifactLength = (output[metadata + 2] & 0xff) << 16
         | (output[metadata + 3] & 0xff) << 8
         | output[metadata + 4] & 0xff;
@@ -65,12 +54,12 @@ final class NativeCompilerSemverIdentifierComparisonPhysicalProductExampleTest {
             function.name());
       }
     }
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(1, machine.global("physicalCallableProductCount"));
-    assertTrue(0 < machine.global("physicalCallableRelocationCount"));
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(1, product.callableCount());
+    assertTrue(0 < product.relocations());
     assertEquals(
-        machine.global("physicalCallableRelocationCount"),
-        machine.global("physicalResolvedCallableTargetCount"));
+        product.relocations(),
+        product.resolved());
   }
 
   @Test
@@ -99,14 +88,5 @@ final class NativeCompilerSemverIdentifierComparisonPhysicalProductExampleTest {
         program, "1.a.2.10.beta.alpha.alpha1".getBytes(StandardCharsets.US_ASCII));
 
     machine.run();
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
   }
 }

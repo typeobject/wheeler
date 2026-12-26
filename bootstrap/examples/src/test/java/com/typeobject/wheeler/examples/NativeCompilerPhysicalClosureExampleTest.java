@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,44 @@ import org.junit.jupiter.api.io.TempDir;
 final class NativeCompilerPhysicalClosureExampleTest {
   @TempDir(cleanup = CleanupMode.ON_SUCCESS)
   Path evidence;
+
+  @Test
+  void checksEverySelectionBeforeSharingPhysicalProducts() {
+    var owners = NativeCompilerArchiveClosureProgram.PHYSICAL_MODULES;
+    var first = new NativeCompilerPhysicalBatch.Selection(List.of(owners.getFirst()), List.of());
+    var last = new NativeCompilerPhysicalBatch.Selection(List.of(owners.getLast()), List.of());
+    var both = List.of(first, last);
+
+    // The batch envelope uses little-endian counters. Each independent WPF
+    // frame keeps its big-endian owner rows and footer, starting at rank zero.
+    ByteBuffer bytes = ByteBuffer.allocate(2 * (8 * Long.BYTES + 1 + 6 + 8));
+    for (var selection : both) {
+      int owner = NativeCompilerPhysicalSelection.owner(selection.comparable().getFirst());
+      bytes.order(ByteOrder.LITTLE_ENDIAN);
+      bytes.putLong(1).putLong(1).putLong(0).putLong(0).putLong(0).putLong(1).putLong(1).putLong(1);
+      bytes.order(ByteOrder.BIG_ENDIAN).put((byte) 42);
+      bytes.putShort((short) owner).putInt(0x101);
+      bytes.putInt(0x57504601).putShort((short) 1).putShort((short) 0);
+    }
+
+    byte[] valid = bytes.array();
+    var products = NativeCompilerPhysicalBatch.readProducts(valid, both);
+    assertEquals(2, products.size());
+    products.get(first).transport()[0] = 0;
+    assertEquals(42, products.get(first).transport()[0]);
+
+    assertThrows(AssertionError.class,
+        () -> NativeCompilerPhysicalBatch.readProducts(valid, List.of(last, first)));
+    assertThrows(AssertionError.class,
+        () -> NativeCompilerPhysicalBatch.readProducts(valid, List.of(first)));
+    assertThrows(AssertionError.class, () -> NativeCompilerPhysicalBatch.readProducts(
+        Arrays.copyOf(valid, valid.length - 1), both));
+
+    byte[] wrongRelocations = valid.clone();
+    wrongRelocations[valid.length - 1] = 1;
+    assertThrows(AssertionError.class,
+        () -> NativeCompilerPhysicalBatch.readProducts(wrongRelocations, both));
+  }
 
   @Tag("closure-evidence")
   @Test
@@ -96,7 +135,7 @@ final class NativeCompilerPhysicalClosureExampleTest {
         framed(archive, manifest.canonicalBytes()),
         expected.size() + 1_048_576);
 
-    runClosure(machine, program);
+    NativeCompilerPhysicalPrograms.runClosure(machine, program);
     byte[] physicalProducts = machine.hostOutput();
     Files.write(evidence.resolve("physical-products.bin"), physicalProducts);
     assertArrayEquals(
@@ -335,25 +374,6 @@ final class NativeCompilerPhysicalClosureExampleTest {
       BootstrapModuleManifest.Module manifestModule = manifest.modules().get(owner);
       assertEquals(module.name(), manifestModule.name());
       assertEquals("src/main/wheeler/" + module.path(), manifestModule.source());
-    }
-  }
-
-  private static void runClosure(VirtualMachine machine, Program program) {
-    try {
-      CompilerMachineRunner.runWithoutRewindHistory(machine);
-    } catch (VmTrap trap) {
-      var snapshot = machine.snapshot();
-      var frames = snapshot.selectedFrames().stream()
-          .map(frame -> program.function(frame.functionId()).name() + "@" + frame.programCounter())
-          .toList();
-      long liveBytes = snapshot.regions().stream().mapToLong(region -> region.usedBytes()).sum();
-      throw new AssertionError(
-          "Counted closure trapped for physical owner "
-              + machine.global("physicalModuleOwner") + " in " + frames
-              + "; regions=" + snapshot.regions().size()
-              + " buffers=" + snapshot.buffers().size() + " liveBytes=" + liveBytes
-              + " lastRegion=" + snapshot.regions().getLast(),
-          trap);
     }
   }
 }
