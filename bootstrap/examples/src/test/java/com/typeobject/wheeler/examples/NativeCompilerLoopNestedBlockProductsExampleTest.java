@@ -115,6 +115,40 @@ final class NativeCompilerLoopNestedBlockProductsExampleTest {
       boolean recursive,
       long conditionKind,
       long conditionLiteral) throws Exception {
+    return program(detached, recursive, conditionKind, conditionLiteral, "");
+  }
+
+  @Test
+  void rejectsInvalidLaterChildrenWithoutWritingAnEarlierBranchOrCall() throws Exception {
+    // Put a valid call first. The second child must fail during measurement,
+    // before the call moves from its initial instruction position.
+    for (String mutation : List.of(
+        "set(bodies, 8192, 2560);",
+        "set(bodies, 8192, 18176);",
+        "set(bodies, 8192, 34050); set(bodies, 16384, 17179869184);",
+        "set(bodies, 12288, 2);",
+        "set(bodies, 4096, 256);")) {
+      String twoChildren = """
+          set(statements, 4098, 2);
+          set(bodies, 0, 2);
+          set(callStatements, 0, 1);
+          set(callWindowRows, 256, 1);
+          set(callWindowRows, 512, 16);
+          set(callInstructionStarts, 0, 99);
+          """ + mutation;
+      var writer = program(false, false, 1, 0, twoChildren);
+      var machine = new VirtualMachine(writer, new byte[0], 262_144);
+      machine.run();
+
+      assertEquals(0, machine.global("valid"), mutation);
+      assertEquals(99, machine.global("callStart"), mutation);
+      assertEquals(0xff, machine.global("firstOutputByte"), mutation);
+    }
+  }
+
+  private static Program program(
+      boolean detached, boolean recursive, long conditionKind, long conditionLiteral,
+      String twoChildren) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.loop_nested_block_products"));
@@ -129,6 +163,7 @@ final class NativeCompilerLoopNestedBlockProductsExampleTest {
           state long length = 0;
           state long childBodyCount = 0;
           state long firstOutputByte = 0;
+          state long callStart = 0;
 
           entry void main(borrow utf8 input, borrow mut bytes output) {
             assert(bufferLength(input) == 0);
@@ -151,6 +186,7 @@ final class NativeCompilerLoopNestedBlockProductsExampleTest {
             set(bodies, 8192, 16129);
             set(bodies, 12288, 0);
             set(bodies, 16384, 1);
+            TWO_CHILDREN
             setByte(output, 0, 0xff);
             LoopNestedBlockPlan plan = writeLoopNestedBlockProducts(
               /* parentStatement= */ 0,
@@ -181,6 +217,7 @@ final class NativeCompilerLoopNestedBlockProductsExampleTest {
             length = plan.length;
             childBodyCount = plan.childBodyCount;
             firstOutputByte = output[0];
+            callStart = callInstructionStarts[0];
             drop(callCode);
             drop(callInstructionStarts);
             drop(callWindowRows);
@@ -192,6 +229,9 @@ final class NativeCompilerLoopNestedBlockProductsExampleTest {
           }
         }
         """
+        .replace("/* statementCount= */ 2", twoChildren.isEmpty() ? "2" : "3")
+        .replace("/* callCount= */ 0", twoChildren.isEmpty() ? "0" : "1")
+        .replace("TWO_CHILDREN", twoChildren)
         .replace("PARENT", detached ? "0" : "1")
         .replace("CHILD_COUNT", recursive ? "1" : "0")
         .replace("CONDITION_KIND", Long.toString(conditionKind))

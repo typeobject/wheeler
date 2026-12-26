@@ -1,223 +1,335 @@
-//! Encodes direct loop-body operations whose indexes require one checked sum.
+//! Emits indexed buffer operations in source evaluation order.
 
 module wheeler.compiler.closure.loop_offset_instruction_encoding;
 
-import wheeler.compiler.encoding;
-import wheeler.compiler.encoding_widths;
+import wheeler.compiler.backend_scalar_encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.loop_body_opcodes;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.storage_opcodes;
+import wheeler.compiler.type_codes;
 
 classical class LoopOffsetInstructionEncoding {
-  private const long LITERAL_INDEX_OFFSET_SCALE = 131072;
-  private const long OFFSET_COPY_READ_BORROW_SCALE = 2199023255552;
-  private const long OFFSET_COPY_WRITE_BORROW_SCALE = 1099511627776;
-  private const long OFFSET_COPY_WRITE_OWNER_SCALE = 4294967296;
-  private const long OFFSET_COPY_WRITE_INDEX_SCALE = 16777216;
-  private const long OFFSET_COPY_READ_OWNER_SCALE = 65536;
-  private const long OFFSET_COPY_READ_BASE_SCALE = 256;
-  private const long U64 = ENCODING_WIDTH_U64;
+  // Each local occupies one byte. The flags above the local tuple tell us
+  // which owners need a temporary before we can evaluate their index.
+  private const long PAIR = 65536;
+  private const long TRIPLE = 16777216;
+  private const long QUAD = 4294967296;
+  private const long QUINT = 1099511627776;
+  private const long LITERAL_INDEX_OFFSET_SCALE = 2 * PAIR;
 
-  /// Reports whether one closed body opcode belongs to this encoder.
-  public boolean offsetBodyOpcode(long opcode) {
-    if (opcode == BODY_WORDS_GET_OFFSET) {
-      return true;
+  /// The same plan drives local allocation, instruction counts and byte offsets.
+  public record LoopBodyInstructionExtent(
+    long localCount,
+    long instructionCount,
+    long length,
+    boolean valid
+  ) {}
+
+  private long readOpcode(long opcode) {
+    if (opcode == BODY_WORDS_GET) {
+      return OPCODE_WORDS_GET;
     }
 
-    return opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM;
-  }
-
-  /// Reports the exact instruction count for one checked-index operation.
-  public long offsetBodyInstructionCount(long opcode, long operand) {
     if (opcode == BODY_WORDS_GET_OFFSET) {
-      return 5 + operand % LITERAL_INDEX_OFFSET_SCALE / 65536;
+      return OPCODE_WORDS_GET;
     }
 
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-      long readBorrowed = operand / OFFSET_COPY_READ_BORROW_SCALE;
-      long writeBorrowed = operand / OFFSET_COPY_WRITE_BORROW_SCALE % 2;
-      return 6 + readBorrowed + writeBorrowed;
+    if (opcode == BODY_BYTES_GET) {
+      return OPCODE_BYTES_GET;
+    }
+
+    if (opcode == BODY_BYTEVIEW_GET) {
+      return OPCODE_BYTES_GET;
     }
 
     return -1;
   }
 
-  /// Reports the exact encoded byte length for one checked-index operation.
-  public long offsetBodyInstructionLength(long opcode, long operand) {
-    if (opcode == BODY_WORDS_GET_OFFSET) {
-      long borrowed = operand % LITERAL_INDEX_OFFSET_SCALE / 65536;
-      return 136 + borrowed * 24;
+  private long storeOpcode(long opcode) {
+    if (opcode == BODY_WORDS_SET) {
+      return OPCODE_WORDS_SET;
     }
 
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-      long readBorrowed = operand / OFFSET_COPY_READ_BORROW_SCALE;
-      long writeBorrowed = operand / OFFSET_COPY_WRITE_BORROW_SCALE % 2;
-      return 168 + (readBorrowed + writeBorrowed) * 24;
+    if (opcode == BODY_BYTES_SET) {
+      return OPCODE_BYTES_SET;
     }
 
     return -1;
   }
 
-  /// Reports the exact local suffix width for one checked-index operation.
-  public long offsetBodyLocalCount(long opcode, long operand) {
-    if (opcode == BODY_WORDS_GET_OFFSET) {
-      return 5 + operand % LITERAL_INDEX_OFFSET_SCALE / 65536;
+  private long copyScale(long opcode) {
+    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
+      return QUINT;
     }
 
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-      long readBorrowed = operand / OFFSET_COPY_READ_BORROW_SCALE;
-      long writeBorrowed = operand / OFFSET_COPY_WRITE_BORROW_SCALE % 2;
-      return 5 + readBorrowed + writeBorrowed;
+    if (opcode == BODY_WORDS_COPY) {
+      return QUAD;
+    }
+
+    if (opcode == BODY_BYTES_COPY) {
+      return QUAD;
+    }
+
+    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY) {
+      return QUAD;
     }
 
     return -1;
   }
 
-  private long writeLiteralWordRead(
+  private LoopBodyInstructionExtent bufferExtent(
+    long locals,
+    long count,
+    long length,
+    long loans
+  ) {
+    // Each borrowed owner adds exactly one LOCAL_MOVE. An index sum adds
+    // one load and one LOCAL_ADD in place of the plain index load.
+    return new LoopBodyInstructionExtent(
+      locals + loans,
+      count + loans,
+      length + 24 * loans,
+      true
+    );
+  }
+
+  /// Rejects high bits outside the packed tuple before any owner move.
+  public LoopBodyInstructionExtent loopBufferExtent(long opcode, long operand) {
+    if (-1 < operand) {
+      if (opcode == BODY_WORDS_GET_OFFSET) {
+        return bufferExtent(5, 5, 136, operand / PAIR % 2);
+      }
+
+      if (-1 < readOpcode(opcode)) {
+        if (operand < PAIR * 2) {
+          return bufferExtent(3, 3, 80, operand / PAIR);
+        }
+      }
+
+      if (-1 < storeOpcode(opcode)) {
+        if (operand < TRIPLE * 2) {
+          return bufferExtent(2, 3, 80, operand / TRIPLE);
+        }
+      }
+
+      long scale = copyScale(opcode);
+      if (0 < scale) {
+        long flags = operand / scale;
+        if (flags < 4) {
+          long loans = flags % 2 + flags / 2;
+          if (scale == QUINT) {
+            return bufferExtent(5, 6, 168, loans);
+          }
+
+          return bufferExtent(3, 4, 112, loans);
+        }
+      }
+    }
+
+    return new LoopBodyInstructionExtent(-1, 0, 0, false);
+  }
+
+  /// Each borrowed owner needs a typed temporary. All other operands in
+  /// this window are signed indices, sums or values.
+  public long loopBufferLocalType(long opcode, long operand, long offset) {
+    long type = TYPE_BYTES_BORROW;
+    if (opcode == BODY_WORDS_COPY) {
+      type = TYPE_WORDS_BORROW;
+    }
+
+    long scale = copyScale(opcode);
+    if (0 < scale) {
+      long flags = operand / scale;
+      long destination = flags % 2;
+      if (destination == 1) {
+        if (offset == 0) {
+          return type;
+        }
+      }
+
+      if (flags / 2 == 1) {
+        if (offset == destination + 1) {
+          if (opcode != BODY_BYTES_COPY) {
+            if (opcode != BODY_WORDS_COPY) {
+              return TYPE_BYTE_VIEW;
+            }
+          }
+
+          return type;
+        }
+      }
+
+      return TYPE_SIGNED;
+    }
+
+    if (offset == 0) {
+      long read = readOpcode(opcode);
+      if (-1 < read) {
+        if (operand / PAIR % 2 == 1) {
+          if (read == OPCODE_WORDS_GET) {
+            return TYPE_WORDS_BORROW;
+          }
+
+          if (opcode == BODY_BYTEVIEW_GET) {
+            return TYPE_BYTE_VIEW;
+          }
+
+          return TYPE_BYTES_BORROW;
+        }
+      }
+
+      long store = storeOpcode(opcode);
+      if (-1 < store) {
+        if (operand / TRIPLE == 1) {
+          if (store == OPCODE_WORDS_SET) {
+            return TYPE_WORDS_BORROW;
+          }
+
+          return TYPE_BYTES_BORROW;
+        }
+      }
+    }
+
+    return TYPE_SIGNED;
+  }
+
+  private long writeRead(
     borrow mut bytes output,
     long cursor,
-    long localBase,
-    long operand
+    long base,
+    long opcode,
+    long operand,
+    long operation
   ) {
-    long literal = operand / LITERAL_INDEX_OFFSET_SCALE;
-    long packed = operand % LITERAL_INDEX_OFFSET_SCALE;
-    long borrowedOwner = packed / 65536;
-    long pair = packed % 65536;
-    long owner = pair / 256;
-    long index = pair % 256;
-    long nextLocal = localBase;
-    long ownerOperand = owner;
-    if (0 < borrowedOwner) {
-      cursor = writeInstructionHeader(
-        output,
-        cursor,
-        OPCODE_LOCAL_MOVE,
-        INSTRUCTION_FORM_BINARY
-      );
-      cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, owner, U64);
-      ownerOperand = nextLocal;
-      nextLocal += 1;
+    long owner = operand / 256 % 256;
+    long index = operand % 256;
+    if (operand / PAIR % 2 == 1) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, owner);
+      owner = base;
+      base += 1;
     }
 
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeSignedLittleEndian(output, cursor, literal, U64);
-    long literalLocal = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, index, U64);
-    long indexLocal = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_ADD, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, literalLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, indexLocal, U64);
-    long sumLocal = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_WORDS_GET, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, ownerOperand, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, sumLocal, U64);
-    long result = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    return writeUnsignedLittleEndian(output, cursor, result, U64);
+    if (opcode == BODY_WORDS_GET_OFFSET) {
+      long literal = operand / LITERAL_INDEX_OFFSET_SCALE;
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_CONST,
+        literal,
+        OPCODE_LOCAL_MOVE,
+        index,
+        OPCODE_LOCAL_ADD
+      );
+      base += 2;
+    } else {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, index);
+    }
+
+    cursor = writeTernary(output, cursor, operation, base + 1, owner, base);
+    return writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base + 2, base + 1);
   }
 
-  private long writeByteViewCopy(
+  private long writeStore(
     borrow mut bytes output,
     long cursor,
-    long localBase,
-    long operand
+    long base,
+    long operand,
+    long operation
   ) {
-    long readBorrowed = operand / OFFSET_COPY_READ_BORROW_SCALE;
-    long writeBorrowed = operand / OFFSET_COPY_WRITE_BORROW_SCALE % 2;
-    long tuple = operand % OFFSET_COPY_WRITE_BORROW_SCALE;
-    long writeOwner = tuple / OFFSET_COPY_WRITE_OWNER_SCALE;
-    long writeIndex = tuple / OFFSET_COPY_WRITE_INDEX_SCALE % 256;
-    long readOwner = tuple / OFFSET_COPY_READ_OWNER_SCALE % 256;
-    long readBase = tuple / OFFSET_COPY_READ_BASE_SCALE % 256;
-    long readIndex = tuple % 256;
-    long nextLocal = localBase;
-    long writeOwnerOperand = writeOwner;
-    if (0 < writeBorrowed) {
-      cursor = writeInstructionHeader(
-        output,
-        cursor,
-        OPCODE_LOCAL_MOVE,
-        INSTRUCTION_FORM_BINARY
-      );
-      cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, writeOwner, U64);
-      writeOwnerOperand = nextLocal;
-      nextLocal += 1;
+    long owner = operand / PAIR % 256;
+    if (0 < operand / TRIPLE) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, owner);
+      owner = base;
+      base += 1;
     }
 
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, writeIndex, U64);
-    long writeIndexOperand = nextLocal;
-    nextLocal += 1;
-    long readOwnerOperand = readOwner;
-    if (0 < readBorrowed) {
-      cursor = writeInstructionHeader(
-        output,
-        cursor,
-        OPCODE_LOCAL_MOVE,
-        INSTRUCTION_FORM_BINARY
-      );
-      cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, readOwner, U64);
-      readOwnerOperand = nextLocal;
-      nextLocal += 1;
-    }
-
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, readBase, U64);
-    long readBaseOperand = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, readIndex, U64);
-    long readIndexOperand = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_ADD, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, readBaseOperand, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, readIndexOperand, U64);
-    long readSumOperand = nextLocal;
-    nextLocal += 1;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_BYTES_GET, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, nextLocal, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, readOwnerOperand, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, readSumOperand, U64);
-    long result = nextLocal;
-    cursor = writeInstructionHeader(output, cursor, OPCODE_BYTES_SET, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, writeOwnerOperand, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, writeIndexOperand, U64);
-    return writeUnsignedLittleEndian(output, cursor, result, U64);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, operand / 256 % 256);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base + 1, operand % 256);
+    return writeTernary(output, cursor, operation, owner, base, base + 1);
   }
 
-  /// Emits one checked-index operation into private caller-owned code storage.
-  public long writeOffsetBodyInstruction(
+  private long writeCopy(
+    borrow mut bytes output,
+    long cursor,
+    long base,
+    long opcode,
+    long operand,
+    long scale
+  ) {
+    long read = OPCODE_BYTES_GET;
+    long store = OPCODE_BYTES_SET;
+    if (opcode == BODY_WORDS_COPY) {
+      read = OPCODE_WORDS_GET;
+      store = OPCODE_WORDS_SET;
+    }
+
+    // The destination precedes the source in both tuples. A sum inserts
+    // one more source local, so decode the destination from the high end.
+    long flags = operand / scale;
+    long destination = operand / (scale / PAIR) % PAIR;
+    long owner = destination / 256;
+    if (flags % 2 == 1) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, owner);
+      owner = base;
+      base += 1;
+    }
+
+    long index = base;
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, index, destination % 256);
+    base += 1;
+
+    long source = operand / (scale / TRIPLE) % 256;
+    if (0 < flags / 2) {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, source);
+      source = base;
+      base += 1;
+    }
+
+    if (scale == QUINT) {
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        base,
+        OPCODE_LOCAL_MOVE,
+        operand / 256 % 256,
+        OPCODE_LOCAL_MOVE,
+        operand % 256,
+        OPCODE_LOCAL_ADD
+      );
+      base += 2;
+    } else {
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, base, operand % 256);
+    }
+
+    cursor = writeTernary(output, cursor, read, base + 1, source, base);
+    return writeTernary(output, cursor, store, owner, index, base + 1);
+  }
+
+  /// Emits one measured access. Only read declarations copy the result to a local.
+  public long writeLoopBufferInstruction(
     borrow mut bytes output,
     long cursor,
     long localBase,
     long opcode,
     long operand
   ) {
-    if (opcode == BODY_WORDS_GET_OFFSET) {
-      return writeLiteralWordRead(output, cursor, localBase, operand);
+    long read = readOpcode(opcode);
+    if (-1 < read) {
+      return writeRead(output, cursor, localBase, opcode, operand, read);
     }
 
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-      return writeByteViewCopy(output, cursor, localBase, operand);
+    long store = storeOpcode(opcode);
+    if (-1 < store) {
+      return writeStore(output, cursor, localBase, operand, store);
     }
 
-    return -1;
+    long scale = copyScale(opcode);
+    if (scale < 0) {
+      return -1;
+    }
+
+    return writeCopy(output, cursor, localBase, opcode, operand, scale);
   }
 }

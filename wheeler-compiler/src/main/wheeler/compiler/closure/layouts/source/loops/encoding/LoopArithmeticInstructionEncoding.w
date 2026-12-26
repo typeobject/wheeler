@@ -1,75 +1,24 @@
-//! Encodes focused checked arithmetic declarations inside structured loops.
+//! Encodes checked arithmetic declarations inside structured loops.
 
 module wheeler.compiler.closure.loop_arithmetic_instruction_encoding;
 
-import wheeler.compiler.encoding;
-import wheeler.compiler.encoding_widths;
+import wheeler.compiler.backend_scalar_encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.loop_body_opcodes;
 import wheeler.compiler.opcodes;
 
 classical class LoopArithmeticInstructionEncoding {
-  private const long OPERAND_LOCAL = 1;
-  private const long U64 = ENCODING_WIDTH_U64;
-
-  /// Reports whether one closed body opcode belongs to this encoder.
+  /// Both opcode ranges carry the left local in their low byte.
   public boolean arithmeticBodyOpcode(long opcode) {
-    if (BODY_LONG_MUL_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_LONG_MUL_LITERAL_BASE + 256) {
-        return true;
-      }
+    if (opcode < BODY_LONG_MUL_LITERAL_BASE) {
+      return false;
     }
 
-    if (BODY_LONG_ADD_LOCAL_BASE - 1 < opcode) {
-      return opcode < BODY_LONG_ADD_LOCAL_BASE + 256;
-    }
-
-    return false;
+    return opcode < BODY_LONG_ADD_LOCAL_BASE + 256;
   }
 
-  private long arithmeticSource(long opcode) {
-    if (opcode < BODY_LONG_ADD_LOCAL_BASE) {
-      return opcode - BODY_LONG_MUL_LITERAL_BASE;
-    }
-
-    return opcode - BODY_LONG_ADD_LOCAL_BASE;
-  }
-
-  private long arithmeticInstruction(long opcode) {
-    if (opcode < BODY_LONG_ADD_LOCAL_BASE) {
-      return OPCODE_LOCAL_MUL;
-    }
-
-    return OPCODE_LOCAL_ADD;
-  }
-
-  /// Reports the exact instruction count for one arithmetic declaration.
-  public long arithmeticBodyInstructionCount(long opcode) {
-    if (arithmeticBodyOpcode(opcode)) {
-      return 4;
-    }
-
-    return -1;
-  }
-
-  /// Reports the exact byte length for one arithmetic declaration.
-  public long arithmeticBodyInstructionLength(long opcode) {
-    if (arithmeticBodyOpcode(opcode)) {
-      return 104;
-    }
-
-    return -1;
-  }
-
-  /// Reports the exact local width for one arithmetic declaration.
-  public long arithmeticBodyLocalCount(long opcode) {
-    if (arithmeticBodyOpcode(opcode)) {
-      return 4;
-    }
-
-    return -1;
-  }
-
-  /// Writes one checked arithmetic declaration into private code storage.
+  /// The source pass admits a literal multiplier or a local addend. Check
+  /// that the projected operand still has the kind named by the opcode.
   public long writeArithmeticBodyInstruction(
     borrow mut bytes output,
     long cursor,
@@ -82,34 +31,31 @@ classical class LoopArithmeticInstructionEncoding {
       return -1;
     }
 
-    long source = arithmeticSource(opcode);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, source, U64);
-    long rightOpcode = OPCODE_LOCAL_CONST;
-    if (operandKind == OPERAND_LOCAL) {
-      rightOpcode = OPCODE_LOCAL_MOVE;
-    }
-
-    cursor = writeInstructionHeader(output, cursor, rightOpcode, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    if (operandKind == OPERAND_LOCAL) {
-      cursor = writeUnsignedLittleEndian(output, cursor, operand, U64);
+    long operation = OPCODE_LOCAL_MUL;
+    long source = opcode - BODY_LONG_MUL_LITERAL_BASE;
+    if (opcode < BODY_LONG_ADD_LOCAL_BASE) {
+      if (operandKind != 0) {
+        return -1;
+      }
     } else {
-      cursor = writeSignedLittleEndian(output, cursor, operand, U64);
+      if (operandKind != 1) {
+        return -1;
+      }
+
+      source = opcode - BODY_LONG_ADD_LOCAL_BASE;
+      operation = OPCODE_LOCAL_ADD;
     }
 
-    cursor = writeInstructionHeader(
+    cursor = writeScalarPair(
       output,
       cursor,
-      arithmeticInstruction(opcode),
-      INSTRUCTION_FORM_TERNARY
+      localBase,
+      OPCODE_LOCAL_MOVE,
+      source,
+      scalarLoad(operandKind == 1),
+      operand,
+      operation
     );
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-    return writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
+    return writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase + 3, localBase + 2);
   }
 }

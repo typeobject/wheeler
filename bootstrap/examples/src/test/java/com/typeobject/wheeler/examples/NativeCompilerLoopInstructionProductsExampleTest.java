@@ -213,6 +213,14 @@ final class NativeCompilerLoopInstructionProductsExampleTest {
               resolvedLoops
             );
             assert(resolvedPlan.valid);
+
+            // This fixture passes logical body coordinates. Emission needs
+            // physical positions, but a later pass may reuse the logical rows.
+            long firstBase = bodyRows[4096];
+            long lastOperand = bodyRows[16384 + bodyPlan.bodyCount - 1];
+            set(loopInstructionStarts, 1, 83);
+            set(callInstructionStarts, 0, 97);
+
             LoopInstructionProductPlan code = writeLoopInstructionProducts(
               false,
               resolvedPlan.loopCount,
@@ -236,6 +244,11 @@ final class NativeCompilerLoopInstructionProductsExampleTest {
               loopWindowRows,
               output
             );
+            assert(bodyRows[4096] == firstBase);
+            assert(bodyRows[16384 + bodyPlan.bodyCount - 1] == lastOperand);
+            assert(loopInstructionStarts[1] == 83);
+            assert(callInstructionStarts[0] == 97);
+
             if (code.valid) {
               valid = 1;
             }
