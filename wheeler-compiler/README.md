@@ -83,6 +83,12 @@ compiler tests and eight-module execution fixture use this path:
    and type windows, deduplicates strings, and emits a verified canonical
    container before publishing its identity.
 
+The final string table includes only names that the linked program uses.
+Source-local artifacts name their own classes and synthetic library entries.
+Those names drop out when no final descriptor or manifest refers to them.
+The physical link checks every byte against a fresh stage-0 encoding of the
+decoded program. This checks serialization of the selected products.
+
 `verifyArtifact` checks programs for the Wheeler interpreter. Its function
 array holds 24 entries. `verifyLinkedArtifact` reads descriptors directly
 from the final byte stream and checks the linker's counted windows. Both

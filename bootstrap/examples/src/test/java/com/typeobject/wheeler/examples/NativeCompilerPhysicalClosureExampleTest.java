@@ -201,16 +201,18 @@ final class NativeCompilerPhysicalClosureExampleTest {
             + expectedRetainedFunctions * 40
             + functionMachine.global("linkedLocalTypeCount") * 4,
         functionMachine.global("linkedFunctionSectionLength"));
-    assertTrue(
-        functionMachine.global("linkedUniqueStringCount")
-            < functionMachine.global("linkedSourceStringCount"));
+    // The program names its root class and each function. A dependency's
+    // class name has no reference after its library entry drops out.
+    assertEquals(expectedRetainedFunctions + 1, functionMachine.global("linkedUniqueStringCount"));
+    assertTrue(functionMachine.global("linkedUniqueStringCount")
+        < functionMachine.global("linkedSourceStringCount"));
     assertTrue(0 < functionMachine.global("linkedStringSectionLength"));
     assertEquals(24, functionMachine.global("linkedManifestLength"));
     Files.write(evidence.resolve("linked-closure.wbc"), functionMachine.hostOutput());
     String linkedIdentity = HexFormat.of().formatHex(
         MessageDigest.getInstance("SHA-256").digest(functionMachine.hostOutput()));
     assertEquals(
-        4_157_360_022L,
+        602_977_144L,
         functionMachine.global("linkedIdentityPrefix"),
         () -> "sha256=" + linkedIdentity
             + " code=" + functionMachine.global("linkedCodeLength")
@@ -221,7 +223,7 @@ final class NativeCompilerPhysicalClosureExampleTest {
             + " localTypes=" + functionMachine.global("linkedLocalTypeCount")
             + " container=" + functionMachine.global("linkedContainerLength"));
     assertEquals(
-        "f7cc4796e44d0cee3dff86d232faf3463ce21c9d1905383bd2853cadffb0dbdb",
+        "23f0b3786ee7a53f6875ebf8f19080353cba08f12d18606be14f2f8e5d725425",
         linkedIdentity,
         () -> "code=" + functionMachine.global("linkedCodeLength")
             + " functions=" + functionMachine.global("functionCount")
@@ -231,6 +233,7 @@ final class NativeCompilerPhysicalClosureExampleTest {
             + " localTypes=" + functionMachine.global("linkedLocalTypeCount")
             + " container=" + functionMachine.global("linkedContainerLength"));
     Program linkedClosure = new BytecodeReader().read(functionMachine.hostOutput());
+    assertArrayEquals(new BytecodeWriter().write(linkedClosure), functionMachine.hostOutput());
     assertEquals(ProgramKind.CLASSICAL, linkedClosure.kind());
     assertEquals(
         "$library",
@@ -254,6 +257,8 @@ final class NativeCompilerPhysicalClosureExampleTest {
     CompilerMachineRunner.runWithoutRewindHistory(valid);
     assertEquals(1, valid.global("published"));
     assertEquals(0, valid.global("validatedRelocationCount"));
+    Program decoded = new BytecodeReader().read(valid.hostOutput());
+    assertArrayEquals(new BytecodeWriter().write(decoded), valid.hostOutput());
 
     byte[] malformedFooter = validTransport.clone();
     malformedFooter[malformedFooter.length - 8] = 0;

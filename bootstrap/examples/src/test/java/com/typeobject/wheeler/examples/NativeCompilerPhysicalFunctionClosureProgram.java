@@ -27,30 +27,27 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.imported_callable_stubs"));
     sources.putAll(CompilerSources.moduleClosure(
-        "wheeler.compiler.closure.linked_function_section"));
+        "wheeler.compiler.closure.canonical_product_emitter"));
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.linked_instruction_code"));
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.linked_local_types"));
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.linked_manifest_section"));
-    sources.putAll(CompilerSources.moduleClosure(
-        "wheeler.compiler.closure.linked_string_section"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.opcodes"));
     sources.put("PhysicalFunctionClosure.w", """
         module example.physical_function_closure;
 
         import wheeler.compiler.closure.atomic_linked_container;
+        import wheeler.compiler.closure.canonical_product_emitter;
         import wheeler.compiler.closure.compiled_function_names;
         import wheeler.compiler.closure.compiled_function_products;
         import wheeler.compiler.closure.compiled_string_products;
         import wheeler.compiler.closure.counted_function_products;
         import wheeler.compiler.closure.imported_callable_stubs;
-        import wheeler.compiler.closure.linked_function_section;
         import wheeler.compiler.closure.linked_instruction_code;
         import wheeler.compiler.closure.linked_local_types;
         import wheeler.compiler.closure.linked_manifest_section;
-        import wheeler.compiler.closure.linked_string_section;
         import wheeler.compiler.opcodes;
         import wheeler.core.encoding.binary;
         import wheeler.crypto.content_identity;
@@ -99,8 +96,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
             region products = new region(/* bytes= */ 26214400, /* allocations= */ 34);
             bytes linkedIdentity = allocateBytes(products, /* length= */ 32);
             bytes artifact = allocateBytes(products, /* length= */ 1048576);
-            bytes rootArtifact = allocateBytes(products, /* length= */ 1048576);
-            bytes sections = allocateBytes(products, /* length= */ 4194304);
+            bytes code = allocateBytes(products, /* length= */ 4194304);
             words localFunctionRows = allocate(products, /* length= */ 640);
             words localInstructionRows = allocate(products, /* length= */ 24576);
             words moduleFirstFunctions = allocate(products, /* length= */ 512);
@@ -140,7 +136,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
               - ARTIFACT_COUNT * 6
               - relocationCount * 6;
             long artifactStart = 0;
-            long rootArtifactLength = 0;
+            ModuleManifestProduct rootManifest = new ModuleManifestProduct(0, -1, 0, 0, 0, 0);
             long rootOwner = 0;
             long rootStringBase = 0;
             long rootStringCount = 0;
@@ -183,15 +179,10 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
               );
               linkedSourceStringCount = artifactStrings.closureStringCount;
               if (product == ROOT_PRODUCT) {
-                rootArtifactLength = artifactLength;
+                rootManifest = readCompiledModuleManifest(artifact, artifactLength);
                 rootOwner = owner;
                 rootStringBase = artifactStrings.firstString;
                 rootStringCount = artifactStrings.stringCount;
-                artifactByte = 0;
-                while (artifactByte < artifactLength) limit 1048576 {
-                  setByte(rootArtifact, artifactByte, artifact[artifactByte]);
-                  artifactByte += 1;
-                }
               }
               if (0 < localFunctionCount) {
                 RetainedFunctionProduct retained = retainLocalFunctionProduct(
@@ -325,7 +316,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
               instructionCount,
               closureInstructionRows,
               resolvedCallTargets,
-              sections,
+              code,
               /* outputStart= */ 0
             );
             assert(relocatedTargetCount == relocationCount);
@@ -345,76 +336,73 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
               carrierProjectionRows,
               linkedTypes
             );
-            linkedStringSectionLength = emitLinkedStringSectionAt(
+
+            // Code and type rows now own the last references into the decoded
+            // instruction windows. Release those windows before assembling sections.
+            drop(closureInstructionRows);
+            drop(resolvedCallTargets);
+            drop(artifact);
+            drop(localInstructionRows);
+            drop(localFunctionRows);
+            drop(projectionRows);
+            drop(carrierProjectionRows);
+
+            region emission = new region(/* bytes= */ 5345280, /* allocations= */ 6);
+            bytes sections = allocateBytes(emission, /* length= */ 4194304);
+            words moduleStringBases = allocate(emission, /* length= */ 512);
+            words globals = allocate(emission, /* length= */ 20480);
+            words cases = allocate(emission, /* length= */ 32768);
+            words members = allocate(emission, /* length= */ 65536);
+            words proofs = allocate(emission, /* length= */ 24576);
+            CanonicalProductSections emitted = emitCanonicalProductSections(
+              rootManifest,
+              rootOwner,
+              rootStringBase,
+              rootStringCount,
               input,
               metadata,
               linkedSourceStringCount,
               stringStarts,
               stringLengths,
               finalStringRows,
-              sections,
-              linkedCodeLength
-            );
-            linkedUniqueStringCount = sections[linkedCodeLength]
-              + sections[linkedCodeLength + 1] * 256
-              + sections[linkedCodeLength + 2] * 65536
-              + sections[linkedCodeLength + 3] * 16777216;
-            resolveLinkedFunctionNameIds(
-              functionCount,
-              linkedSourceStringCount,
-              closureFunctionNameRows,
-              finalStringRows,
-              functionNameIds
-            );
-            linkedFunctionSectionLength = emitLinkedFunctionSectionAt(
+              moduleFirstFunctions,
+              moduleFunctionCounts,
+              /* globalCount= */ 0,
+              globals,
+              /* aggregateCount= */ 0,
+              /* caseCount= */ 0,
+              moduleStringBases,
+              closureAggregateRows,
+              cases,
+              members,
+              finalDescriptorRows,
               functionCount,
               closureFunctionRows,
-              linkedUniqueStringCount,
+              closureFunctionNameRows,
               functionNameIds,
               linkedLocalTypeCount,
               linkedTypes,
+              code,
               linkedCodeLength,
-              sections,
-              linkedCodeLength + linkedStringSectionLength
+              /* proofCount= */ 0,
+              proofs,
+              sectionTypes,
+              sectionStarts,
+              sectionLengths,
+              sections
             );
-            long manifestStart = linkedCodeLength
-              + linkedStringSectionLength
-              + linkedFunctionSectionLength;
-            ModuleManifestProduct rootManifest = readCompiledModuleManifest(
-              rootArtifact, rootArtifactLength
-            );
-            linkedManifestLength = emitLinkedManifestSection(
-              rootManifest,
-              rootOwner,
-              rootStringBase,
-              rootStringCount,
-              linkedSourceStringCount,
-              finalStringRows,
-              moduleFirstFunctions,
-              moduleFunctionCounts,
-              sections,
-              manifestStart
-            );
-            long globalsStart = manifestStart + linkedManifestLength;
-            long aggregatesStart = globalsStart + 16;
-            set(sectionTypes, 0, 1);
-            set(sectionStarts, 0, manifestStart);
-            set(sectionLengths, 0, linkedManifestLength);
-            set(sectionTypes, 1, 2);
-            set(sectionStarts, 1, linkedCodeLength);
-            set(sectionLengths, 1, linkedStringSectionLength);
-            set(sectionTypes, 2, 3);
-            set(sectionStarts, 2, globalsStart);
-            set(sectionLengths, 2, 16);
-            set(sectionTypes, 3, 4);
-            set(sectionStarts, 3, aggregatesStart);
-            set(sectionLengths, 3, 4);
-            set(sectionTypes, 4, 5);
-            set(sectionStarts, 4, linkedCodeLength + linkedStringSectionLength);
-            set(sectionLengths, 4, linkedFunctionSectionLength);
-            set(sectionTypes, 5, 6);
-            set(sectionStarts, 5, 0);
-            set(sectionLengths, 5, linkedCodeLength);
+            linkedManifestLength = sectionLengths[0];
+            linkedStringSectionLength = sectionLengths[1];
+            linkedUniqueStringCount = readUnsigned(sections, sectionStarts[1], 4);
+            linkedFunctionSectionLength = sectionLengths[4];
+            assert(sectionLengths[5] == linkedCodeLength);
+
+            drop(proofs);
+            drop(members);
+            drop(cases);
+            drop(globals);
+            drop(moduleStringBases);
+            drop(code);
             drop(functionNameIds);
             drop(closureFunctionNameRows);
             drop(finalStringRows);
@@ -422,28 +410,21 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
             drop(stringStarts);
             drop(stringArtifactRanks);
             drop(linkedTypes);
-            drop(carrierProjectionRows);
-            drop(projectionRows);
             drop(finalDescriptorRows);
             drop(closureAggregateRows);
-            drop(resolvedCallTargets);
             drop(artifactLengths);
             drop(artifactStarts);
             drop(productInstructionCounts);
             drop(productFirstInstructions);
-            drop(closureInstructionRows);
             drop(closureFunctionRows);
             drop(moduleLocalFunctionCounts);
             drop(moduleFunctionCounts);
             drop(moduleFirstFunctions);
-            drop(localInstructionRows);
-            drop(localFunctionRows);
-            drop(rootArtifact);
-            drop(artifact);
+
             AtomicLinkedContainerPlan container = publishAtomicLinkedContainer(
               sections,
-              aggregatesStart + 4,
-              /* sectionCount= */ 6,
+              emitted.length,
+              emitted.sectionCount,
               sectionTypes,
               sectionStarts,
               sectionLengths,
@@ -462,6 +443,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
             drop(sectionStarts);
             drop(sectionTypes);
             drop(sections);
+            drop(emission);
             drop(linkedIdentity);
             drop(products);
           }

@@ -2,6 +2,7 @@
 
 module wheeler.compiler.closure.canonical_product_emitter;
 
+import wheeler.compiler.closure.classical_proof_products;
 import wheeler.compiler.closure.compiled_function_names;
 import wheeler.compiler.closure.linked_aggregate_sections;
 import wheeler.compiler.closure.linked_container;
@@ -68,6 +69,152 @@ classical class CanonicalProductEmitter {
     }
   }
 
+  // Global, function and proof products carry closure rows. Aggregate names
+  // still refer to the declaring module's string window.
+  private void markNames(
+    borrow mut words selected,
+    borrow mut words source,
+    long column,
+    long count
+  ) {
+    long index = 0;
+    while (index < count) limit MAX_CLOSURE_FUNCTIONS {
+      set(selected, source[column + index], 1);
+      index += 1;
+    }
+  }
+
+  private void markLocal(borrow mut words selected, long base, long local) {
+    assert(-1 < base);
+    assert(-1 < local);
+    assert(local < bufferLength(selected) - base);
+    set(selected, base + local, 1);
+  }
+
+  private void markAggregates(
+    borrow mut words selected,
+    long aggregateCount,
+    long caseCount,
+    borrow mut words moduleBases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    assert(-1 < aggregateCount);
+    assert(aggregateCount < MAX_AGGREGATES + 1);
+    assert(-1 < caseCount);
+    assert(caseCount < MAX_CASES + 1);
+
+    long aggregate = 0;
+    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
+      long kind = aggregates[aggregate];
+      boolean named = kind == 1;
+      if (kind == 4) {
+        named = true;
+      }
+
+      // Arrays and slices carry an element type instead of a field name.
+      // A variant's member window covers all its cases in declaration order.
+      if (named) {
+        long base = moduleBases[aggregates[4096 + aggregate]];
+        markLocal(selected, base, aggregates[12288 + aggregate]);
+
+        long first = aggregates[24576 + aggregate];
+        long fields = aggregates[28672 + aggregate];
+        assert(-1 < first);
+        assert(-1 < fields);
+        assert(fields < MAX_MEMBERS - first + 1);
+
+        long field = 0;
+        while (field < fields) limit MAX_MEMBERS {
+          markLocal(selected, base, members[32768 + first + field]);
+          field += 1;
+        }
+      }
+
+      aggregate += 1;
+    }
+
+    long row = 0;
+    while (row < caseCount) limit MAX_CASES {
+      long owner = cases[row];
+      assert(-1 < owner);
+      assert(owner < aggregateCount);
+      assert(aggregates[owner] == 4);
+      markLocal(selected, moduleBases[aggregates[4096 + owner]], cases[8192 + row]);
+      row += 1;
+    }
+  }
+
+  // A dependency's class name and synthetic library entry are useful to
+  // its own verifier. Only a reference from a final product makes either
+  // name part of the linked program.
+  private long emitNames(
+    borrow byteview archive,
+    long archiveBytes,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words finalRows,
+    long count,
+    long rootBase,
+    long rootName,
+    long globalCount,
+    borrow mut words globals,
+    long aggregateCount,
+    long caseCount,
+    borrow mut words moduleBases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    long functionCount,
+    borrow mut words functionNames,
+    long proofCount,
+    borrow mut words proofs,
+    borrow mut words functionIds,
+    borrow mut bytes output
+  ) {
+    assert(0 < count);
+    assert(count < 16385);
+    assert(-1 < globalCount);
+    assert(globalCount < MAX_GLOBALS + 1);
+    assert(0 < functionCount);
+    assert(functionCount < MAX_CLOSURE_FUNCTIONS + 1);
+    assert(-1 < proofCount);
+    assert(proofCount < MAX_CLASSICAL_PROOFS + 1);
+
+    region arena = new region(/* bytes= */ 131072, /* allocations= */ 1);
+    words selected = allocate(arena, count);
+    markLocal(selected, rootBase, rootName);
+    markNames(selected, globals, 0, globalCount);
+    markNames(selected, functionNames, 0, functionCount);
+    markNames(selected, proofs, PROOF_NAME_ROW, proofCount);
+    markAggregates(
+      selected,
+      aggregateCount,
+      caseCount,
+      moduleBases,
+      aggregates,
+      cases,
+      members
+    );
+
+    long extent = emitSelectedStringSectionAt(
+      archive,
+      archiveBytes,
+      count,
+      starts,
+      lengths,
+      selected,
+      finalRows,
+      output,
+      /* outputStart= */ 24
+    );
+    drop(arena);
+
+    resolveLinkedFunctionNameIds(functionCount, count, functionNames, finalRows, functionIds);
+    return extent;
+  }
+
   /// Writes final sections into a private archive. The caller can release
   /// the source artifacts after copying their last string, type, and code ranges.
   public CanonicalProductSections emitCanonicalProductSections(
@@ -112,26 +259,31 @@ classical class CanonicalProductEmitter {
     assert(linkedCodeBytes < bufferLength(linkedCode) + 1);
     assert(23 < bufferLength(sectionArchive));
 
-    long cursor = 24;
-    long stringBytes = emitLinkedStringSectionAt(
+    long stringBytes = emitNames(
       stringArchive,
       stringArchiveBytes,
-      closureStringCount,
       stringStarts,
       stringLengths,
       finalStringRows,
-      sectionArchive,
-      cursor
-    );
-    cursor += stringBytes;
-
-    resolveLinkedFunctionNameIds(
-      functionCount,
       closureStringCount,
+      rootStringBase,
+      rootManifest.nameString,
+      globalCount,
+      globalRows,
+      aggregateCount,
+      caseCount,
+      moduleStringBases,
+      aggregateRows,
+      caseRows,
+      memberRows,
+      functionCount,
       closureFunctionNameRows,
-      finalStringRows,
-      finalFunctionNameIds
+      proofCount,
+      proofRows,
+      finalFunctionNameIds,
+      sectionArchive
     );
+    long cursor = 24 + stringBytes;
 
     long manifestBytes = emitLinkedManifestSection(
       rootManifest,

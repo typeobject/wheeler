@@ -1,10 +1,64 @@
-//! Emits one canonical sorted string section from counted bootstrap name ranges.
+//! Sorts the names used by the final program and assigns their canonical IDs.
 
 module wheeler.compiler.closure.linked_string_section;
 
 classical class LinkedStringSection {
   private const long MAX_STRING_BYTES = 1048576;
   private const long MAX_STRINGS = 16384;
+  private const long MAX_NAME = 4096;
+  private const long MARK_BYTES = MAX_STRINGS * 8;
+  private const long SORT_BYTES = MARK_BYTES * 3;
+
+  // Cache the first sixteen bytes of each name. Nonzero ASCII makes a
+  // zero-padded big-endian word sort like the bytes, even for short names.
+  private void cachePrefixes(
+    borrow byteview archive,
+    long archiveBytes,
+    long count,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words heads,
+    borrow mut words tails
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_STRINGS {
+      long start = starts[row];
+      long length = lengths[row];
+      assert(-1 < start);
+      assert(0 < length);
+      assert(length < MAX_NAME + 1);
+      assert(start < archiveBytes - length + 1);
+
+      long head = 0;
+      long tail = 0;
+      long place = 72057594037927936;
+      long index = 0;
+      while (index < length) limit MAX_NAME {
+        long value = archive[start + index];
+        assert(0 < value);
+        assert(value < 128);
+
+        if (index == 8) {
+          place = 72057594037927936;
+        }
+
+        if (index < 8) {
+          head += value * place;
+        } else {
+          if (index < 16) {
+            tail += value * place;
+          }
+        }
+
+        place = place / 256;
+        index += 1;
+      }
+
+      set(heads, row, head);
+      set(tails, row, tail);
+      row += 1;
+    }
+  }
 
   private long compareStrings(
     borrow byteview archive,
@@ -15,55 +69,158 @@ classical class LinkedStringSection {
     long left,
     long right
   ) {
-    if (heads[left] < heads[right]) {
-      return -1;
+    if (heads[left] != heads[right]) {
+      return heads[left] - heads[right];
     }
 
-    if (heads[right] < heads[left]) {
-      return 1;
+    if (tails[left] != tails[right]) {
+      return tails[left] - tails[right];
     }
 
-    if (tails[left] < tails[right]) {
-      return -1;
-    }
-
-    if (tails[right] < tails[left]) {
-      return 1;
-    }
-
-    long leftStart = starts[left];
-    long leftLength = lengths[left];
-    long rightStart = starts[right];
-    long rightLength = lengths[right];
-    long shared = leftLength;
-    if (rightLength < shared) {
-      shared = rightLength;
+    long shared = lengths[left];
+    if (lengths[right] < shared) {
+      shared = lengths[right];
     }
 
     long index = 16;
-    while (index < shared) limit 4096 {
-      long leftByte = archive[leftStart + index];
-      long rightByte = archive[rightStart + index];
-      if (leftByte < rightByte) {
-        return -1;
-      }
-
-      if (rightByte < leftByte) {
-        return 1;
+    while (index < shared) limit MAX_NAME {
+      long difference = archive[starts[left] + index] - archive[starts[right] + index];
+      if (difference != 0) {
+        return difference;
       }
 
       index += 1;
     }
 
-    if (leftLength < rightLength) {
-      return -1;
+    return lengths[left] - lengths[right];
+  }
+
+  private long minimum(long a, long b) {
+    if (a < b) {
+      return a;
     }
 
-    if (rightLength < leftLength) {
-      return 1;
+    return b;
+  }
+
+  // Merge adjacent runs of source rows. Dependency order need not bear any
+  // relation to name order. Moving each row once per pass also covers a
+  // closure whose names arrive in reverse order.
+  private void mergeRuns(
+    borrow byteview archive,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words heads,
+    borrow mut words tails,
+    long count,
+    long width,
+    borrow mut words source,
+    borrow mut words target
+  ) {
+    long out = 0;
+    while (out < count) limit MAX_STRINGS {
+      long left = out;
+      long middle = minimum(out + width, count);
+      long right = middle;
+      long end = minimum(middle + width, count);
+
+      while (out < end) limit MAX_STRINGS {
+        boolean takeLeft = right == end;
+        if (left < middle) {
+          if (right < end) {
+            takeLeft = compareStrings(
+              archive,
+              starts,
+              lengths,
+              heads,
+              tails,
+              source[left],
+              source[right]
+            ) < 1;
+          }
+        }
+
+        if (takeLeft) {
+          set(target, out, source[left]);
+          left += 1;
+        } else {
+          set(target, out, source[right]);
+          right += 1;
+        }
+
+        out += 1;
+      }
+    }
+  }
+
+  private long assignIds(
+    borrow byteview archive,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words heads,
+    borrow mut words tails,
+    long count,
+    borrow mut words sorted,
+    borrow mut words rows
+  ) {
+    long used = 0;
+    long row = 0;
+    while (row < count) limit MAX_STRINGS {
+      if (rows[row] != 0) {
+        assert(rows[row] == 1);
+        set(sorted, used, row);
+        used += 1;
+      }
+
+      row += 1;
     }
 
-    return 0;
+    assert(0 < used);
+
+    // The marks have served their purpose. Reuse their column for the
+    // alternate run and finish each pair of passes in the sorted column.
+    long width = 1;
+    while (width < used) limit 7 {
+      mergeRuns(archive, starts, lengths, heads, tails, used, width, sorted, rows);
+      mergeRuns(archive, starts, lengths, heads, tails, used, width * 2, rows, sorted);
+      width = width * 4;
+    }
+
+    row = 0;
+    while (row < count) limit MAX_STRINGS {
+      set(rows, row, -1);
+      row += 1;
+    }
+
+    // Compact equal bytes in place. Every reference to a shared name gets
+    // the same ID. A source row with no reference keeps the sentinel.
+    long unique = 0;
+    long index = 0;
+    while (index < used) limit MAX_STRINGS {
+      long current = sorted[index];
+      boolean distinct = true;
+      if (0 < unique) {
+        distinct = compareStrings(
+          archive,
+          starts,
+          lengths,
+          heads,
+          tails,
+          sorted[unique - 1],
+          current
+        ) != 0;
+      }
+
+      if (distinct) {
+        set(sorted, unique, current);
+        unique += 1;
+      }
+
+      set(rows, current, unique - 1);
+      index += 1;
+    }
+
+    return unique;
   }
 
   private void writeUnsigned(long value, borrow mut bytes output, long cursor) {
@@ -78,7 +235,119 @@ classical class LinkedStringSection {
     assert(remaining == 0);
   }
 
-  /// Emits canonical ASCII bootstrap names at a caller-selected section offset.
+  private long writeNames(
+    borrow byteview archive,
+    long unique,
+    borrow mut words sorted,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut bytes output,
+    long outputStart
+  ) {
+    long extent = 4;
+    long index = 0;
+    while (index < unique) limit MAX_STRINGS {
+      extent += 4 + lengths[sorted[index]];
+      assert(extent < MAX_STRING_BYTES + 1);
+      index += 1;
+    }
+
+    assert(extent < bufferLength(output) - outputStart + 1);
+    writeUnsigned(unique, output, outputStart);
+    long cursor = outputStart + 4;
+    index = 0;
+    while (index < unique) limit MAX_STRINGS {
+      long row = sorted[index];
+      long length = lengths[row];
+      writeUnsigned(length, output, cursor);
+      cursor += 4;
+
+      long offset = 0;
+      while (offset < length) limit MAX_NAME {
+        setByte(output, cursor + offset, archive[starts[row] + offset]);
+        offset += 1;
+      }
+
+      cursor += length;
+      index += 1;
+    }
+
+    return extent;
+  }
+
+  /// Consumes one mark per source string. Only marked names enter the file.
+  /// All input bytes must be valid, including names omitted from the link.
+  public long emitSelectedStringSectionAt(
+    borrow byteview archive,
+    long archiveBytes,
+    long stringCount,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    words selected,
+    borrow mut words finalStringRows,
+    borrow mut bytes output,
+    long outputStart
+  ) {
+    assert(-1 < outputStart);
+    assert(outputStart < bufferLength(output) + 1);
+    assert(-1 < archiveBytes);
+    assert(archiveBytes < bufferLength(archive) + 1);
+    assert(0 < stringCount);
+    assert(stringCount < MAX_STRINGS + 1);
+    assert(bufferLength(stringStarts) == MAX_STRINGS);
+    assert(bufferLength(stringLengths) == MAX_STRINGS);
+    assert(bufferLength(selected) == stringCount);
+    assert(bufferLength(finalStringRows) == MAX_STRINGS);
+
+    region staging = new region(/* bytes= */ SORT_BYTES, /* allocations= */ 3);
+    words sorted = allocate(staging, stringCount);
+    words heads = allocate(staging, stringCount);
+    words tails = allocate(staging, stringCount);
+    cachePrefixes(
+      archive,
+      archiveBytes,
+      stringCount,
+      stringStarts,
+      stringLengths,
+      heads,
+      tails
+    );
+    long unique = assignIds(
+      archive,
+      stringStarts,
+      stringLengths,
+      heads,
+      tails,
+      stringCount,
+      sorted,
+      selected
+    );
+    drop(tails);
+    drop(heads);
+
+    long extent = writeNames(
+      archive,
+      unique,
+      sorted,
+      stringStarts,
+      stringLengths,
+      output,
+      outputStart
+    );
+    drop(sorted);
+    drop(staging);
+
+    long row = 0;
+    while (row < stringCount) limit MAX_STRINGS {
+      set(finalStringRows, row, selected[row]);
+      row += 1;
+    }
+
+    drop(selected);
+    return extent;
+  }
+
+  /// A standalone string section has no other products to select its names.
   public long emitLinkedStringSectionAt(
     borrow byteview archive,
     long archiveBytes,
@@ -89,169 +358,28 @@ classical class LinkedStringSection {
     borrow mut bytes output,
     long outputStart
   ) {
-    assert(-1 < outputStart);
-    assert(-1 < archiveBytes);
-    assert(archiveBytes < bufferLength(archive) + 1);
     assert(0 < stringCount);
     assert(stringCount < MAX_STRINGS + 1);
-    assert(bufferLength(stringStarts) == MAX_STRINGS);
-    assert(bufferLength(stringLengths) == MAX_STRINGS);
-    assert(bufferLength(finalStringRows) == MAX_STRINGS);
-    assert(outputStart < bufferLength(output) + 1);
-
-    long string = 0;
-    while (string < stringCount) limit MAX_STRINGS {
-      long start = stringStarts[string];
-      long stringLength = stringLengths[string];
-      assert(-1 < start);
-      assert(0 < stringLength);
-      assert(start < archiveBytes + 1);
-      assert(stringLength < archiveBytes - start + 1);
-      string += 1;
+    region marks = new region(/* bytes= */ MARK_BYTES, /* allocations= */ 1);
+    words selected = allocate(marks, stringCount);
+    long row = 0;
+    while (row < stringCount) limit MAX_STRINGS {
+      set(selected, row, 1);
+      row += 1;
     }
 
-    region staging = new region(/* bytes= */ 524288, /* allocations= */ 4);
-    words sortedStrings = allocate(staging, MAX_STRINGS);
-    words stagedRows = allocate(staging, MAX_STRINGS);
-    words heads = allocate(staging, MAX_STRINGS);
-    words tails = allocate(staging, MAX_STRINGS);
-    // Nonzero ASCII bytes give two exact, zero-padded big-endian prefixes.
-    // Their sign bits stay clear. Equal prefixes still require suffix comparison.
-    string = 0;
-    while (string < stringCount) limit MAX_STRINGS {
-      long prefixStart = stringStarts[string];
-      long prefixLength = stringLengths[string];
-      long head = 0;
-      long tail = 0;
-      long headPlace = 72057594037927936;
-      long tailPlace = 72057594037927936;
-      long stringByte = 0;
-      while (stringByte < prefixLength) limit 4096 {
-        long value = archive[prefixStart + stringByte];
-        assert(0 < value);
-        assert(value < 128);
-        if (stringByte < 8) {
-          head += value * headPlace;
-          headPlace = headPlace / 256;
-        } else {
-          if (stringByte < 16) {
-            tail += value * tailPlace;
-            tailPlace = tailPlace / 256;
-          }
-        }
-
-        stringByte += 1;
-      }
-
-      set(heads, string, head);
-      set(tails, string, tail);
-      string += 1;
-    }
-
-    long uniqueCount = 0;
-    string = 0;
-    while (string < stringCount) limit MAX_STRINGS {
-      long low = 0;
-      long high = uniqueCount;
-      boolean equal = false;
-      while (low < high) limit MAX_STRINGS {
-        long middle = low + (high - low) / 2;
-        long selected = sortedStrings[middle];
-        long comparison = compareStrings(
-          archive,
-          stringStarts,
-          stringLengths,
-          heads,
-          tails,
-          string,
-          selected
-        );
-        if (comparison == 0) {
-          // Keep the source row, not the sorted position that later insertions move.
-          set(stagedRows, string, -1 - selected);
-          equal = true;
-          low = high;
-        } else {
-          if (comparison < 0) {
-            high = middle;
-          } else {
-            low = middle + 1;
-          }
-        }
-      }
-
-      if (!equal) {
-        long insertion = low;
-        long shift = uniqueCount;
-        while (insertion < shift) limit MAX_STRINGS {
-          set(sortedStrings, shift, sortedStrings[shift - 1]);
-          shift -= 1;
-        }
-
-        set(sortedStrings, insertion, string);
-        uniqueCount += 1;
-      }
-
-      string += 1;
-    }
-
-    // Unique source rows receive final IDs. Negative rows still name representatives.
-    long finalId = 0;
-    while (finalId < uniqueCount) limit MAX_STRINGS {
-      set(stagedRows, sortedStrings[finalId], finalId);
-      finalId += 1;
-    }
-
-    long sectionBytes = 4;
-    long unique = 0;
-    while (unique < uniqueCount) limit MAX_STRINGS {
-      long extentString = sortedStrings[unique];
-      long extentLength = stringLengths[extentString];
-      assert(extentLength < MAX_STRING_BYTES - sectionBytes - 4 + 1);
-      sectionBytes += 4 + extentLength;
-      unique += 1;
-    }
-
-    assert(sectionBytes < bufferLength(output) - outputStart + 1);
-    writeUnsigned(uniqueCount, output, outputStart);
-    long cursor = outputStart + 4;
-    unique = 0;
-    while (unique < uniqueCount) limit MAX_STRINGS {
-      long selectedString = sortedStrings[unique];
-      long selectedLength = stringLengths[selectedString];
-      writeUnsigned(selectedLength, output, cursor);
-      cursor += 4;
-      long selectedByte = 0;
-      while (selectedByte < selectedLength) limit 4096 {
-        setByte(
-          output,
-          cursor + selectedByte,
-          archive[stringStarts[selectedString] + selectedByte]
-        );
-        selectedByte += 1;
-      }
-
-      cursor += selectedLength;
-      unique += 1;
-    }
-
-    string = 0;
-    while (string < stringCount) limit MAX_STRINGS {
-      long finalRow = stagedRows[string];
-      if (finalRow < 0) {
-        finalRow = stagedRows[-1 - finalRow];
-      }
-
-      set(finalStringRows, string, finalRow);
-      string += 1;
-    }
-
-    assert(cursor == outputStart + sectionBytes);
-    drop(tails);
-    drop(heads);
-    drop(stagedRows);
-    drop(sortedStrings);
-    drop(staging);
-    return sectionBytes;
+    long extent = emitSelectedStringSectionAt(
+      archive,
+      archiveBytes,
+      stringCount,
+      stringStarts,
+      stringLengths,
+      selected,
+      finalStringRows,
+      output,
+      outputStart
+    );
+    drop(marks);
+    return extent;
   }
 }
