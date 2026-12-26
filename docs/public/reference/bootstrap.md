@@ -182,10 +182,12 @@ paths share canonical name ordering and write global descriptors before final
 verification. Shared spellings reuse string IDs. Adding a global also remaps
 class and callable name IDs where necessary. Invalid later declarations cannot
 publish earlier globals. Root scalar reads and stores use frame or global
-locations. Stores keep declaration ordinals. A signed `+=`, `-=` or `^=`
-first evaluates the right side, then loads the old global into the next local,
-updates it and stores it back. Binary values reserve two operand locals plus
-their result. Complete artifact
+locations. You can assign a signed or Boolean value to an earlier local or
+parameter. A signed local accepts `+=`, `-=` and `^=`. A Boolean local accepts
+`^=`. For example, `total += total + 1` reads the original `total` before
+updating its slot. Global updates evaluate the right side, load the old global
+into the next local, update it and store it back at its declaration ordinal.
+Binary values reserve two operand locals plus their result. Complete artifact
 and callable execution checks compare against independent stage 0. They do not
 establish general scope admission or nested global lowering. Root assertions now
 share those locations and scalar emission. A predicate

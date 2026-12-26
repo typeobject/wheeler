@@ -238,6 +238,11 @@ protects. Expansion needs measured evidence and a separate patch.
 - [x] WIP-0502 through WIP-0504 cover retained arity, storage loans, complete call
   windows, and the shared 256-local frame boundary.
 - [x] Ordinary calls evaluate signed and Boolean literals, state reads and scoped constants in argument order. A global updated by an earlier call reads its current value. A qualified constant stays visible when a local constant hides its bare name. The binary entry matches stage 0 at both signed extremes and rejects invalid later arguments before publication.
+- [x] Root assignments evaluate the right side into fresh temporaries before
+  updating a parameter or an earlier local. Frame updates reuse the destination
+  slot. The package entry matches stage 0 for signed and Boolean updates.
+  The writer rejects an overlapping target or a missing final instruction
+  byte before writing any operand.
 - [x] One-arm root guards use the scalar frame and instruction widths for both
   the predicate and the return. A computed Boolean child now matches stage 0.
   A Boolean call can guard a literal or scoped constant. A trailing operator

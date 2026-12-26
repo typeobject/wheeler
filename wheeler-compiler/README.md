@@ -248,8 +248,8 @@ shared class/global/proof spellings. Invalid later states preserve publication.
 [WIP-0506](../docs/internal/proposals/source/WIP-0506-native-source-global-products.md)
 records the declaration products, calculated workspace bounds, and focused evidence.
 
-`DirectScalarRelations.w` binds declarations, assertions, returns and global
-stores. A local constant hides an imported name only in the bare-name lookup.
+`DirectScalarRelations.w` binds declarations, assertions, returns and
+assignments. A local constant hides an imported name only in the bare-name lookup.
 Qualified uses search the full packet. A Boolean keeps its type even when its
 bits equal a signed constant. Reversible returns fill the slot directly from
 a constant or a preserved parameter.
@@ -260,10 +260,12 @@ reads, `bufferLength`, `utf8Scalar`, `utf8Width`, `set`, `setByte` and
 `setOutputLength`. The last operation takes a mutable bytes loan and a signed
 length. A compiled entry can publish a prefix of the caller's output buffer.
 
-Root stores keep declaration ordinals. The `+=`, `-=` and `^=` writers
-evaluate the right side before loading the old global into the next local.
-The encoder checks space for the load, arithmetic and final store before
-writing the first operand.
+`DirectScalarStores.w` resolves an assignment to a frame slot or a global
+ordinal. It evaluates the right side before changing the target. A local
+update reuses its slot. A global update loads the old value into the next
+temporary and stores the result back. Signed values admit `+=`, `-=` and
+`^=`. Boolean values admit `^=`. Both types admit `=`. The encoder checks
+the entire byte and local range before writing the first operand.
 
 [WIP-0509](../docs/internal/proposals/source/WIP-0509-root-scalar-global-locations.md)
 records that root boundary. Access-time shadow rejection is not full scope

@@ -139,21 +139,44 @@ final class NativeGlobalScalarEncodingExampleTest {
   }
 
   @Test
+  void preflightsLocalUpdatesAtTheLastFrameAndCodeSlots() throws Exception {
+    int last = CODE_BYTES - Instruction.of(Opcode.LOCAL_MOVE, 0, 0).encodedLength()
+        - Instruction.of(Opcode.LOCAL_ADD, 0, 0, 0).encodedLength();
+    int base = FRAME_LOCALS - 1;
+    int add = Opcode.LOCAL_ADD.code();
+
+    assignment(new Case(SOURCE, last, base, MOVE, 0, MOVE, 0, add, base - 1, true));
+    assignment(new Case(SOURCE, last + 1, base, MOVE, 0, MOVE, 0, add, base - 1, false));
+    assignment(new Case(SOURCE, last, base, MOVE, 0, MOVE, 0, add, base, false));
+    assignment(new Case(SOURCE, last, base, MOVE, 0, MOVE, 0, add, -1, false));
+    assignment(new Case(SOURCE, last, base, MOVE, 0, MOVE, 0, STORE, 0, false));
+    assignment(new Case(BINARY_SOURCES, 1, base - 2, LOAD, 0, MOVE, 1, MOVE, 1, true));
+    assignment(new Case(BINARY_SOURCES, 1, base - 1, LOAD, 0, MOVE, 1, MOVE, 1, false));
+    assignment(new Case(LITERAL, 1, 1, MOVE, Long.MIN_VALUE, MOVE, 0, MOVE, 0, true));
+  }
+
+  private static void assignment(Case row) throws Exception {
+    check(row, Writer.LOCAL);
+  }
+
+  @Test
   void declarationEncodingRejectsNonDeclarationRelationsBeforeWriting() throws Exception {
     for (int kind : new int[] {0, SOURCE, CONSTANT, LITERAL, LEFT_LITERAL}) {
-      check(new Case(kind, 3, 0, MOVE, 0, MOVE, 0, STORE, 0, false), true);
+      check(new Case(kind, 3, 0, MOVE, 0, MOVE, 0, STORE, 0, false), Writer.DECLARATION);
     }
   }
 
   private static void check(Case row) throws Exception {
-    check(row, false);
+    check(row, Writer.DESTINATION);
   }
 
-  private static void check(Case row, boolean declaration) throws Exception {
+  private enum Writer { DESTINATION, DECLARATION, LOCAL }
+
+  private static void check(Case row, Writer writer) throws Exception {
     byte[] expected = new byte[CODE_BYTES];
     expected[0] = (byte) SENTINEL;
     expected[CODE_BYTES - 1] = (byte) SENTINEL;
-    List<Instruction> instructions = row.valid() ? reference(row) : List.of();
+    List<Instruction> instructions = row.valid() ? reference(row, writer) : List.of();
     int length = instructions.stream().mapToInt(Instruction::encodedLength).sum();
     if (row.valid()) {
       var bytes = ByteBuffer.wrap(expected).order(ByteOrder.LITTLE_ENDIAN).position((int) row.cursor());
@@ -166,14 +189,22 @@ final class NativeGlobalScalarEncodingExampleTest {
     }
     assertEquals(Short.BYTES * 2 + Integer.BYTES, BytecodeFormat.INSTRUCTION_HEADER_SIZE);
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.closure.direct_scalar_encoding"));
-    String expression = declaration
-        ? "writeDirectScalarDeclaration(code, %s, %d, %d, %d, %s, %s, TOKEN_LONG, %d, %s, TOKEN_LONG, TYPE_SIGNED, 0)"
-            .formatted(literal(row.cursor()), row.kind(), row.leftOpcode(), row.rightOpcode(), literal(row.base()),
-                literal(row.left()), Opcode.LOCAL_ADD.code(), literal(row.right()))
-        : "writeDirectScalarDestination(code, %s, %d, %s, %d, %d, %d, %s, %s, %d, %s, %s)"
-            .formatted(literal(row.cursor()), row.destinationOpcode(), literal(row.destination()), row.kind(),
-                row.leftOpcode(), row.rightOpcode(), literal(row.base()), literal(row.left()),
-                binary(row) ? operation(row).code() : 0, literal(row.right()), row.kind() == LEFT_LITERAL ? "MINIMUM" : "0");
+    String expression;
+    if (writer == Writer.DECLARATION) {
+      expression = "writeDirectScalarDeclaration(code, %s, %d, %d, %d, %s, %s, TOKEN_LONG, %d, %s, TOKEN_LONG, TYPE_SIGNED, 0)"
+          .formatted(literal(row.cursor()), row.kind(), row.leftOpcode(), row.rightOpcode(), literal(row.base()),
+              literal(row.left()), Opcode.LOCAL_ADD.code(), literal(row.right()));
+    } else {
+      String head = writer == Writer.LOCAL
+          ? "writeDirectLocalAssignment(code, %s, %s, %d".formatted(literal(row.cursor()),
+              literal(row.destination()), row.destinationOpcode())
+          : "writeDirectScalarDestination(code, %s, %d, %s".formatted(literal(row.cursor()),
+              row.destinationOpcode(), literal(row.destination()));
+      expression = head + ", %d, %d, %d, %s, %s, %d, %s, %s)".formatted(row.kind(),
+          row.leftOpcode(), row.rightOpcode(), literal(row.base()), literal(row.left()),
+          binary(row) ? operation(row).code() : 0, literal(row.right()), row.kind() == LEFT_LITERAL ? "MINIMUM" : "0");
+    }
+
     sources.put("Driver.w", """
         module example.scalar_locations;
         import wheeler.compiler.closure.direct_scalar_encoding;
@@ -209,7 +240,7 @@ final class NativeGlobalScalarEncodingExampleTest {
     var after = machine.snapshot();
     assertEquals(row.valid() ? 1 : 0, machine.global("valid"), row.toString());
     assertEquals(row.valid() ? row.cursor() + length : 0, machine.global("next"));
-    int locals = (binary(row) ? 3 : 1) + (update(row) ? 1 : 0);
+    int locals = (binary(row) ? 3 : 1) + (writer == Writer.DESTINATION && update(row) ? 1 : 0);
     assertEquals(row.valid() ? locals : 0, machine.global("width"));
     assertEquals(instructions.size(), machine.global("instructions"));
     byte[] actual = new byte[CODE_BYTES];
@@ -229,7 +260,7 @@ final class NativeGlobalScalarEncodingExampleTest {
     assertEquals(before, machine.snapshot());
   }
 
-  private static List<Instruction> reference(Case row) {
+  private static List<Instruction> reference(Case row, Writer writer) {
     var result = new ArrayList<Instruction>();
     Opcode first = row.kind() == LITERAL || row.kind() == LEFT_LITERAL ? Opcode.LOCAL_CONST
         : row.leftOpcode() == LOAD ? Opcode.LOCAL_LOAD_GLOBAL : Opcode.LOCAL_MOVE;
@@ -241,6 +272,14 @@ final class NativeGlobalScalarEncodingExampleTest {
       value = row.base() + 2;
       result.add(Instruction.of(operation(row), value, row.base(), row.base() + 1));
     }
+
+    if (writer == Writer.LOCAL) {
+      result.add(update(row)
+          ? Instruction.of(Opcode.fromCode(row.destinationOpcode()), row.destination(), row.destination(), value)
+          : Instruction.of(Opcode.LOCAL_MOVE, row.destination(), value));
+      return result;
+    }
+
     if (update(row)) {
       long previous = value + 1;
       result.add(Instruction.of(Opcode.LOCAL_LOAD_GLOBAL, previous, row.destination()));

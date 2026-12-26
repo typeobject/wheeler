@@ -1,18 +1,20 @@
-//! Emits signed root stores from declared destinations and shared scalar value bindings.
+//! Resolves scalar assignment targets before choosing a local or global write.
 
-module wheeler.compiler.closure.direct_global_store_products;
+module wheeler.compiler.closure.direct_scalar_stores;
 
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_locations;
 import wheeler.compiler.closure.direct_scalar_relations;
+import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.type_codes;
 
-classical class DirectGlobalStoreProducts {
-  /// Binds the destination independently of its value and emits a real global store.
-  public DirectScalarExtent writeDirectGlobalStore(
+classical class DirectScalarStores {
+  /// Bind the destination independently of the expression. A compound
+  /// update reads the old value only after evaluating the right side.
+  public DirectScalarExtent writeDirectStore(
     borrow utf8 source,
     borrow byteview constantNames,
     borrow mut words constants,
@@ -42,6 +44,8 @@ classical class DirectGlobalStoreProducts {
     borrow mut words symbolTypes,
     borrow mut words symbolValues,
     borrow mut words symbolResolved,
+    borrow mut words types,
+    long firstType,
     borrow mut bytes output,
     long cursor,
     long localBase
@@ -72,10 +76,6 @@ classical class DirectGlobalStoreProducts {
       tokenLengths
     );
     if (destination.valid == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (destination.loadOpcode != OPCODE_LOCAL_LOAD_GLOBAL) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
@@ -116,7 +116,17 @@ classical class DirectGlobalStoreProducts {
       symbolResolved,
       PUNCTUATION_SEMICOLON
     );
-    return writeStore(output, cursor, localBase, operation, destination.operand, value);
+    return writeStore(
+      output,
+      cursor,
+      localBase,
+      operation,
+      destination,
+      value,
+      owner,
+      types,
+      firstType
+    );
   }
 
   private DirectScalarExtent writeStore(
@@ -124,14 +134,18 @@ classical class DirectGlobalStoreProducts {
     long cursor,
     long localBase,
     long operation,
-    long global,
-    DirectScalarRelationProduct value
+    DirectScalarLocation destination,
+    DirectScalarRelationProduct value,
+    long owner,
+    borrow mut words types,
+    long first
   ) {
     if (value.valid == false) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
-    if (directRelationResultType(value.operation, value.leftType) != TYPE_SIGNED) {
+    long type = directReturnType(destination.sourceType);
+    if (directRelationResultType(value.operation, value.leftType) != type) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
@@ -142,19 +156,72 @@ classical class DirectGlobalStoreProducts {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
-    return writeDirectScalarDestination(
-      output,
-      cursor,
-      operation,
-      global,
-      value.kind,
-      value.leftLoadOpcode,
-      value.rightLoadOpcode,
-      localBase,
-      value.left,
-      value.operation,
-      value.right,
-      value.immediate
-    );
+    long width = scalarRelationValueWidth(value.kind);
+    boolean global = destination.loadOpcode == OPCODE_LOCAL_LOAD_GLOBAL;
+    if (operation != OPCODE_LOCAL_STORE_GLOBAL) {
+      if (global) {
+        width += 1;
+      }
+
+      if (type != TYPE_SIGNED) {
+        if (operation != OPCODE_LOCAL_XOR) {
+          return new DirectScalarExtent(0, 0, 0, false);
+        }
+      }
+    }
+
+    assert(bufferLength(types) == TYPE_ROWS);
+    if (first < 0) {
+      return new DirectScalarExtent(0, 0, 0, false);
+    }
+
+    if (MAX_STATEMENTS - width < first) {
+      return new DirectScalarExtent(0, 0, 0, false);
+    }
+
+    DirectScalarExtent code = new DirectScalarExtent(0, 0, 0, false);
+    if (global) {
+      code = writeDirectScalarDestination(
+        output,
+        cursor,
+        operation,
+        destination.operand,
+        value.kind,
+        value.leftLoadOpcode,
+        value.rightLoadOpcode,
+        localBase,
+        value.left,
+        value.operation,
+        value.right,
+        value.immediate
+      );
+    } else {
+      if (operation == OPCODE_LOCAL_STORE_GLOBAL) {
+        operation = OPCODE_LOCAL_MOVE;
+      }
+
+      code = writeDirectLocalAssignment(
+        output,
+        cursor,
+        destination.operand,
+        operation,
+        value.kind,
+        value.leftLoadOpcode,
+        value.rightLoadOpcode,
+        localBase,
+        value.left,
+        value.operation,
+        value.right,
+        value.immediate
+      );
+    }
+
+    if (code.valid) {
+      assert(code.localCount == width);
+      long end = appendDirectScalarTypes(value, type, width, owner, localBase, types, first);
+      assert(end == first + width);
+    }
+
+    return code;
   }
 }

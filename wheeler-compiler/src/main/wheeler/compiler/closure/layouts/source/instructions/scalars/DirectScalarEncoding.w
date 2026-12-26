@@ -513,7 +513,137 @@ classical class DirectScalarEncoding {
     return new DirectScalarExtent(cursor + length, instructions, locals, true);
   }
 
-  /// Writes a preflighted value in source order and its return, store, or assertion destination.
+  // Keep operand order independent of the destination. A relation leaves
+  // its result in the last temporary, even when one side is a literal.
+  private long writeValue(
+    borrow mut bytes output,
+    long cursor,
+    long kind,
+    long leftLoadOpcode,
+    long rightLoadOpcode,
+    long destination,
+    long left,
+    long operation,
+    long right,
+    long immediate
+  ) {
+    if (materializedReturn(kind)) {
+      leftLoadOpcode = OPCODE_LOCAL_CONST;
+    }
+
+    if (kind == RESULT_RELATION_LEFT_LITERAL) {
+      leftLoadOpcode = OPCODE_LOCAL_CONST;
+      left = immediate;
+    }
+
+    if (kind == RESULT_RELATION_BINARY) {
+      rightLoadOpcode = OPCODE_LOCAL_CONST;
+      right = immediate;
+    }
+
+    if (scalarRelationValueWidth(kind) == 1) {
+      return writeBinary(output, cursor, leftLoadOpcode, destination, left);
+    }
+
+    return writeScalarPair(
+      output,
+      cursor,
+      destination,
+      leftLoadOpcode,
+      left,
+      rightLoadOpcode,
+      right,
+      operation
+    );
+  }
+
+  /// An assignment reuses an earlier slot. Check the complete expression
+  /// and the final move or update before writing the first operand.
+  public DirectScalarExtent writeDirectLocalAssignment(
+    borrow mut bytes output,
+    long cursor,
+    long target,
+    long opcode,
+    long kind,
+    long leftLoadOpcode,
+    long rightLoadOpcode,
+    long base,
+    long left,
+    long operation,
+    long right,
+    long immediate
+  ) {
+    assert(bufferLength(output) == MAX_CODE_BYTES);
+    if (cursor < 0) {
+      return rejected();
+    }
+
+    if (target < 0) {
+      return rejected();
+    }
+
+    if (base < 1) {
+      return rejected();
+    }
+
+    if (base - 1 < target) {
+      return rejected();
+    }
+
+    if (
+      validInputs(kind, leftLoadOpcode, rightLoadOpcode, left, operation, right) == false
+    ) {
+      return rejected();
+    }
+
+    long width = scalarRelationValueWidth(kind);
+    if (MAX_FRAME_LOCALS - width < base) {
+      return rejected();
+    }
+
+    long length = SOURCE_LOAD_BYTES;
+    if (width == 3) {
+      length = BINARY_VALUE_BYTES;
+    }
+
+    if (opcode == OPCODE_LOCAL_MOVE) {
+      length += SOURCE_LOAD_BYTES;
+    } else {
+      if (update(opcode) == false) {
+        return rejected();
+      }
+
+      length += RESULT_OPERATION_BYTES;
+    }
+
+    if (MAX_CODE_BYTES - length < cursor) {
+      return rejected();
+    }
+
+    long next = writeValue(
+      output,
+      cursor,
+      kind,
+      leftLoadOpcode,
+      rightLoadOpcode,
+      base,
+      left,
+      operation,
+      right,
+      immediate
+    );
+    long value = base + width - 1;
+    if (opcode == OPCODE_LOCAL_MOVE) {
+      next = writeBinary(output, next, opcode, target, value);
+    } else {
+      next = writeTernary(output, next, opcode, target, target, value);
+    }
+
+    assert(next == cursor + length);
+    return new DirectScalarExtent(next, width + 1, width, true);
+  }
+
+  /// Writes the operand run and its return, branch, store or assertion.
   public DirectScalarExtent writeDirectScalarDestination(
     borrow mut bytes output,
     long cursor,
@@ -545,36 +675,19 @@ classical class DirectScalarEncoding {
       return resultPlan;
     }
 
-    if (materializedReturn(kind)) {
-      leftLoadOpcode = OPCODE_LOCAL_CONST;
-    }
-
-    if (kind == RESULT_RELATION_LEFT_LITERAL) {
-      leftLoadOpcode = OPCODE_LOCAL_CONST;
-      left = immediate;
-    }
-
-    if (kind == RESULT_RELATION_BINARY) {
-      rightLoadOpcode = OPCODE_LOCAL_CONST;
-      right = immediate;
-    }
-
-    long value = destination;
-    if (scalarRelationValueWidth(kind) == 1) {
-      cursor = writeBinary(output, cursor, leftLoadOpcode, destination, left);
-    } else {
-      cursor = writeScalarPair(
-        output,
-        cursor,
-        destination,
-        leftLoadOpcode,
-        left,
-        rightLoadOpcode,
-        right,
-        operation
-      );
-      value += 2;
-    }
+    cursor = writeValue(
+      output,
+      cursor,
+      kind,
+      leftLoadOpcode,
+      rightLoadOpcode,
+      destination,
+      left,
+      operation,
+      right,
+      immediate
+    );
+    long value = destination + scalarRelationValueWidth(kind) - 1;
 
     boolean unary = destinationOpcode == OPCODE_RETURN_VALUE;
     if (destinationOpcode == OPCODE_EXPECT_TRUE) {

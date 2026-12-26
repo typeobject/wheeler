@@ -196,30 +196,34 @@ classical class StatementFrames {
       return -1;
     }
 
-    // A compound global store needs one more token for the operator
-    // and one more temporary for the old value. A local updates in place.
+    // Compound assignments take an extra token. Only a global also
+    // needs a temporary for its old value. Loop bodies plan their own
+    // in-place updates with the loop instruction pass.
+    long first = token + 2;
     long extra = 0;
     if (opcode != OPCODE_LOCAL_STORE_GLOBAL) {
-      if (
-        sourceGlobalOrdinal(
-          source,
-          starts[token],
-          lengths[token],
-          globalNames,
-          globalCount,
-          globalStart,
-          globals
-        ) < 0
-      ) {
-        return -1;
+      first += 1;
+      long global = sourceGlobalOrdinal(
+        source,
+        starts[token],
+        lengths[token],
+        globalNames,
+        globalCount,
+        globalStart,
+        globals
+      );
+      if (-1 < global) {
+        extra = 1;
+      } else {
+        if (input.root == false) {
+          return -1;
+        }
       }
-
-      extra = 1;
     }
 
     SourceReversibleResultRelation assigned = sourceScalarRelation(
       source,
-      token + 2 + extra,
+      first,
       input.count,
       kinds,
       starts,

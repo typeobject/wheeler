@@ -134,7 +134,7 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         statements + "conditionals/DirectCallConditionalReturns.w",
         statements + "conditionals/DirectConditionalReturnProducts.w",
         statements + "declarations/DirectScalarDeclarations.w",
-        statements + "globals/DirectGlobalStoreProducts.w",
+        statements + "scalars/DirectScalarStores.w",
         statements + "scalars/DirectReturnInstructions.w",
         statements + "scalars/DirectScalarEncoding.w",
         statements + "scalars/DirectScalarRelations.w");
