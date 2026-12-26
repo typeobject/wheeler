@@ -2,7 +2,6 @@
 
 module wheeler.compiler.closure.source_aggregate_products;
 
-import wheeler.compiler.closure.imported_nominal_products;
 import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.closure.source_aggregate_syntax;
 import wheeler.compiler.compiler_token_limits;
@@ -28,6 +27,10 @@ classical class SourceAggregateProducts {
   private const long SCRATCH_BYTES = (
     3 * MAX_COMPILER_TOKENS + AGGREGATE_ROWS + CASE_ROWS + MEMBER_ROWS
   ) * 8;
+
+  /// An unresolved field carries its first token above the three resolved
+  /// forms. The value column holds the first token after the type name.
+  public const long PENDING_FIELD = 3;
 
   /// The counts on failure describe private staging. No caller rows changed.
   public record SourceAggregateProductPlan(
@@ -111,7 +114,14 @@ classical class SourceAggregateProducts {
       }
 
       long form = 0;
+      long value = type.baseType;
       if (type.compound) {
+        // Only scalar elements can enter a field by way of a fixed array.
+        // A slice would let a loan escape its defining frame.
+        if (value < 0) {
+          return -1;
+        }
+
         if (name != token + 4) {
           return -1;
         }
@@ -128,6 +138,11 @@ classical class SourceAggregateProducts {
         }
 
         form = 0 - extent;
+      } else {
+        if (value < 0) {
+          form = PENDING_FIELD + token;
+          value = type.nameEndToken;
+        }
       }
 
       set(members, row, owner);
@@ -137,7 +152,7 @@ classical class SourceAggregateProducts {
       set(members, 1024 + row, starts[token]);
       set(members, 1280 + row, end - starts[token]);
       set(members, 1536 + row, form);
-      set(members, 1792 + row, type.baseType);
+      set(members, 1792 + row, value);
       row += 1;
       token = name + 2;
     }
@@ -209,7 +224,8 @@ classical class SourceAggregateProducts {
     return new SourceAggregateProductPlan(before.aggregateCount + 1, row, member, true);
   }
 
-  private long localRow(
+  /// Fields and duplicate declarations search the same named prefix.
+  public long localAggregateRow(
     borrow utf8 source,
     long start,
     long length,
@@ -250,7 +266,9 @@ classical class SourceAggregateProducts {
       return rejected(before);
     }
 
-    if (localRow(source, starts[name], lengths[name], row, aggregates) != -1) {
+    if (
+      localAggregateRow(source, starts[name], lengths[name], row, aggregates) != -1
+    ) {
       return rejected(before);
     }
 
@@ -357,16 +375,7 @@ classical class SourceAggregateProducts {
         return rejected(plan);
       }
 
-      boolean nominal = front.kind == TOKEN_RECORD;
-      if (front.kind == TOKEN_VARIANT) {
-        nominal = true;
-      }
-
-      if (front.kind == TOKEN_ENUM) {
-        nominal = true;
-      }
-
-      if (nominal) {
+      if (sourceNominalMember(front.kind)) {
         plan = declaration(
           source,
           kinds,
@@ -434,33 +443,65 @@ classical class SourceAggregateProducts {
     return row;
   }
 
-  private SourceAggregateProductPlan bindFields(
+  /// Scan into fresh private rows. The package linker keeps scanner tokens
+  /// until it can bind the fields that a local declaration did not settle.
+  public SourceAggregateProductPlan stageSourceAggregateProducts(
     borrow utf8 source,
-    SourceAggregateProductPlan named,
+    boolean allowImports,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
     borrow mut words aggregates,
+    borrow mut words cases,
     borrow mut words members
   ) {
+    SourceAggregateProductPlan named = declarations(
+      source,
+      kinds,
+      starts,
+      lengths,
+      aggregates,
+      cases,
+      members
+    );
+    if (named.valid == false) {
+      return named;
+    }
+
     long count = named.aggregateCount;
     long member = 0;
     while (member < named.memberCount) limit MAX_MEMBERS {
+      long form = members[1536 + member];
+      if (form == 0) {
+        member += 1;
+        continue;
+      }
+
       long target = -1;
-      if (members[1536 + member] < 0) {
+      if (form < 0) {
         target = arrayRow(named, count, member, aggregates, members);
         if (target == count) {
           count += 1;
         }
       } else {
-        if (members[1792 + member] < 0) {
-          target = localRow(
+        // A local declaration hides all bare imports, including an
+        // ambiguous pair. A qualifier must select its own module first.
+        long first = form - PENDING_FIELD;
+        if (members[1792 + member] == first + 1) {
+          target = localAggregateRow(
             source,
-            members[1024 + member],
-            members[1280 + member],
+            starts[first],
+            lengths[first],
             named.aggregateCount,
             aggregates
           );
-        } else {
-          member += 1;
-          continue;
+        }
+
+        if (target == -1) {
+          if (allowImports) {
+            member += 1;
+            continue;
+          }
         }
       }
 
@@ -494,8 +535,9 @@ classical class SourceAggregateProducts {
     words aggregates = allocate(scratch, AGGREGATE_ROWS);
     words cases = allocate(scratch, CASE_ROWS);
     words members = allocate(scratch, MEMBER_ROWS);
-    SourceAggregateProductPlan plan = declarations(
+    SourceAggregateProductPlan plan = stageSourceAggregateProducts(
       source,
+      /* allowImports= */ false,
       kinds,
       starts,
       lengths,
@@ -506,10 +548,6 @@ classical class SourceAggregateProducts {
     drop(lengths);
     drop(starts);
     drop(kinds);
-
-    if (plan.valid) {
-      plan = bindFields(source, plan, aggregates, members);
-    }
 
     if (plan.valid) {
       publishAggregateRows(aggregates, aggregateRows, MAX_AGGREGATES, plan.aggregateCount);

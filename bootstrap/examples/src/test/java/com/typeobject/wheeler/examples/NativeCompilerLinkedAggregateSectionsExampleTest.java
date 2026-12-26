@@ -41,6 +41,59 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
     assertEquals(0, machine.global("published"));
   }
 
+  @Test
+  void preflightsEachCompleteSectionBeforeWritingItsFirstWord() throws Exception {
+    byte[] artifact = artifact();
+    byte[] types = concatenatedSections(artifact, 3);
+    byte[] both = concatenatedSections(artifact, 3, 4);
+    var program = program();
+
+    var exact = VirtualMachine.withBinaryInput(program, artifact, both.length);
+    CompilerMachineRunner.runWithoutRewindHistory(exact);
+    assertArrayEquals(both, exact.hostOutput());
+
+    // A short variant window must leave the preceding type section intact.
+    for (int size : new int[] {types.length - 1, both.length - 1}) {
+      var shortWindow = VirtualMachine.withBinaryInput(program, artifact, size);
+      assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(shortWindow));
+      assertEquals(0, shortWindow.global("published"));
+      byte[] expected = new byte[size];
+      if (size >= types.length) {
+        System.arraycopy(types, 0, expected, 0, types.length);
+      }
+
+      assertArrayEquals(expected, shortWindow.hostOutput());
+    }
+  }
+
+  @Test
+  void checksTheFinalArmBeforeWritingTheVariantCount() throws Exception {
+    byte[] input = artifact();
+    byte[] types = concatenatedSections(input, 3);
+    int size = types.length + sectionLength(input, 4);
+    var machine = VirtualMachine.withBinaryInput(program("set(cases, 16385, 0);"), input, size);
+    assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(machine));
+    assertEquals(0, machine.global("published"));
+    assertArrayEquals(java.util.Arrays.copyOf(types, size), machine.hostOutput());
+  }
+
+  @Test
+  void rejectsAFieldRelocationToTheSameModuleOrPastTheClosure() throws Exception {
+    byte[] input = artifact();
+    byte[] types = concatenatedSections(input, 3);
+    int size = types.length + sectionLength(input, 4);
+
+    // The last member belongs to the Value arm. Change its target after
+    // section three, then check that section four publishes no bytes.
+    for (long row : new long[] {0, 4096, Long.MAX_VALUE - (1L << 32)}) {
+      String change = "set(members, 49152 + aggregatePlan.memberCount - 1, " + ((1L << 32) + row) + ");";
+      var machine = VirtualMachine.withBinaryInput(program(change), input, size);
+      assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(machine));
+      assertEquals(0, machine.global("published"));
+      assertArrayEquals(java.util.Arrays.copyOf(types, size), machine.hostOutput());
+    }
+  }
+
   private static byte[] artifact() {
     String source = """
         module fixture.linked_aggregates;
@@ -118,6 +171,10 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
   }
 
   private static Program program() throws Exception {
+    return program("");
+  }
+
+  private static Program program(String changeCases) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     CoreSources.addBinaryClosure(sources);
     sources.putAll(CompilerSources.moduleClosure(
@@ -131,6 +188,7 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
     sources.put("LinkedAggregateSectionsExample.w", """
         module example.linked_aggregate_sections;
 
+        import wheeler.compiler.closure.aggregate_descriptor_rows;
         import wheeler.compiler.closure.compiled_global_products;
         import wheeler.compiler.closure.compiled_string_products;
         import wheeler.compiler.closure.counted_aggregate_layouts;
@@ -140,7 +198,8 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
           state long published = 0;
 
           entry void main(borrow byteview source, borrow mut bytes output) {
-            region rows = new region(/* bytes= */ 1810432, /* allocations= */ 11);
+            region rows = new region(/* bytes= */ 1843200, /* allocations= */ 12);
+            words descriptorPublished = allocate(rows, /* length= */ 4096);
             words processed = allocate(rows, /* length= */ 512);
             words aggregates = allocate(rows, /* length= */ 36864);
             words cases = allocate(rows, /* length= */ 32768);
@@ -193,33 +252,15 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
               set(finalStrings, string, string);
               string += 1;
             }
-            long records = 0;
-            long arrays = 0;
-            long slices = 0;
-            long variants = 0;
-            long aggregate = 0;
-            while (aggregate < aggregatePlan.aggregateCount) limit 4096 {
-              long kind = aggregates[aggregate];
-              if (kind == 1) {
-                set(finalDescriptors, aggregate, records);
-                records += 1;
-              } else {
-                if (kind == 2) {
-                  set(finalDescriptors, aggregate, arrays);
-                  arrays += 1;
-                } else {
-                  if (kind == 3) {
-                    set(finalDescriptors, aggregate, slices);
-                    slices += 1;
-                  } else {
-                    assert(kind == 4);
-                    set(finalDescriptors, aggregate, variants);
-                    variants += 1;
-                  }
-                }
-              }
-              aggregate += 1;
-            }
+
+            assignFinalAggregateDescriptorRows(
+              aggregatePlan.aggregateCount,
+              aggregates,
+              processed,
+              members,
+              finalDescriptors,
+              descriptorPublished
+            );
             long typeBytes = emitLinkedTypeSection(
               globalCount,
               globals,
@@ -233,6 +274,8 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
               output,
               /* outputStart= */ 0
             );
+
+            CHANGE_CASES
             long variantBytes = emitLinkedVariantSection(
               aggregatePlan.aggregateCount,
               aggregatePlan.caseCount,
@@ -259,10 +302,11 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
             drop(cases);
             drop(aggregates);
             drop(processed);
+            drop(descriptorPublished);
             drop(rows);
           }
         }
-        """);
+        """.replace("CHANGE_CASES", changeCases));
     return new WheelerCompiler().compileModuleFiles(sources, "example.linked_aggregate_sections");
   }
 }

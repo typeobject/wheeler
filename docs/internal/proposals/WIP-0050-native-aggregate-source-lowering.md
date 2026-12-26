@@ -42,7 +42,7 @@ Source-local ranges are temporary parse evidence. They do not cross an import ed
 12. fixed-array length
 13. declaration end
 
-Variant cases carry their aggregate owner, name range, first member, and member count. Members carry their aggregate owner, optional case owner, name range, type range, resolved type kind, and primitive code or source-local aggregate row.
+Variant cases carry their aggregate owner, name range, first member, and member count. Members carry their aggregate owner, optional case owner, name range, type range, resolved type kind, and primitive code, local aggregate row or imported closure row.
 
 An `enum` publishes the same variant kind with nonempty, payload-free cases.
 For example, `enum Flag { case Ready; case Busy; }` assigns `Busy` before `Ready`,
@@ -134,6 +134,7 @@ Scratch token, declaration, descriptor, and projection windows are independently
 - [x] `AggregateSourceProjection.w` blanks validated local record and variant declarations at stable offsets before primitive body compilation. Newlines remain in place, call offsets do not move, and invalid ranges publish nothing.
 - [x] Source products cover nonescaping slice construction and indexing outside aggregate storage. Callable destination types select exact slice descriptors, while aggregate-stored slices remain rejected.
 - [x] `ImportedNominalProducts.w` resolves qualified or unqualified nominal names from public WIP-0046 aggregate rows and counted artifact-string products. Qualification binds dependency rank. Equal unqualified matches remain ambiguous, and malformed string products fail closed.
+- [x] `ExecutableLayouts.w` binds record and variant fields to local declarations and direct public imports before qualifying the descriptor names. The compiler and test runner compare the same qualifier tokens. Tests compare complete executable bytes against stage 0 for a record and variant with the same imported name, local shadowing, self qualification and a chain of type-only dependencies. Private, ambiguous and transitive references leave the output untouched.
 - [x] The native compiler derives aggregate locals from complete callable-owned frontend products and derives splice coordinates from decoded primitive placeholders as specified by WIP-0051.
 - [x] Source-projected recursive records, variants, and fixed arrays pass through counted layout and string products into `LinkedAggregateSections.w`. Native evidence checks final record fields, recursive descriptor codes, variant cases and payloads, and structural-array descriptors without a temporary aggregate artifact.
 - [x] `SourceAggregateOperations.w` indexes nominal and variant constructors, field and indexed projections, and slice constructors in source order. It publishes bounded expression, type, selector, index, and top-level argument ranges only after every aggregate expression is framed. Nested calls and indexes do not split arguments. Matching delimiters let the compiler emit rows in evaluation order as expressions close. Each argument gets its final owner on the first write. A field chain includes the previous result, even across trivia. Module headers, region allocation and fixed-array type brackets contribute no operations.

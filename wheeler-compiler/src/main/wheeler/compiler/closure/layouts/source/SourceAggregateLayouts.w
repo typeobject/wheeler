@@ -19,6 +19,9 @@ classical class SourceAggregateLayouts {
   private const long FIELDS = 4 * MAX_MEMBERS;
   private const long SCRATCH_BYTES = 8 * (DESCRIPTORS + ARMS + FIELDS + 2 * MAX_STRINGS);
 
+  /// An imported member refers to a closure row, independent of local IDs.
+  public const long IMPORTED_FIELD = 2;
+
   private record Counts(long aggregateCount, long caseCount, long memberCount) {}
 
   /// Reports descriptor-compatible rows and their source-string window.
@@ -90,8 +93,15 @@ classical class SourceAggregateLayouts {
       return value;
     }
 
-    assert(source[1536 + member] == 1);
+    // The high word exists only in private field products. A decoded
+    // 32-bit type can never alias a reference to another module's row.
     assert(-1 < value);
+    if (source[1536 + member] == IMPORTED_FIELD) {
+      assert(value < 4096);
+      return TYPE_SOURCE_METADATA_SCALE + value;
+    }
+
+    assert(source[1536 + member] == 1);
     assert(value < count);
     return aggregateTypeTag(descriptors[value]) + descriptors[128 + value];
   }

@@ -41,10 +41,12 @@ selects one strict UTF-8 source of up to 32,768 bytes after the length word.
 Otherwise the input holds the package archive followed by the rooted module
 manifest. The compiler checks the graph before it lowers the root. It accepts
 single modules, scalar constant imports and local callable dependencies with
-primitive signatures and supported structured bodies. External imports and
-nominal declarations still need their own products. Only the root can carry
-globals. Dependencies can declare claims on their own functions. The linker
-qualifies their names as `module::claim` and keeps root claim names bare.
+primitive signatures and supported structured bodies. A module can declare
+records, variants and enums alongside those functions. Fields can refer to
+local types, direct public imports and fixed scalar arrays. External imports
+and nominal function bodies remain open. Only the root can carry globals.
+Dependencies can declare claims on their own functions. The linker qualifies
+their names as `module::claim` and keeps root claim names bare.
 
 `wheeler.package.yaml`, its lock, and workspace sources define the closed build.
 Generated `vendor/` trees belong to exported offline bundles, not source control.
@@ -94,6 +96,18 @@ their types and their names before reusing the module buffer. A call to a local
 function adds the module base. An imported call uses its resolved identity.
 The last module binds the executable entry. The serialized compiler links and
 runs a chain of 25 helpers and one `main` with byte-for-byte stage-0 evidence.
+
+`ModuleCallables.w` counts named types separately from functions. After the
+last call relocation, `ExecutableLayouts.w` reads each module with a nonzero
+type count, including a dependency with no functions. It binds local fields
+first. `ImportedNominalProducts.w` searches the public names of direct imports
+in one namespace for records, variants and enums. A qualified name selects
+its module before lookup. The linker gives each imported field the target
+row until all modules have final descriptor IDs. It then qualifies descriptor
+names. Fields and cases keep their local names.
+`AggregateDescriptorRows.w` gives equal scalar arrays one final ID across
+modules. `LinkedAggregateSections.w` checks the whole section before writing
+its first word.
 
 `ArtifactDirectory.w` shares the format 1.0 header between the core and linked
 writers. Product readers check all directory rows before using a section. A

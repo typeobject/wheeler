@@ -64,6 +64,12 @@ classical class SourceTypeSyntax {
           return -1;
         }
 
+        // The scanner splits punctuation. The lexer treats :: as one
+        // token, so no trivia can separate the two colons.
+        if (starts[cursor + 1] != starts[cursor] + 1) {
+          return -1;
+        }
+
         if (kinds[cursor + 2] != 1) {
           return -1;
         }

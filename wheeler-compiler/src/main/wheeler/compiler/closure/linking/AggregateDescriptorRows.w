@@ -2,6 +2,8 @@
 
 module wheeler.compiler.closure.aggregate_descriptor_rows;
 
+import wheeler.compiler.type_codes;
+
 classical class AggregateDescriptorRows {
   private const long CLOSURE_AGGREGATE_ROWS = 36864;
   private const long MAX_AGGREGATES = 4096;
@@ -30,20 +32,67 @@ classical class AggregateDescriptorRows {
     return true;
   }
 
+  // Structural sequences share a descriptor across modules. A local
+  // record ID only identifies an element within its declaring module.
+  private long element(long row, borrow mut words aggregates, borrow mut words members) {
+    long field = aggregates[24576 + row];
+    assert(-1 < field);
+    assert(field < 16384);
+    assert(aggregates[28672 + row] == 1);
+    assert(members[field] == row);
+    assert(members[16384 + field] == -1);
+    return members[49152 + field];
+  }
+
+  /// Selects the first descriptor with the same element and extent. Each
+  /// owner keeps its local row so references can still use the local ID.
+  public long firstSequenceRow(long row, borrow mut words aggregates, borrow mut words members) {
+    long kind = aggregates[row];
+    assert(1 < kind);
+    assert(kind < 4);
+    long type = element(row, aggregates, members);
+    long cursor = 0;
+    while (cursor < row) limit MAX_AGGREGATES {
+      long previous = cursor;
+      cursor += 1;
+      if (aggregates[previous] != kind) {
+        continue;
+      }
+
+      if (aggregates[32768 + previous] != aggregates[32768 + row]) {
+        continue;
+      }
+
+      if (element(previous, aggregates, members) != type) {
+        continue;
+      }
+
+      if (type < TYPE_DONE + 1) {
+        return previous;
+      }
+
+      if (aggregates[4096 + previous] == aggregates[4096 + row]) {
+        return previous;
+      }
+    }
+
+    return row;
+  }
+
   /// Publishes per-kind final descriptor IDs in closure aggregate order.
   public void assignFinalAggregateDescriptorRows(
     long aggregateCount,
     borrow mut words closureAggregateRows,
-    borrow mut words moduleIdentityPublished,
-    borrow byteview moduleIdentities,
+    borrow mut words modulePublished,
+    borrow mut words closureMemberRows,
     borrow mut words finalDescriptorRows,
     borrow mut words publishedRows
   ) {
     assert(-1 < aggregateCount);
     assert(aggregateCount < MAX_AGGREGATES + 1);
     assert(bufferLength(closureAggregateRows) == CLOSURE_AGGREGATE_ROWS);
-    assert(bufferLength(moduleIdentityPublished) == MAX_MODULES);
-    assert(bufferLength(moduleIdentities) == MODULE_IDENTITY_BYTES);
+    assert(bufferLength(modulePublished) == MAX_MODULES);
+    assert(bufferLength(closureMemberRows) == 65536);
     assert(bufferLength(finalDescriptorRows) == MAX_AGGREGATES);
     assert(bufferLength(publishedRows) == MAX_AGGREGATES);
 
@@ -62,7 +111,7 @@ classical class AggregateDescriptorRows {
       assert(kind < 5);
       assert(-1 < owner);
       assert(owner < MAX_MODULES);
-      assert(moduleIdentityPublished[owner] == 1);
+      assert(modulePublished[owner] == 1);
       assert(-1 < sourceTypeId);
       long previous = 0;
       while (previous < aggregate) limit MAX_AGGREGATES {
@@ -81,13 +130,23 @@ classical class AggregateDescriptorRows {
       }
 
       if (kind == 2) {
-        set(stagedRows, aggregate, arrays);
-        arrays += 1;
+        long array = firstSequenceRow(aggregate, closureAggregateRows, closureMemberRows);
+        if (array == aggregate) {
+          set(stagedRows, aggregate, arrays);
+          arrays += 1;
+        } else {
+          set(stagedRows, aggregate, stagedRows[array]);
+        }
       }
 
       if (kind == 3) {
-        set(stagedRows, aggregate, slices);
-        slices += 1;
+        long slice = firstSequenceRow(aggregate, closureAggregateRows, closureMemberRows);
+        if (slice == aggregate) {
+          set(stagedRows, aggregate, slices);
+          slices += 1;
+        } else {
+          set(stagedRows, aggregate, stagedRows[slice]);
+        }
       }
 
       if (kind == 4) {

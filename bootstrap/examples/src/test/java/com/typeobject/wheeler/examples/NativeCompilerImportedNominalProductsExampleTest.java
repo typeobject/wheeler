@@ -37,12 +37,25 @@ final class NativeCompilerImportedNominalProductsExampleTest {
     assertEquals(0, machine.global("rankedCandidates"));
   }
 
-  private static VirtualMachine machine(boolean malformed) throws Exception {
-    byte[] input = "Node".getBytes(StandardCharsets.US_ASCII);
-    return VirtualMachine.withBinaryInput(program(malformed), input);
+  @Test
+  void rejectsMalformedRowsOutsideTheSelectedRank() throws Exception {
+    for (String change : java.util.List.of("set(candidates, 1, 64);",
+        "set(candidates, 4097, 9223372036854775807);", "set(firstStrings, 2, -1);",
+        "set(aggregates, 12289, 9223372036854775807);")) {
+      var machine = VirtualMachine.withBinaryInput(program(change), "Node".getBytes(StandardCharsets.US_ASCII));
+      CompilerMachineRunner.runWithoutRewindHistory(machine);
+      assertEquals(0, machine.global("rankedValid"), change);
+      assertEquals(-1, machine.global("rankedAggregate"), change);
+      assertEquals(0, machine.global("rankedCandidates"), change);
+    }
   }
 
-  private static Program program(boolean malformed) throws Exception {
+  private static VirtualMachine machine(boolean malformed) throws Exception {
+    byte[] input = "Node".getBytes(StandardCharsets.US_ASCII);
+    return VirtualMachine.withBinaryInput(program(malformed ? "set(stringLengths, 0, 5);" : ""), input);
+  }
+
+  private static Program program(String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.imported_nominal_products"));
@@ -79,7 +92,9 @@ final class NativeCompilerImportedNominalProductsExampleTest {
             set(firstStrings, 1, 0);
             set(firstStrings, 2, 0);
             set(stringStarts, 0, 0);
-            set(stringLengths, 0, %d);
+            set(stringLengths, 0, 4);
+            %s
+
             ImportedNominalResolution ranked = resolveImportedNominalProduct(
               input,
               /* sourceStart= */ 0,
@@ -126,7 +141,7 @@ final class NativeCompilerImportedNominalProductsExampleTest {
             drop(rows);
           }
         }
-        """.formatted(malformed ? 5 : 4));
+        """.formatted(change));
     return new WheelerCompiler().compileModuleFiles(sources, "example.imported_nominal_products");
   }
 }

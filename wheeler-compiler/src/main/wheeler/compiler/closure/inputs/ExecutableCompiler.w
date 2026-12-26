@@ -1,4 +1,4 @@
-//! Compiles executable packages from closed scalar and callable products.
+//! Compiles executable packages from scalar, callable and type products.
 
 module wheeler.compiler.closure.executable_compiler;
 
@@ -28,7 +28,7 @@ classical class ExecutableCompiler {
     CONSTANT_PRODUCT_ROWS + MAX_CONSTANT_PRODUCTS + 8192 + 768 + 256
   ) + 8192 + 32;
   private const long PRODUCT_BYTES = 8 * (
-    2 * MODULES + 49152 + FUNCTIONS + MAX_CLOSURE_LOCAL_TYPES + 2 * STRINGS + 20480
+    3 * MODULES + 49152 + FUNCTIONS + MAX_CLOSURE_LOCAL_TYPES + 2 * STRINGS + 20480
       + CLASSICAL_PROOF_ROWS
   ) + MAX_LINKED_CODE_BYTES + CONSTANT_PRODUCT_NAME_BYTES;
 
@@ -325,6 +325,7 @@ classical class ExecutableCompiler {
     borrow mut words resolved,
     borrow mut words first,
     borrow mut words counts,
+    borrow mut words nominals,
     borrow mut words descriptors,
     borrow mut words functionNames,
     borrow mut words types,
@@ -369,6 +370,7 @@ classical class ExecutableCompiler {
       lengths,
       first,
       counts,
+      nominals,
       owners,
       visibility,
       nameStarts,
@@ -631,9 +633,10 @@ classical class ExecutableCompiler {
     // the source names can exceed it, since the final table drops dead rows.
     long available = bufferLength(output);
     assert(0 < available);
-    region arena = new region(/* bytes= */ PRODUCT_BYTES, /* allocations= */ 11);
+    region arena = new region(/* bytes= */ PRODUCT_BYTES, /* allocations= */ 12);
     words first = allocate(arena, MODULES);
     words counts = allocate(arena, MODULES);
+    words nominals = allocate(arena, MODULES);
     words descriptors = allocate(arena, /* length= */ 49152);
     words functionNames = allocate(arena, FUNCTIONS);
     words types = allocate(arena, capacity(available / 4, MAX_CLOSURE_LOCAL_TYPES));
@@ -678,6 +681,7 @@ classical class ExecutableCompiler {
       resolved,
       first,
       counts,
+      nominals,
       descriptors,
       functionNames,
       types,
@@ -704,6 +708,17 @@ classical class ExecutableCompiler {
 
     long length = publishExecutableProducts(
       window,
+      archive,
+      plan.moduleCount,
+      order,
+      targets,
+      firstImports,
+      directCounts,
+      starts,
+      lengths,
+      moduleStarts,
+      moduleLengths,
+      nominals,
       plan.rootModule,
       first,
       counts,
@@ -727,6 +742,7 @@ classical class ExecutableCompiler {
     drop(types);
     drop(functionNames);
     drop(descriptors);
+    drop(nominals);
     drop(counts);
     drop(first);
     drop(arena);

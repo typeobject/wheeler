@@ -53,7 +53,8 @@ final class NativeCompilerSourceTypeSyntaxExampleTest {
     for (String type : List.of("", "long[0]", "long[65536]", "long[-1]", "long[",
         "long[]]", "long[1][2]", "words[]", "void[]", "Slot<long[]>",
         "Slot<bytes>", "Slot<Pair>", "Slot<void>", "Slot<long", "Slot<>",
-        "types.Pair", "types::", "types::1", "types:::Pair", "long[9223372036854775808]",
+        "types.Pair", "types::", "types::1", "types:::Pair", "types : : Pair", "types:/**/:Pair",
+        "long[9223372036854775808]",
         "Slot<".repeat(257) + "long" + ">".repeat(257))) {
       var execution = execute(program, type);
       assertEquals(0, execution.machine().global("complete"), type);

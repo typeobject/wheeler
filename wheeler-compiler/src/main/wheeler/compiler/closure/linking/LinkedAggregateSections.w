@@ -2,479 +2,545 @@
 
 module wheeler.compiler.closure.linked_aggregate_sections;
 
+import wheeler.compiler.closure.aggregate_descriptor_rows;
 import wheeler.compiler.closure.linked_local_types;
 import wheeler.compiler.compiler_program_limits;
+import wheeler.compiler.encoding;
+import wheeler.compiler.type_codes;
 
 classical class LinkedAggregateSections {
-  private const long AGGREGATE_ROWS = 36864;
-  private const long CASE_ROWS = 32768;
-  private const long GLOBAL_ROWS = 20480;
-  private const long MEMBER_ROWS = 65536;
+  private const long AGGREGATE_ROWS = 9 * MAX_AGGREGATES;
+  private const long CASE_ROWS = 4 * MAX_CASES;
+  private const long GLOBAL_ROWS = 5 * MAX_GLOBALS;
+  private const long MEMBER_ROWS = 4 * MAX_MEMBERS;
   private const long MAX_MODULES = 512;
   private const long MAX_STRINGS = 16384;
+  private const long WORD_BYTES = 4;
+  private const long WORD_LIMIT = 4294967296;
 
-  private void writeUnsigned(borrow mut bytes output, long cursor, long width, long value) {
+  private record Tables(long aggregates, long strings) {}
+
+  // Walk exactly the same words twice. The first pass checks every name,
+  // owner, type and byte extent before the second pass writes the header.
+  private long word(borrow mut bytes output, long cursor, long value, boolean emit) {
     assert(-1 < value);
-    long remaining = value;
-    long outputByte = 0;
-    while (outputByte < width) limit 8 {
-      setByte(output, cursor + outputByte, remaining % 256);
-      remaining = remaining / 256;
-      outputByte += 1;
+    assert(value < WORD_LIMIT);
+    if (emit) {
+      return writeUnsignedLittleEndian(output, cursor, value, WORD_BYTES);
     }
 
-    assert(remaining == 0);
+    return cursor + WORD_BYTES;
   }
 
-  private long finalString(
-    long owner,
-    long localString,
-    long closureStringCount,
-    borrow mut words moduleStringBases,
-    borrow mut words finalStringRows
+  private void requireTables(
+    Tables tables,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words members,
+    borrow mut words ids,
+    long start,
+    long capacity
   ) {
-    assert(-1 < owner);
-    assert(owner < MAX_MODULES);
-    assert(-1 < localString);
-    long closureString = moduleStringBases[owner] + localString;
-    assert(-1 < closureString);
-    assert(closureString < closureStringCount);
-    long selected = finalStringRows[closureString];
+    assert(-1 < start);
+    assert(start < capacity + 1);
+    assert(-1 < tables.aggregates);
+    assert(tables.aggregates < MAX_AGGREGATES + 1);
+    assert(-1 < tables.strings);
+    assert(tables.strings < MAX_STRINGS + 1);
+    assert(bufferLength(bases) == MAX_MODULES);
+    assert(bufferLength(strings) == MAX_STRINGS);
+    assert(bufferLength(aggregates) == AGGREGATE_ROWS);
+    assert(bufferLength(members) == MEMBER_ROWS);
+    assert(bufferLength(ids) == MAX_AGGREGATES);
+  }
+
+  private long stringId(long base, long local, long count, borrow mut words strings) {
+    assert(-1 < base);
+    assert(-1 < local);
+    assert(local < count - base);
+    long selected = strings[base + local];
     assert(-1 < selected);
-    assert(selected < closureStringCount);
+    assert(selected < count);
     return selected;
   }
 
-  /// Emits section type 3: globals, records, arrays, and slices.
-  public long emitLinkedTypeSection(
-    long globalCount,
-    borrow mut words globalRows,
-    long aggregateCount,
-    long closureStringCount,
-    borrow mut words moduleStringBases,
-    borrow mut words finalStringRows,
-    borrow mut words aggregateRows,
-    borrow mut words memberRows,
-    borrow mut words finalDescriptorRows,
+  private long globalsAt(
+    long count,
+    borrow mut words globals,
+    Tables tables,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words ids,
     borrow mut bytes output,
-    long outputStart
+    long cursor,
+    boolean emit
   ) {
-    assert(-1 < outputStart);
-    assert(-1 < globalCount);
-    assert(globalCount < MAX_GLOBALS + 1);
-    assert(bufferLength(globalRows) == GLOBAL_ROWS);
-    assert(-1 < aggregateCount);
-    assert(aggregateCount < MAX_AGGREGATES + 1);
-    assert(-1 < closureStringCount);
-    assert(closureStringCount < MAX_STRINGS + 1);
-    assert(bufferLength(moduleStringBases) == MAX_MODULES);
-    assert(bufferLength(finalStringRows) == MAX_STRINGS);
-    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
-    assert(bufferLength(memberRows) == MEMBER_ROWS);
-    assert(bufferLength(finalDescriptorRows) == MAX_AGGREGATES);
-
-    long recordCount = 0;
-    long arrayCount = 0;
-    long sliceCount = 0;
-    long sectionBytes = 16 + globalCount * 16;
-    long aggregate = 0;
-    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-      long kind = aggregateRows[aggregate];
-      long owner = aggregateRows[4096 + aggregate];
-      long firstMember = aggregateRows[24576 + aggregate];
-      long memberCount = aggregateRows[28672 + aggregate];
-      assert(-1 < finalDescriptorRows[aggregate]);
-      assert(firstMember < MAX_MEMBERS + 1);
-      assert(memberCount < MAX_MEMBERS - firstMember + 1);
-      if (kind == 1) {
-        assert(-1 < aggregateRows[12288 + aggregate]);
-        assert(
-          -1 < finalString(
-            owner,
-            aggregateRows[12288 + aggregate],
-            closureStringCount,
-            moduleStringBases,
-            finalStringRows
-          )
-        );
-        recordCount += 1;
-        sectionBytes += 12 + memberCount * 8;
-      } else {
-        if (kind == 2) {
-          assert(memberCount == 1);
-          arrayCount += 1;
-          sectionBytes += 12;
-        } else {
-          if (kind == 3) {
-            assert(memberCount == 1);
-            sliceCount += 1;
-            sectionBytes += 8;
-          } else {
-            assert(kind == 4);
-          }
-        }
-      }
-
-      long member = 0;
-      while (member < memberCount) limit MAX_MEMBERS {
-        long memberRow = firstMember + member;
-        assert(memberRows[memberRow] == aggregate);
-        assert(
-          0 < linkedTypeCode(
-            memberRows[49152 + memberRow],
-            owner,
-            aggregateCount,
-            aggregateRows,
-            finalDescriptorRows
-          )
-        );
-        if (kind == 1) {
-          assert(
-            -1 < finalString(
-              owner,
-              memberRows[32768 + memberRow],
-              closureStringCount,
-              moduleStringBases,
-              finalStringRows
-            )
-          );
-        }
-
-        member += 1;
-      }
-
-      aggregate += 1;
-    }
-
-    assert(outputStart < bufferLength(output) + 1);
-    assert(sectionBytes < bufferLength(output) - outputStart + 1);
-
-    long global = 0;
-    while (global < globalCount) limit MAX_GLOBALS {
-      long nameRow = globalRows[global];
-      assert(-1 < nameRow);
-      assert(nameRow < closureStringCount);
-      assert(-1 < finalStringRows[nameRow]);
-      assert(finalStringRows[nameRow] < closureStringCount);
-      assert(
-        0 < linkedTypeCode(
-          globalRows[4096 + global],
-          globalRows[16384 + global],
-          aggregateCount,
-          aggregateRows,
-          finalDescriptorRows
-        )
+    cursor = word(output, cursor, count, emit);
+    long row = 0;
+    while (row < count) limit MAX_GLOBALS {
+      long name = stringId(/* base= */ 0, globals[row], tables.strings, strings);
+      long type = linkedTypeCode(
+        globals[MAX_GLOBALS + row],
+        globals[4 * MAX_GLOBALS + row],
+        tables.aggregates,
+        aggregates,
+        ids
       );
-      global += 1;
+      cursor = word(output, cursor, name, emit);
+      cursor = word(output, cursor, type, emit);
+      cursor = word(output, cursor, globals[2 * MAX_GLOBALS + row], emit);
+      cursor = word(output, cursor, globals[3 * MAX_GLOBALS + row], emit);
+      row += 1;
     }
 
-    writeUnsigned(output, outputStart, 4, globalCount);
-    long cursor = outputStart + 4;
-    global = 0;
-    while (global < globalCount) limit MAX_GLOBALS {
-      writeUnsigned(output, cursor, 4, finalStringRows[globalRows[global]]);
-      writeUnsigned(
-        output,
-        cursor + 4,
-        4,
-        linkedTypeCode(
-          globalRows[4096 + global],
-          globalRows[16384 + global],
-          aggregateCount,
-          aggregateRows,
-          finalDescriptorRows
-        )
-      );
-      writeUnsigned(output, cursor + 8, 4, globalRows[8192 + global]);
-      writeUnsigned(output, cursor + 12, 4, globalRows[12288 + global]);
-      cursor += 16;
-      global += 1;
-    }
-
-    writeUnsigned(output, cursor, 4, recordCount);
-    cursor += 4;
-    long kindPass = 1;
-    while (kindPass < 4) limit 3 {
-      aggregate = 0;
-      while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-        if (aggregateRows[aggregate] == kindPass) {
-          long selectedOwner = aggregateRows[4096 + aggregate];
-          long selectedFirstMember = aggregateRows[24576 + aggregate];
-          long selectedMemberCount = aggregateRows[28672 + aggregate];
-          writeUnsigned(output, cursor, 4, finalDescriptorRows[aggregate]);
-          if (kindPass == 1) {
-            writeUnsigned(
-              output,
-              cursor + 4,
-              4,
-              finalString(
-                selectedOwner,
-                aggregateRows[12288 + aggregate],
-                closureStringCount,
-                moduleStringBases,
-                finalStringRows
-              )
-            );
-            writeUnsigned(output, cursor + 8, 4, selectedMemberCount);
-            cursor += 12;
-            long selectedMember = 0;
-            while (selectedMember < selectedMemberCount) limit MAX_MEMBERS {
-              long selectedMemberRow = selectedFirstMember + selectedMember;
-              writeUnsigned(
-                output,
-                cursor,
-                4,
-                finalString(
-                  selectedOwner,
-                  memberRows[32768 + selectedMemberRow],
-                  closureStringCount,
-                  moduleStringBases,
-                  finalStringRows
-                )
-              );
-              writeUnsigned(
-                output,
-                cursor + 4,
-                4,
-                linkedTypeCode(
-                  memberRows[49152 + selectedMemberRow],
-                  selectedOwner,
-                  aggregateCount,
-                  aggregateRows,
-                  finalDescriptorRows
-                )
-              );
-              cursor += 8;
-              selectedMember += 1;
-            }
-          } else {
-            writeUnsigned(
-              output,
-              cursor + 4,
-              4,
-              linkedTypeCode(
-                memberRows[49152 + selectedFirstMember],
-                selectedOwner,
-                aggregateCount,
-                aggregateRows,
-                finalDescriptorRows
-              )
-            );
-            if (kindPass == 2) {
-              writeUnsigned(output, cursor + 8, 4, aggregateRows[32768 + aggregate]);
-              cursor += 12;
-            } else {
-              cursor += 8;
-            }
-          }
-        }
-
-        aggregate += 1;
-      }
-
-      if (kindPass == 1) {
-        writeUnsigned(output, cursor, 4, arrayCount);
-        cursor += 4;
-      } else {
-        if (kindPass == 2) {
-          writeUnsigned(output, cursor, 4, sliceCount);
-          cursor += 4;
-        }
-      }
-
-      kindPass += 1;
-    }
-
-    assert(cursor == outputStart + sectionBytes);
-    return sectionBytes;
+    return cursor;
   }
 
-  /// Emits section type 4: variants, cases, and fields.
+  // A public import already names a closure row. Only local fields need
+  // the declaring module's type map. Neither form enters the byte stream
+  // until the target has a final descriptor of the right kind.
+  private long fieldType(
+    long type,
+    long row,
+    long total,
+    borrow mut words aggregates,
+    borrow mut words ids
+  ) {
+    long owner = aggregates[MAX_AGGREGATES + row];
+    assert(0 < type);
+    if (type < TYPE_SOURCE_METADATA_SCALE) {
+      return linkedTypeCode(type, owner, total, aggregates, ids);
+    }
+
+    long target = type - TYPE_SOURCE_METADATA_SCALE;
+    assert(target < row);
+    assert(aggregates[MAX_AGGREGATES + target] != owner);
+    long id = ids[target];
+    assert(-1 < id);
+    assert(id < total);
+    if (aggregates[target] == 1) {
+      return TYPE_RECORD + id;
+    }
+
+    assert(aggregates[target] == 4);
+    return TYPE_VARIANT + id;
+  }
+
+  // A record and a variant arm have the same field encoding. The owner
+  // pair prevents a forged range from stealing another arm's fields.
+  private long fieldsAt(
+    long row,
+    long arm,
+    long first,
+    long count,
+    Tables tables,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words members,
+    borrow mut words ids,
+    borrow mut bytes output,
+    long cursor,
+    boolean emit
+  ) {
+    assert(-1 < first);
+    assert(-1 < count);
+    assert(count < MAX_MEMBERS - first + 1);
+    long owner = aggregates[MAX_AGGREGATES + row];
+    long base = bases[owner];
+    cursor = word(output, cursor, count, emit);
+    long field = first;
+    while (field < first + count) limit MAX_MEMBERS {
+      assert(members[field] == row);
+      assert(members[MAX_MEMBERS + field] == arm);
+      long name = stringId(base, members[2 * MAX_MEMBERS + field], tables.strings, strings);
+      long type = fieldType(
+        members[3 * MAX_MEMBERS + field],
+        row,
+        tables.aggregates,
+        aggregates,
+        ids
+      );
+      cursor = word(output, cursor, name, emit);
+      cursor = word(output, cursor, type, emit);
+      field += 1;
+    }
+
+    return cursor;
+  }
+
+  private long namedHeader(
+    long row,
+    long id,
+    Tables tables,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut bytes output,
+    long cursor,
+    boolean emit
+  ) {
+    long owner = aggregates[MAX_AGGREGATES + row];
+    assert(-1 < owner);
+    assert(owner < MAX_MODULES);
+    long local = aggregates[3 * MAX_AGGREGATES + row];
+    long name = stringId(bases[owner], local, tables.strings, strings);
+    cursor = word(output, cursor, id, emit);
+    return word(output, cursor, name, emit);
+  }
+
+  // Section three can be requested on its own. Reject a broken member
+  // type even when section four will carry its case and field name.
+  private void checkVariantTypes(
+    long row,
+    long total,
+    borrow mut words aggregates,
+    borrow mut words members,
+    borrow mut words ids
+  ) {
+    long first = aggregates[6 * MAX_AGGREGATES + row];
+    long count = aggregates[7 * MAX_AGGREGATES + row];
+    assert(-1 < first);
+    assert(-1 < count);
+    assert(count < MAX_MEMBERS - first + 1);
+
+    long field = first;
+    while (field < first + count) limit MAX_MEMBERS {
+      assert(members[field] == row);
+      long type = members[3 * MAX_MEMBERS + field];
+      assert(0 < fieldType(type, row, total, aggregates, ids));
+      field += 1;
+    }
+  }
+
+  private long recordsAt(
+    Tables tables,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words members,
+    borrow mut words ids,
+    borrow mut bytes output,
+    long start,
+    boolean emit
+  ) {
+    long cursor = start + WORD_BYTES;
+    long count = 0;
+    long row = 0;
+    while (row < tables.aggregates) limit MAX_AGGREGATES {
+      long kind = aggregates[row];
+      assert(0 < kind);
+      assert(kind < 5);
+      assert(-1 < ids[row]);
+      if (kind == 4) {
+        if (emit == false) {
+          checkVariantTypes(row, tables.aggregates, aggregates, members, ids);
+        }
+      }
+
+      if (kind == 1) {
+        assert(ids[row] == count);
+        cursor = namedHeader(
+          row,
+          count,
+          tables,
+          bases,
+          strings,
+          aggregates,
+          output,
+          cursor,
+          emit
+        );
+        cursor = fieldsAt(
+          row,
+          /* arm= */ -1,
+          aggregates[6 * MAX_AGGREGATES + row],
+          aggregates[7 * MAX_AGGREGATES + row],
+          tables,
+          bases,
+          strings,
+          aggregates,
+          members,
+          ids,
+          output,
+          cursor,
+          emit
+        );
+        count += 1;
+      }
+
+      row += 1;
+    }
+
+    assert(word(output, start, count, emit) == start + WORD_BYTES);
+    return cursor;
+  }
+
+  private long sequencesAt(
+    long kind,
+    long total,
+    borrow mut words aggregates,
+    borrow mut words members,
+    borrow mut words ids,
+    borrow mut bytes output,
+    long start,
+    boolean emit
+  ) {
+    // Keep one local row per declaring module for type lookup. Only the
+    // first occurrence contributes a descriptor to the final byte stream.
+    long cursor = start + WORD_BYTES;
+    long count = 0;
+    long row = 0;
+    while (row < total) limit MAX_AGGREGATES {
+      if (aggregates[row] == kind) {
+        long first = firstSequenceRow(row, aggregates, members);
+        assert(ids[first] == ids[row]);
+        if (first == row) {
+          assert(ids[row] == count);
+          long field = aggregates[6 * MAX_AGGREGATES + row];
+          long type = linkedTypeCode(
+            members[3 * MAX_MEMBERS + field],
+            aggregates[MAX_AGGREGATES + row],
+            total,
+            aggregates,
+            ids
+          );
+          cursor = word(output, cursor, count, emit);
+          cursor = word(output, cursor, type, emit);
+          if (kind == 2) {
+            long extent = aggregates[8 * MAX_AGGREGATES + row];
+            assert(0 < extent);
+            cursor = word(output, cursor, extent, emit);
+          }
+
+          count += 1;
+        }
+      }
+
+      row += 1;
+    }
+
+    assert(word(output, start, count, emit) == start + WORD_BYTES);
+    return cursor;
+  }
+
+  /// Emits section type 3: globals, records, arrays and slices.
+  public long emitLinkedTypeSection(
+    long globalCount,
+    borrow mut words globals,
+    long aggregateCount,
+    long stringCount,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words members,
+    borrow mut words ids,
+    borrow mut bytes output,
+    long start
+  ) {
+    Tables tables = new Tables(aggregateCount, stringCount);
+    requireTables(
+      tables,
+      bases,
+      strings,
+      aggregates,
+      members,
+      ids,
+      start,
+      bufferLength(output)
+    );
+    assert(-1 < globalCount);
+    assert(globalCount < MAX_GLOBALS + 1);
+    assert(bufferLength(globals) == GLOBAL_ROWS);
+
+    long length = 0;
+    long pass = 0;
+    while (pass < 2) limit 2 {
+      boolean emit = pass == 1;
+      long cursor = globalsAt(
+        globalCount,
+        globals,
+        tables,
+        strings,
+        aggregates,
+        ids,
+        output,
+        start,
+        emit
+      );
+      cursor = recordsAt(
+        tables,
+        bases,
+        strings,
+        aggregates,
+        members,
+        ids,
+        output,
+        cursor,
+        emit
+      );
+      cursor = sequencesAt(
+        2,
+        aggregateCount,
+        aggregates,
+        members,
+        ids,
+        output,
+        cursor,
+        emit
+      );
+      cursor = sequencesAt(
+        3,
+        aggregateCount,
+        aggregates,
+        members,
+        ids,
+        output,
+        cursor,
+        emit
+      );
+      assert(cursor < bufferLength(output) + 1);
+      length = cursor - start;
+      pass += 1;
+    }
+
+    return length;
+  }
+
+  private long casesAt(
+    long row,
+    long total,
+    Tables tables,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words ids,
+    borrow mut bytes output,
+    long cursor,
+    boolean emit
+  ) {
+    long base = bases[aggregates[MAX_AGGREGATES + row]];
+    long first = aggregates[4 * MAX_AGGREGATES + row];
+    long count = aggregates[5 * MAX_AGGREGATES + row];
+    assert(-1 < first);
+    assert(0 < count);
+    assert(count < total - first + 1);
+    cursor = word(output, cursor, count, emit);
+
+    long field = aggregates[6 * MAX_AGGREGATES + row];
+    long arm = first;
+    while (arm < first + count) limit MAX_CASES {
+      assert(cases[arm] == row);
+      assert(cases[2 * MAX_CASES + arm] == field);
+      long width = cases[3 * MAX_CASES + arm];
+      long name = stringId(base, cases[MAX_CASES + arm], tables.strings, strings);
+      cursor = word(output, cursor, name, emit);
+      cursor = fieldsAt(
+        row,
+        arm,
+        field,
+        width,
+        tables,
+        bases,
+        strings,
+        aggregates,
+        members,
+        ids,
+        output,
+        cursor,
+        emit
+      );
+      field += width;
+      arm += 1;
+    }
+
+    assert(field - aggregates[6 * MAX_AGGREGATES + row] == aggregates[7 * MAX_AGGREGATES + row]);
+    return cursor;
+  }
+
+  /// Emits section type 4: variants, cases and fields.
   public long emitLinkedVariantSection(
     long aggregateCount,
     long caseCount,
-    long closureStringCount,
-    borrow mut words moduleStringBases,
-    borrow mut words finalStringRows,
-    borrow mut words aggregateRows,
-    borrow mut words caseRows,
-    borrow mut words memberRows,
-    borrow mut words finalDescriptorRows,
+    long stringCount,
+    borrow mut words bases,
+    borrow mut words strings,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words ids,
     borrow mut bytes output,
-    long outputStart
+    long start
   ) {
-    assert(-1 < outputStart);
-    assert(-1 < aggregateCount);
-    assert(aggregateCount < MAX_AGGREGATES + 1);
+    Tables tables = new Tables(aggregateCount, stringCount);
+    requireTables(
+      tables,
+      bases,
+      strings,
+      aggregates,
+      members,
+      ids,
+      start,
+      bufferLength(output)
+    );
     assert(-1 < caseCount);
     assert(caseCount < MAX_CASES + 1);
-    assert(-1 < closureStringCount);
-    assert(closureStringCount < MAX_STRINGS + 1);
-    assert(bufferLength(moduleStringBases) == MAX_MODULES);
-    assert(bufferLength(finalStringRows) == MAX_STRINGS);
-    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
-    assert(bufferLength(caseRows) == CASE_ROWS);
-    assert(bufferLength(memberRows) == MEMBER_ROWS);
-    assert(bufferLength(finalDescriptorRows) == MAX_AGGREGATES);
+    assert(bufferLength(cases) == CASE_ROWS);
 
-    long variantCount = 0;
-    long sectionBytes = 4;
-    long aggregate = 0;
-    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-      if (aggregateRows[aggregate] == 4) {
-        long owner = aggregateRows[4096 + aggregate];
-        long firstCase = aggregateRows[16384 + aggregate];
-        long aggregateCaseCount = aggregateRows[20480 + aggregate];
-        assert(firstCase < caseCount + 1);
-        assert(aggregateCaseCount < caseCount - firstCase + 1);
-        assert(-1 < finalDescriptorRows[aggregate]);
-        assert(
-          -1 < finalString(
-            owner,
-            aggregateRows[12288 + aggregate],
-            closureStringCount,
-            moduleStringBases,
-            finalStringRows
-          )
-        );
-        sectionBytes += 12;
-        long selectedCase = 0;
-        while (selectedCase < aggregateCaseCount) limit MAX_CASES {
-          long caseRow = firstCase + selectedCase;
-          long firstMember = caseRows[16384 + caseRow];
-          long memberCount = caseRows[24576 + caseRow];
-          assert(caseRows[caseRow] == aggregate);
-          assert(firstMember < MAX_MEMBERS + 1);
-          assert(memberCount < MAX_MEMBERS - firstMember + 1);
-          assert(
-            -1 < finalString(
-              owner,
-              caseRows[8192 + caseRow],
-              closureStringCount,
-              moduleStringBases,
-              finalStringRows
-            )
-          );
-          sectionBytes += 8 + memberCount * 8;
-          long member = 0;
-          while (member < memberCount) limit MAX_MEMBERS {
-            long memberRow = firstMember + member;
-            assert(memberRows[memberRow] == aggregate);
-            assert(memberRows[16384 + memberRow] == caseRow);
-            assert(
-              -1 < finalString(
-                owner,
-                memberRows[32768 + memberRow],
-                closureStringCount,
-                moduleStringBases,
-                finalStringRows
-              )
-            );
-            assert(
-              0 < linkedTypeCode(
-                memberRows[49152 + memberRow],
-                owner,
-                aggregateCount,
-                aggregateRows,
-                finalDescriptorRows
-              )
-            );
-            member += 1;
-          }
-
-          selectedCase += 1;
-        }
-
-        variantCount += 1;
-      }
-
-      aggregate += 1;
-    }
-
-    assert(outputStart < bufferLength(output) + 1);
-    assert(sectionBytes < bufferLength(output) - outputStart + 1);
-
-    writeUnsigned(output, outputStart, 4, variantCount);
-    long cursor = outputStart + 4;
-    aggregate = 0;
-    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-      if (aggregateRows[aggregate] == 4) {
-        long outputOwner = aggregateRows[4096 + aggregate];
-        long outputFirstCase = aggregateRows[16384 + aggregate];
-        long outputCaseCount = aggregateRows[20480 + aggregate];
-        writeUnsigned(output, cursor, 4, finalDescriptorRows[aggregate]);
-        writeUnsigned(
-          output,
-          cursor + 4,
-          4,
-          finalString(
-            outputOwner,
-            aggregateRows[12288 + aggregate],
-            closureStringCount,
-            moduleStringBases,
-            finalStringRows
-          )
-        );
-        writeUnsigned(output, cursor + 8, 4, outputCaseCount);
-        cursor += 12;
-        long outputCase = 0;
-        while (outputCase < outputCaseCount) limit MAX_CASES {
-          long outputCaseRow = outputFirstCase + outputCase;
-          long outputFirstMember = caseRows[16384 + outputCaseRow];
-          long outputMemberCount = caseRows[24576 + outputCaseRow];
-          writeUnsigned(
+    long length = 0;
+    long pass = 0;
+    while (pass < 2) limit 2 {
+      boolean emit = pass == 1;
+      long cursor = start + WORD_BYTES;
+      long count = 0;
+      long covered = 0;
+      long row = 0;
+      while (row < aggregateCount) limit MAX_AGGREGATES {
+        if (aggregates[row] == 4) {
+          assert(ids[row] == count);
+          assert(aggregates[4 * MAX_AGGREGATES + row] == covered);
+          cursor = namedHeader(
+            row,
+            count,
+            tables,
+            bases,
+            strings,
+            aggregates,
             output,
             cursor,
-            4,
-            finalString(
-              outputOwner,
-              caseRows[8192 + outputCaseRow],
-              closureStringCount,
-              moduleStringBases,
-              finalStringRows
-            )
+            emit
           );
-          writeUnsigned(output, cursor + 4, 4, outputMemberCount);
-          cursor += 8;
-          long outputMember = 0;
-          while (outputMember < outputMemberCount) limit MAX_MEMBERS {
-            long outputMemberRow = outputFirstMember + outputMember;
-            writeUnsigned(
-              output,
-              cursor,
-              4,
-              finalString(
-                outputOwner,
-                memberRows[32768 + outputMemberRow],
-                closureStringCount,
-                moduleStringBases,
-                finalStringRows
-              )
-            );
-            writeUnsigned(
-              output,
-              cursor + 4,
-              4,
-              linkedTypeCode(
-                memberRows[49152 + outputMemberRow],
-                outputOwner,
-                aggregateCount,
-                aggregateRows,
-                finalDescriptorRows
-              )
-            );
-            cursor += 8;
-            outputMember += 1;
-          }
-
-          outputCase += 1;
+          cursor = casesAt(
+            row,
+            caseCount,
+            tables,
+            bases,
+            strings,
+            aggregates,
+            cases,
+            members,
+            ids,
+            output,
+            cursor,
+            emit
+          );
+          covered += aggregates[5 * MAX_AGGREGATES + row];
+          count += 1;
         }
+
+        row += 1;
       }
 
-      aggregate += 1;
+      assert(covered == caseCount);
+      assert(cursor < bufferLength(output) + 1);
+      assert(word(output, start, count, emit) == start + WORD_BYTES);
+      length = cursor - start;
+      pass += 1;
     }
 
-    assert(cursor == outputStart + sectionBytes);
-    return sectionBytes;
+    return length;
   }
 }

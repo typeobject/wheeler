@@ -27,6 +27,19 @@ classical class SourceMemberFronts {
     return new SourceMemberFront(-1, 0, 0, 0, 0, 0, false);
   }
 
+  /// These members introduce named descriptors even when no function uses them.
+  public boolean sourceNominalMember(long kind) {
+    if (kind == TOKEN_RECORD) {
+      return true;
+    }
+
+    if (kind == TOKEN_VARIANT) {
+      return true;
+    }
+
+    return kind == TOKEN_ENUM;
+  }
+
   /// Locates a complete member front without resolving names, initializers, or method bodies.
   /// Every caller must complete the appropriate semantic products before publication.
   public SourceMemberFront sourceMemberFront(
@@ -89,16 +102,7 @@ classical class SourceMemberFronts {
       return new SourceMemberFront(code, scalarName, 0, 0, scalarEnd, 0, true);
     }
 
-    boolean nominal = code == TOKEN_RECORD;
-    if (code == TOKEN_VARIANT) {
-      nominal = true;
-    }
-
-    if (code == TOKEN_ENUM) {
-      nominal = true;
-    }
-
-    if (nominal) {
+    if (sourceNominalMember(code)) {
       long nominalEnd = sourceNominalMemberEnd(source, kinds, starts, lengths, count, keyword);
       if (nominalEnd < 0) {
         return invalidMemberFront();

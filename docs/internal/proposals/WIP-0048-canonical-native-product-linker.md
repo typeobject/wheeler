@@ -149,6 +149,7 @@ A linked native artifact does not set the bootstrap bit. Promotion still require
 - [x] The complete mixed-owner fixture uses that production boundary. numeric source targets select fixture identities but never final rows.
 - [x] Physical callable signature identities feed the same complete pipeline.
 - [x] `ExecutableProducts.w` links one primitive module at a time through the compiler entry. Each source-local instruction map distinguishes an absent import from a call to final function zero. Local calls add the module base. The final manifest binds the qualified root entry. Tests compare the whole executable and reject a short output without changing any byte.
+- [x] `ExecutableLayouts.w` links original record, variant and enum declarations alongside primitive callables, globals and claims. The package entry matches stage 0 for recursive fields, equal names in separate modules, a type-only dependency and shared fixed scalar arrays. Both aggregate section writers check the complete byte window before writing and fit the 256-local frame.
 - [ ] WIP-0049 publishes one source-local artifact for every physical compiler module.
   The retained subset already passes source-local comparison, counted framing,
   identity-based relocation, string/type/function emission, independent verification,

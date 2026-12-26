@@ -66,6 +66,43 @@ final class NativeCompilerProductFixtures {
     return fixture("demo.calls", "src/Root.w", "calls.root", "src", sources);
   }
 
+  static Fixture executableFields(String members) throws Exception {
+    // The imported record and variant have the same bare name and the
+    // first local ID of their kind. Only Left can see Seed.
+    Map<String, byte[]> sources = new LinkedHashMap<>();
+    sources.put("src/Seed.w", bytes("""
+        module fields.base;
+        classical class Base { public record Seed(long bits) {} }
+        """));
+    sources.put("src/Left.w", bytes("""
+        module fields.left;
+        import fields.base;
+        classical class Left {
+          public record Choice(Seed seed) {}
+          public enum Color { case Red; case Blue; }
+          private record Hidden(long bits) {}
+        }
+        """));
+    sources.put("src/Right.w", bytes("""
+        module fields.right;
+        classical class Right {
+          public variant Choice { case Empty(); case Some(boolean flag); }
+          public record Item(long code) {}
+        }
+        """));
+    sources.put("src/Root.w", bytes("""
+        module fields.root;
+        import fields.left;
+        import fields.right;
+        classical class Root {
+          state long outcome = 0;
+          %s
+          entry void main() { outcome = 42; }
+        }
+        """.formatted(members)));
+    return fixture("demo.fields", "src/Root.w", "fields.root", "src", sources);
+  }
+
   static Fixture executableProofs(String lastClaim) throws Exception {
     Map<String, byte[]> sources = new LinkedHashMap<>();
     sources.put("src/Leaf.w", bytes("""
