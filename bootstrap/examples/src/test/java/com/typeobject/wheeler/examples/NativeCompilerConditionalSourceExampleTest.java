@@ -50,6 +50,46 @@ class NativeCompilerConditionalSourceExampleTest {
   }
 
   @Test
+  void comparesNegativeLiteralsOnEitherSideOfALocal() throws Exception {
+    String source = """
+        module examples.negative_guards;
+        classical class NegativeGuards {
+          public boolean range(long input) {
+            boolean below = false;
+            if (input < -1) { below = true; }
+            if (-9223372036854775808 < input) { below = false; }
+            return below;
+          }
+        }
+        """;
+    Program compiler = CompilerSources.minimalCompilerProgram();
+    VirtualMachine writer = NativeCompilerSelfSourceExampleTest.nativeWriter(compiler, source);
+    CompilerMachineRunner.runWithoutRewindHistory(writer);
+
+    Program expected = new WheelerCompiler().compileLibraryModuleFiles(
+        Map.of("NegativeGuards.w", source), "examples.negative_guards");
+    assertArrayEquals(new BytecodeWriter().write(expected), writer.hostOutput());
+    NativeCompilerSelfSourceExampleTest.assertNoPublication(compiler,
+        source.replace("-9223372036854775808", "-9223372036854775809"));
+  }
+
+  @Test
+  void rejectsAReplacedOpeningParenthesisBeforeLocalAssignment() throws Exception {
+    String source = """
+        module examples.invalid_guard;
+        classical class InvalidGuard {
+          public boolean invalid(long input) {
+            boolean target = false;
+            if [input < 10) { target = true; }
+            return target;
+          }
+        }
+        """;
+    NativeCompilerSelfSourceExampleTest.assertNoPublication(
+        CompilerSources.minimalCompilerProgram(), source);
+  }
+
+  @Test
   void rejectsInvalidLocalLiteralAssignmentsBeforePublication() throws Exception {
     Program compiler = CompilerSources.minimalCompilerProgram();
     List<String> invalidBodies = List.of(

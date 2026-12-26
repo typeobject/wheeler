@@ -92,6 +92,15 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void checksStatementHeadsAndGuardWidthsInNativeFrames() throws Exception {
+    checkFrames(
+        "compiler/frontend/Conditionals.w",
+        "compiler/syntax/StatementOpcodes.w",
+        "compiler/syntax/LoopForms.w",
+        "compiler/syntax/loops/OwnedUtf8CopyLoops.w");
+  }
+
+  @Test
   void keepsScalarHelpersWithinTheScannerAndFrameLimits() throws Exception {
     String helpers = "compiler/frontend/helpers/";
     checkFrames(
