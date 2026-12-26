@@ -79,6 +79,7 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         source + "coordinates/SourceGeneratedInverseProofs.w",
         source + "coordinates/ReversibleResultComposition.w",
         source + "coordinates/GeneratedInverseProducts.w",
+        source + "coordinates/GeneratedInverseRelocations.w",
         source + "coordinates/StructuredArtifactDirections.w");
   }
 
