@@ -16,7 +16,51 @@ classical class DirectCallDestinations {
   /// Carries a checked call kind and its destination-specific operand.
   public record DirectCallDestination(long kind, long operand, boolean valid) {}
 
-  /// Checks the complete call envelope and binds stores to actual global locations.
+  // The call scanner already checked the arguments. Recheck the source
+  // extent and head here since the destination comes from the statement.
+  private long checkedHead(
+    borrow utf8 source,
+    long token,
+    long count,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long extent,
+    long callStart,
+    long arity
+  ) {
+    long head = sourceCallHeadTokens(source, kinds, starts, lengths, count, token);
+    if (head < 0) {
+      return -1;
+    }
+
+    long name = tokenAtStart(callStart, count, starts);
+    if (name < 0) {
+      return -1;
+    }
+
+    if (
+      sourceCallStatementValid(
+        source,
+        kinds,
+        starts,
+        lengths,
+        count,
+        token,
+        extent,
+        callStart,
+        lengths[name],
+        arity,
+        head
+      )
+    ) {
+      return head;
+    }
+
+    return -1;
+  }
+
+  /// Check the destination before replacing a forwarded result with a store.
   public DirectCallDestination resolveDirectCallDestination(
     borrow utf8 source,
     borrow byteview globalNames,
@@ -32,7 +76,7 @@ classical class DirectCallDestinations {
     long callStart,
     long arity,
     long kind,
-    long reversibleCallableCount,
+    long effect,
     long owner,
     long ordinal,
     long statementCount,
@@ -55,40 +99,17 @@ classical class DirectCallDestinations {
     assert(valueCount < LOOP_VALUE_COUNT_LIMIT + 1);
     assert(bufferLength(valueRows) == LOOP_VALUE_ROWS);
 
-    long head = sourceCallHeadTokens(
+    long head = checkedHead(
       source,
+      token,
+      tokenCount,
       tokenKinds,
       tokenStarts,
       tokenLengths,
-      tokenCount,
-      token
+      statementLength,
+      callStart,
+      arity
     );
-    if (head < 0) {
-      return new DirectCallDestination(0, 0, false);
-    }
-
-    long name = tokenAtStart(callStart, tokenCount, tokenStarts);
-    if (name < 0) {
-      return new DirectCallDestination(0, 0, false);
-    }
-
-    if (
-      sourceCallStatementValid(
-        source,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        tokenCount,
-        token,
-        statementLength,
-        callStart,
-        tokenLengths[name],
-        arity,
-        head
-      ) == false
-    ) {
-      return new DirectCallDestination(0, 0, false);
-    }
 
     if (head == 0) {
       return new DirectCallDestination(kind, 0, kind == CALL_VOID);
@@ -115,7 +136,7 @@ classical class DirectCallDestinations {
       return new DirectCallDestination(0, 0, false);
     }
 
-    if (reversibleCallableCount != 0) {
+    if (effect != 0) {
       return new DirectCallDestination(0, 0, false);
     }
 

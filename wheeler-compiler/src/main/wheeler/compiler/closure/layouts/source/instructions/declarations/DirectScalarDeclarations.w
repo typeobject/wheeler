@@ -2,7 +2,6 @@
 
 module wheeler.compiler.closure.direct_scalar_declarations;
 
-import wheeler.compiler.closure.direct_buffer_products;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_relations;
 import wheeler.compiler.closure.direct_statement_publication;
@@ -19,7 +18,8 @@ classical class DirectScalarDeclarations {
     return new DirectScalarExtent(0, 0, 0, false);
   }
 
-  private long declarationType(
+  /// Check the declared name at the ordinal following the initializer.
+  public long directDeclarationType(
     borrow utf8 source,
     long token,
     long count,
@@ -123,7 +123,8 @@ classical class DirectScalarDeclarations {
     return new DirectScalarExtent(cursor, 2, 2, true);
   }
 
-  private DirectScalarExtent scalar(
+  /// Write the initializer and the new slot as one instruction run.
+  public DirectScalarExtent writeDirectDeclaration(
     DirectScalarRelationProduct value,
     long declared,
     long owner,
@@ -133,6 +134,12 @@ classical class DirectScalarDeclarations {
     long cursor,
     long base
   ) {
+    assert(bufferLength(types) == TYPE_ROWS);
+    assert(bufferLength(output) == MAX_CODE_BYTES);
+    assert(-1 < first);
+    assert(-1 < cursor);
+    assert(-1 < base);
+
     long width = scalarRelationValueWidth(value.kind) + 1;
     if (MAX_STATEMENTS - width < first) {
       return rejected();
@@ -149,133 +156,4 @@ classical class DirectScalarDeclarations {
     return code;
   }
 
-  /// Emits one complete declaration into private statement storage. Keep
-  /// buffer reads separate because their temporaries carry owner types.
-  public DirectScalarExtent writeDirectDeclaration(
-    borrow utf8 source,
-    borrow byteview constantNames,
-    borrow mut words constants,
-    borrow byteview symbolNames,
-    borrow byteview globalNames,
-    long globalCount,
-    long globalStart,
-    borrow mut words globals,
-    long token,
-    long count,
-    borrow mut words kinds,
-    borrow mut words starts,
-    borrow mut words lengths,
-    long moduleOwner,
-    long owner,
-    long ordinal,
-    long statementCount,
-    borrow mut words statements,
-    borrow mut words locals,
-    borrow mut words physical,
-    long valueCount,
-    borrow mut words values,
-    long symbolCount,
-    borrow mut words symbolOwners,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words symbolTypes,
-    borrow mut words symbolValues,
-    borrow mut words symbolResolved,
-    borrow mut words types,
-    long first,
-    borrow mut bytes output,
-    long cursor,
-    long base
-  ) {
-    assert(bufferLength(types) == TYPE_ROWS);
-    assert(bufferLength(output) == MAX_CODE_BYTES);
-    assert(-1 < first);
-    assert(-1 < cursor);
-    assert(-1 < base);
-
-    long declared = declarationType(
-      source,
-      token,
-      count,
-      kinds,
-      starts,
-      lengths,
-      owner,
-      ordinal,
-      valueCount,
-      values
-    );
-    if (declared < 0) {
-      return rejected();
-    }
-
-    long start = token + 3;
-    boolean buffer = punctuationAt(source, kinds, starts, start + 1, PUNCTUATION_OPEN_SQUARE);
-    if (punctuationAt(source, kinds, starts, start + 1, PUNCTUATION_OPEN_PAREN)) {
-      buffer = true;
-    }
-
-    if (buffer) {
-      if (declared != TYPE_SIGNED) {
-        return rejected();
-      }
-
-      return writeDirectBuffer(
-        source,
-        start,
-        count,
-        kinds,
-        starts,
-        lengths,
-        /* initializer= */ true,
-        owner,
-        ordinal,
-        statementCount,
-        statements,
-        locals,
-        physical,
-        valueCount,
-        values,
-        types,
-        first,
-        output,
-        cursor,
-        base
-      );
-    }
-
-    DirectScalarRelationProduct value = resolveDirectScalarValue(
-      source,
-      constantNames,
-      constants,
-      symbolNames,
-      globalNames,
-      globalCount,
-      globalStart,
-      globals,
-      start,
-      count,
-      kinds,
-      starts,
-      lengths,
-      moduleOwner,
-      owner,
-      ordinal,
-      statementCount,
-      statements,
-      locals,
-      physical,
-      valueCount,
-      values,
-      symbolCount,
-      symbolOwners,
-      symbolStarts,
-      symbolLengths,
-      symbolTypes,
-      symbolValues,
-      symbolResolved,
-      PUNCTUATION_SEMICOLON
-    );
-    return scalar(value, declared, owner, types, first, output, cursor, base);
-  }
 }

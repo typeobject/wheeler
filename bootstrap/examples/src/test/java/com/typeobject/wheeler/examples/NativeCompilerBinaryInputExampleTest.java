@@ -213,11 +213,32 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void countsCallTransfersInOnlyTheCurrentCallablePrefix() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        private long add(long a, long b) { return a + b; }
+        private long choose(long value) {
+          long next = add(value, 1);
+          if (next == 1) { return next + 1; }
+          next += 1;
+          if (next == 40) { return next; }
+          return 0;
+        }
+        entry void main() {
+          long first = choose(0);
+          long second = choose(38);
+          outcome = first + second;
+        }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
   void rejectsInvalidGuardsBeforePublishingTheEntry() throws Exception {
     var compiler = serializedCompiler();
     for (String guard : List.of("if (id(value)) { return 1; }",
         "if (enabled(value) == false) { return 1; }",
         "if (enabled(value)) { return false; }",
+        "if (value == 0) { return 1; } else { return 2; }",
         "if (value < 2) { return value == 0; }")) {
       var fixture = NativeCompilerProductFixtures.executableRoot("", """
           private long id(long value) { return value; }

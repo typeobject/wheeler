@@ -131,7 +131,14 @@ block rows by callable and ordinal, then checks that their byte offsets
 increase. `StatementFrames.w` measures each initializer before its destination
 enters scope. These passes publish only after the last statement succeeds.
 
-`DirectStatementProducts.w` lowers root statements. `GuardedReturns.w` joins
+`DirectStatementProducts.w` visits root statements in source order. Each
+callable tracks its own instruction count, including call transfers. The
+writer stages eleven buffers in 726,016 bytes. It publishes code, types,
+call destinations and frame widths only after the last root succeeds.
+`RootInstructions.w` binds one scalar expression for a declaration, return
+or assignment. A separate writer handles buffer operands.
+
+`GuardedReturns.w` joins
 a one-arm `if` to its single `return`. A bare Boolean takes one local and a
 comparison takes three. The child starts in the next local. Both branches
 skip the entire child, including the jump after its return. A call predicate
