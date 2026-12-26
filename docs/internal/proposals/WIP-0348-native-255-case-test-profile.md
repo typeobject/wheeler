@@ -46,9 +46,9 @@ The widened runtime arenas retain complete inputs:
 
 Every source-copy and declaration-blanking loop uses the complete physical bound.
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces the token-hash wrapper
-with exact source-word classification. Words longer than the thirteen-byte fixed
-vocabulary return zero before traversal. That bound limits neither identifiers
-nor comments, and long comments cannot exhaust a keyword loop.
+with exact source-word classification. The classifier returns zero before
+traversal for words longer than 15 bytes. Identifier and comment lengths
+stay independent of the keyword loop.
 
 ## Boundary evidence
 

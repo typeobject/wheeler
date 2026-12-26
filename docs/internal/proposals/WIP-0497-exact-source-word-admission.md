@@ -28,7 +28,7 @@ approve a compiler fixed point.
 
 ## Change
 
-`KeywordTokens.w` owns 70 shared keyword, type, intrinsic, and test-metadata
+`KeywordTokens.w` owns 71 shared keyword, type, intrinsic, and test-metadata
 codes. `BooleanTokens.w` keeps the two Boolean literal codes and their predicate.
 Each code has one owner. Existing values remain opaque identities, not evidence
 that arbitrary text is a keyword. The inventory includes `enum` for
@@ -37,7 +37,8 @@ Private copies and primitive-type magic numbers
 disappear. Keeping Boolean codes with their predicate preserves the native
 compiler suite's existing dependency graph. Shared member fronts add visibility,
 method-kind, presence-type, reserved-value, register, and circuit-proof words.
-The full vocabulary now has 72 spellings, including the two Boolean literals.
+The vocabulary has 73 spellings, including `setOutputLength` and the two
+Boolean literals.
 
 The declaration pass rejects unindexed fields before the next member's
 parameters or body instead of silently ending its constant prefix. It consumes
@@ -46,10 +47,10 @@ declaration-name publication. They do not validate every member front or body.
 
 `sourceWordCode` accepts a scanner-owned ASCII range and returns its exact code or
 zero. It checks length and source containment before reading. Sentinel-prefixed
-base-128 lanes retain eight and five ordered bytes without collisions or signed
+base-128 lanes hold eight and seven ordered bytes without collisions or signed
 overflow. Separate short and long tables keep lane matching distinct from range
-admission. Their artifacts remain inside the existing module buffer. This
-thirteen-byte vocabulary bound does not shorten identifiers or source leases.
+admission. Their artifacts fit the existing module buffer. The longest word,
+`setOutputLength`, takes 15 bytes. Identifier and source limits stay the same.
 
 `sourceTokenCode` checks both token-column windows before projecting the range.
 Unknown words, invalid windows, and non-ASCII candidates return zero without

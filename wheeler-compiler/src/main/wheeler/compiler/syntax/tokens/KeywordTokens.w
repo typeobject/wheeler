@@ -77,6 +77,8 @@ classical class KeywordTokens {
   public const long TOKEN_SET = 113762;
   /// Names the source-word code for intrinsic `setByte`.
   public const long TOKEN_SET_BYTE = 105063682186;
+  /// Names the source-word code for the `setOutputLength` host effect.
+  public const long TOKEN_SET_OUTPUT_LENGTH = 6599367851229792457;
   /// Names the source-word code for intrinsic `put`.
   public const long TOKEN_PUT = 111375;
   /// Names the source-word code for intrinsic `mapGet`.
