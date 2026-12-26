@@ -279,6 +279,8 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         layouts + "source/SourceAggregateProducts.w",
         layouts + "source/SourceAggregateSyntax.w",
         layouts + "source/projections/AggregateExpressionProjection.w",
+        layouts + "source/projections/AggregatePlaceholderPlacements.w",
+        layouts + "source/projections/PrimitivePlaceholderProjection.w",
         instructions + "AggregateConstructorTargets.w",
         instructions + "AggregateInstructionComposition.w",
         instructions + "AggregateInstructionProducts.w",
