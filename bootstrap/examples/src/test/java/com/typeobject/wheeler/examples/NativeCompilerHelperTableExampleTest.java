@@ -81,17 +81,39 @@ final class NativeCompilerHelperTableExampleTest {
   }
 
   @Test
+  void resolvesCallsAtBothEndsOfAFullTable() throws Exception {
+    // The first helper calls the last. The last calls the second. The name
+    // sort places all three at different positions from their function IDs.
+    String source = helperSource(23, Map.of("omega", "eta(value)", "eta", "alpha(value)"));
+    Program compiler = CompilerSources.minimalCompilerProgram();
+    VirtualMachine writer = nativeWriter(compiler, source);
+    CompilerMachineRunner.runWithoutRewindHistory(writer);
+
+    Program expected = new WheelerCompiler().compileLibraryModuleFiles(
+        Map.of("FullTable.w", source), "examples.two_helpers");
+    assertArrayEquals(new BytecodeWriter().write(expected), writer.hostOutput());
+
+    assertNoPublication(compiler, source.replace("return alpha(value);", "return missing(value);"));
+    assertNoPublication(compiler, source.replace("long eta(", "long omega("));
+  }
+
+  @Test
   void rejectsTwentyFourthEntrylessHelperBeforePublication() throws Exception {
     assertNoPublication(CompilerSources.minimalCompilerProgram(), helperSource(24));
   }
 
   private static String helperSource(int count) {
+    return helperSource(count, Map.of());
+  }
+
+  private static String helperSource(int count, Map<String, String> results) {
     StringBuilder members = new StringBuilder();
     for (int index = 0; index < count; index += 1) {
-      members.append("  public long ")
-          .append(HELPER_NAMES[index])
-          .append("(long value) {\n    return value;\n  }\n\n");
+      String name = HELPER_NAMES[index];
+      members.append("  public long ").append(name).append("(long value) {\n    return ")
+          .append(results.getOrDefault(name, "value")).append(";\n  }\n\n");
     }
+
     return twoHelperSource(members.toString());
   }
 }

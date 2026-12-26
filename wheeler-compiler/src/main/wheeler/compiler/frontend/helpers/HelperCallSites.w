@@ -104,12 +104,9 @@ classical class HelperCallSites {
     }
 
     boolean valid = callCount < MAX_SCALAR_HELPER_CALLS + 1;
-    long[64] targetStarts = freezeHelperCallColumn(targetStartWork);
-    long[64] targetLengths = freezeHelperCallColumn(targetLengthWork);
-    long[64] statements = freezeHelperCallColumn(statementWork);
-    drop(statementWork);
-    drop(targetLengthWork);
-    drop(targetStartWork);
+    long[64] targetStarts = freezeStatementColumn(targetStartWork);
+    long[64] targetLengths = freezeStatementColumn(targetLengthWork);
+    long[64] statements = freezeStatementColumn(statementWork);
     drop(arena);
     return new CallSites(targetStarts, targetLengths, statements, callCount, valid);
   }

@@ -67,7 +67,12 @@ import wheeler.compiler.verifier;
 import wheeler.lexer.scanner;
 
 classical class CompilerCore {
-  private const long COMPILER_PARSE_ARENA_BYTES = 99360;
+  // The entry reuses the statement table after each helper has moved its
+  // rows into the IR. The last two words hold the module name range.
+  private const long MAX_PROGRAM_RESOLUTION_STARTS = MAX_MINIMAL_STATEMENTS
+    + MAX_SCALAR_HELPER_PARAMETERS;
+  private const long COMPILER_PARSE_ARENA_BYTES = 3 * MAX_COMPILER_TOKENS * 8
+    + MAX_PROGRAM_RESOLUTION_STARTS * 8 + 16;
   private const long NO_INVERSE = 4294967295;
 
   /// The caller needs the final byte count and the start of the code section.

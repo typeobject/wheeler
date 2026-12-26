@@ -185,6 +185,11 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 - [x] `compileSourceModuleProductWithImports` compiles one complete primitive local class from local source and imported products.
 - [x] `compileCallableModuleProductWithImports` compiles counted primitive callable ranges.
 - [x] Borrowed intrinsic results can feed later typed comparison values. Scalar helper validation now admits every declaration with a concrete result local instead of maintaining a second incomplete declaration whitelist.
+- [x] The scalar helper parser, signature checks, statement columns, call resolver,
+  and library name writer fit 256 locals per function. The scanner and frame test
+  checks each physical owner. The full table test calls the last of 23 helpers
+  from the first and the second from the last. It compares the whole artifact
+  with stage 0 and rejects a missing target or a duplicate final name.
 - [x] `retainLocalFunctionProduct` excludes stub and compiler-added function suffixes.
 - [x] Imported call ranges, including qualified spelling, rewrite to `__wheeler_import_<product-row>` stub names. Any local use of the reserved prefix fails before output mutation.
 - [x] `SourceCallProducts.w` resolves unqualified direct dependency calls against packed callable rows and copied WIP-0045 name products. Local shadowing and complete ambiguity validation precede call-row publication. Dependency source is not an argument.

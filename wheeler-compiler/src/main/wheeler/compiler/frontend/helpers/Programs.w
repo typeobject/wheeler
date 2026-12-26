@@ -1,4 +1,4 @@
-//! Builds and validates bounded helper and entry statement sequences.
+//! Checks a single helper and its entry against the same result convention.
 
 module wheeler.compiler.helper_programs;
 
@@ -7,9 +7,9 @@ import wheeler.compiler.call_argument_sources;
 import wheeler.compiler.call_forms;
 import wheeler.compiler.class_layouts;
 import wheeler.compiler.compiler_program_limits;
-import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.helper_abi;
 import wheeler.compiler.helper_calls;
+import wheeler.compiler.helper_parameter_types;
 import wheeler.compiler.helper_signatures;
 import wheeler.compiler.ir;
 import wheeler.compiler.local_opcodes;
@@ -25,8 +25,6 @@ import wheeler.compiler.resolved_statements;
 import wheeler.compiler.sequences;
 import wheeler.compiler.signed_return_statements;
 import wheeler.compiler.statement_kinds;
-import wheeler.compiler.statement_opcodes;
-import wheeler.compiler.tokens;
 import wheeler.compiler.two_argument_call_kinds;
 import wheeler.compiler.wide_local_calls;
 
@@ -34,6 +32,13 @@ classical class HelperPrograms {
   private const long LOGICAL_ASSERTION_LOCALS = 3;
   private const long COMPUTED_PRELUDE_RESULT_OFFSET = 3;
   private const long COMPUTED_PRELUDE_LOCAL_WIDTH = 4;
+
+  /// A valid body owns its statements and the index of any result-slot operation.
+  public record CheckedHelper(HelperBody body, boolean valid) {}
+
+  /// The forward calls and their inverses surround the ordinary statements.
+  /// A negative statement count marks an invalid entry.
+  public record HelperEntry(long count, long calls, long beforeReverse, boolean library) {}
 
   private boolean signedResultSlotCall(long opcode) {
     if (opcode == STATEMENT_LOCAL_CALL_NAMED) {
@@ -55,7 +60,11 @@ classical class HelperPrograms {
     return twoArgumentSignedResultCall(opcode);
   }
 
-  private boolean resultStatement(long opcode) {
+  private boolean booleanResultStatement(long opcode) {
+    if (opcode == STATEMENT_RETURN_BOOLEAN) {
+      return true;
+    }
+
     if (opcode == STATEMENT_RETURN_BOOLEAN_NOT_NAMED) {
       return true;
     }
@@ -64,23 +73,11 @@ classical class HelperPrograms {
       return true;
     }
 
-    if (opcode == STATEMENT_RETURN_BOOLEAN) {
-      return true;
-    }
-
-    if (opcode == STATEMENT_RETURN_LONG) {
-      return true;
-    }
-
     if (resolvedLocalReturn(opcode)) {
-      return true;
+      return resolvedSignedLocalReturn(opcode) == false;
     }
 
-    if (returnLocalBinaryStatement(opcode)) {
-      return true;
-    }
-
-    return returnLocalPairStatement(opcode);
+    return false;
   }
 
   private boolean signedResultStatement(long opcode) {
@@ -99,61 +96,108 @@ classical class HelperPrograms {
     return returnLocalPairStatement(opcode);
   }
 
-  private long resultSlotComputedPreludeIndex(StatementSequence sequence, long parameterCount) {
-    if (1 < sequence.count) {} else {
-      return -1;
+  private boolean ordinaryBodyValid(StatementSequence sequence, long kind) {
+    // Only the last statement may return a value. Void helpers have no
+    // result, so their entire body goes through the same prelude check.
+    long prelude = sequence.count;
+    if (HELPER_REVERSIBLE < kind) {
+      if (prelude == 0) {
+        return false;
+      }
+
+      prelude -= 1;
     }
 
+    long index = 0;
+    while (index < prelude) limit MAX_MINIMAL_STATEMENTS {
+      long opcode = sequence.opcodes[index];
+      if (signedResultStatement(opcode)) {
+        return false;
+      }
+
+      if (booleanResultStatement(opcode)) {
+        return false;
+      }
+
+      index += 1;
+    }
+
+    if (kind == HELPER_VOID) {
+      return true;
+    }
+
+    if (kind == HELPER_REVERSIBLE) {
+      return reversibleSequenceValid(sequence);
+    }
+
+    long result = sequence.opcodes[prelude];
+    if (booleanResultHelper(kind)) {
+      return booleanResultStatement(result);
+    }
+
+    if (kind == HELPER_SIGNED_TWO) {
+      if (0 < prelude) {
+        return resolvedSignedLocalReturn(result);
+      }
+
+      if (returnLocalPairStatement(result)) {
+        return true;
+      }
+
+      return returnLocalBinaryStatement(result);
+    }
+
+    return signedResultStatement(result);
+  }
+
+  private boolean parameterSource(long source, long count) {
+    if (source < 0) {
+      return false;
+    }
+
+    return source < count;
+  }
+
+  private long computedResult(StatementSequence sequence, long parameterCount) {
     long resultIndex = sequence.count - 1;
     long returnOpcode = sequence.opcodes[resultIndex];
-    if (resolvedSignedLocalReturn(returnOpcode)) {} else {
+    if (resolvedSignedLocalReturn(returnOpcode) == false) {
       return -1;
     }
 
-    long targetOffset = resolvedLocalReturnSource(returnOpcode) - parameterCount
+    // Each binary declaration consumes four logical locals. Only the last
+    // local in each group names a value the final return can select.
+    long offset = resolvedLocalReturnSource(returnOpcode) - parameterCount
       - COMPUTED_PRELUDE_RESULT_OFFSET;
-    if (-1 < targetOffset) {} else {
+    if (offset < 0) {
       return -1;
     }
 
-    if (targetOffset % COMPUTED_PRELUDE_LOCAL_WIDTH == 0) {} else {
+    if (offset % COMPUTED_PRELUDE_LOCAL_WIDTH == 0) {} else {
       return -1;
     }
 
-    long target = targetOffset / COMPUTED_PRELUDE_LOCAL_WIDTH;
+    long target = offset / COMPUTED_PRELUDE_LOCAL_WIDTH;
     if (target < resultIndex) {} else {
       return -1;
     }
 
     long statement = 0;
     while (statement < resultIndex) limit MAX_MINIMAL_STATEMENTS {
-      long binaryOpcode = sequence.opcodes[statement];
-      long leftSource = -1;
-      if (resolvedLocalLongBinary(binaryOpcode)) {
-        leftSource = resolvedLocalLongBinarySource(binaryOpcode);
+      long opcode = sequence.opcodes[statement];
+      long left = -1;
+      if (resolvedLocalLongBinary(opcode)) {
+        left = resolvedLocalLongBinarySource(opcode);
       }
 
-      if (resolvedLocalLongPair(binaryOpcode)) {
-        leftSource = resolvedLocalLongPairSource(binaryOpcode);
-        long rightSource = sequence.operands[statement];
-        if (-1 < rightSource) {} else {
-          return -1;
-        }
-
-        if (rightSource < parameterCount) {} else {
-          return -1;
-        }
-      } else {
-        if (resolvedLocalLongBinary(binaryOpcode)) {} else {
+      if (resolvedLocalLongPair(opcode)) {
+        left = resolvedLocalLongPairSource(opcode);
+        if (parameterSource(sequence.operands[statement], parameterCount) == false) {
           return -1;
         }
       }
 
-      if (-1 < leftSource) {} else {
-        return -1;
-      }
-
-      if (leftSource < parameterCount) {} else {
+      if (parameterSource(left, parameterCount) == false) {
         return -1;
       }
 
@@ -161,6 +205,96 @@ classical class HelperPrograms {
     }
 
     return target;
+  }
+
+  private long resultStatement(StatementSequence sequence, long kind, long parameterCount) {
+    if (resultSlotHelper(kind) == false) {
+      if (ordinaryBodyValid(sequence, kind)) {
+        return 0;
+      }
+
+      return -1;
+    }
+
+    if (sequence.count == 0) {
+      return -1;
+    }
+
+    if (1 < sequence.count) {
+      return computedResult(sequence, parameterCount);
+    }
+
+    long opcode = sequence.opcodes[0];
+    if (opcode == STATEMENT_RETURN_LONG) {
+      return 0;
+    }
+
+    if (resolvedSignedLocalReturn(opcode)) {
+      if (parameterSource(resolvedLocalReturnSource(opcode), parameterCount)) {
+        return 0;
+      }
+    }
+
+    if (parameterSource(sequence.secondaryOperands[0], parameterCount)) {
+      if (returnLocalBinaryStatement(opcode)) {
+        return 0;
+      }
+
+      if (returnLocalPairStatement(opcode)) {
+        if (parameterSource(sequence.operands[0], parameterCount)) {
+          return 0;
+        }
+      }
+    }
+
+    return -1;
+  }
+
+  /// Save the resolved helper before the entry reuses its statement table.
+  public CheckedHelper checkHelperBody(
+    borrow utf8 source,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words starts,
+    long count,
+    long nameToken,
+    long kind,
+    HelperParameters parameters
+  ) {
+    prependParameters(parameters, starts, count);
+    StatementSequence sequence = parseStatementSequence(
+      source,
+      tokenStarts,
+      tokenLengths,
+      starts,
+      count
+    );
+    if (sequence.valid == false) {
+      return new CheckedHelper(emptyHelperBody(), false);
+    }
+
+    long result = resultStatement(sequence, kind, parameters.count);
+    if (result < 0) {
+      return new CheckedHelper(emptyHelperBody(), false);
+    }
+
+    HelperBody body = new HelperBody(
+      new SourceRange(tokenStarts[nameToken], tokenLengths[nameToken]),
+      sequence.opcodes,
+      sequence.operands,
+      sequence.secondaryOperands,
+      kind,
+      parameters.count,
+      parameters.types,
+      sequence.count,
+      result,
+      emptyHelperCallOffsets(),
+      emptyHelperCallOffsets(),
+      emptyHelperCallIdentities(),
+      emptyHelperCallIdentities(),
+      0
+    );
+    return new CheckedHelper(body, true);
   }
 
   private boolean resultSlotSourceDeclared(
@@ -173,12 +307,10 @@ classical class HelperPrograms {
     while (prior < statement) limit MAX_MINIMAL_STATEMENTS {
       long opcode = sequence.opcodes[prior];
       if (signedResultSlotCall(opcode)) {
-        long callLocals = statementLocalCount(opcode);
-        if (source == logicalBase + callLocals - 1) {
+        logicalBase += statementLocalCount(opcode);
+        if (source == logicalBase - 1) {
           return true;
         }
-
-        logicalBase += callLocals;
       } else {
         logicalBase += LOGICAL_ASSERTION_LOCALS;
       }
@@ -195,18 +327,15 @@ classical class HelperPrograms {
     while (statement < sequence.count) limit MAX_MINIMAL_STATEMENTS {
       long opcode = sequence.opcodes[statement];
       if (signedResultSlotCall(opcode)) {
-        if (oneArgumentCallNamed(opcode)) {
-          if (
-            resultSlotSourceDeclared(sequence, statement, sequence.operands[statement])
-          ) {} else {
-            return false;
-          }
+        boolean firstNamed = oneArgumentCallNamed(opcode);
+        if (twoArgumentCallFirstNamed(opcode)) {
+          firstNamed = true;
         }
 
-        if (twoArgumentCallFirstNamed(opcode)) {
+        if (firstNamed) {
           if (
-            resultSlotSourceDeclared(sequence, statement, sequence.operands[statement])
-          ) {} else {
+            resultSlotSourceDeclared(sequence, statement, sequence.operands[statement]) == false
+          ) {
             return false;
           }
         }
@@ -214,7 +343,8 @@ classical class HelperPrograms {
         if (twoArgumentCallSecondNamed(opcode)) {
           if (
             resultSlotSourceDeclared(sequence, statement, sequence.secondaryOperands[statement])
-          ) {} else {
+              == false
+          ) {
             return false;
           }
         }
@@ -229,7 +359,7 @@ classical class HelperPrograms {
               sequence.secondaryOperands[statement],
               argument
             );
-            if (resultSlotSourceDeclared(sequence, statement, callSource)) {} else {
+            if (resultSlotSourceDeclared(sequence, statement, callSource) == false) {
               return false;
             }
 
@@ -241,21 +371,21 @@ classical class HelperPrograms {
       } else {
         if (resolvedLocalLongAssertion(opcode)) {
           long source = opcode - STATEMENT_ASSERT_LOCAL_LONG_BASE;
-          if (resultSlotSourceDeclared(sequence, statement, source)) {} else {
+          if (resultSlotSourceDeclared(sequence, statement, source) == false) {
             return false;
           }
         } else {
-          if (resolvedLocalPairAssertionSigned(opcode)) {} else {
+          if (resolvedLocalPairAssertionSigned(opcode) == false) {
             return false;
           }
 
           long left = resolvedLocalPairAssertionSource(opcode);
           long right = sequence.operands[statement];
-          if (resultSlotSourceDeclared(sequence, statement, left)) {} else {
+          if (resultSlotSourceDeclared(sequence, statement, left) == false) {
             return false;
           }
 
-          if (resultSlotSourceDeclared(sequence, statement, right)) {} else {
+          if (resultSlotSourceDeclared(sequence, statement, right) == false) {
             return false;
           }
         }
@@ -288,25 +418,44 @@ classical class HelperPrograms {
     return true;
   }
 
-  /// Builds one typed helper and entry program after bounded structural parsing.
+  /// Builds one program after both the helper and the entry have passed checks.
   public MinimalProgramResult helperProgram(
     borrow utf8 source,
     borrow mut words tokenStarts,
     borrow mut words tokenLengths,
+    borrow mut words starts,
     ClassLayout layout,
-    long nameToken,
-    long helperKind,
+    HelperBody helper,
     long proofToken,
-    long proofCount,
-    long entryStatement,
-    long helperCallCount,
-    long preReverseStatement,
-    long resultEntryCount,
-    borrow mut words helperStarts,
-    long helperStatementCount,
-    boolean library
+    HelperEntry entry
   ) {
-    SourceRange name = new SourceRange(tokenStarts[2], tokenLengths[2]);
+    if (entry.count < 0) {
+      return new MinimalProgramResult.Error(0);
+    }
+
+    StatementSequence statements = parseStatementSequence(
+      source,
+      tokenStarts,
+      tokenLengths,
+      starts,
+      entry.count
+    );
+    if (statements.valid == false) {
+      return new MinimalProgramResult.Error(0);
+    }
+
+    if (HELPER_REVERSIBLE < helper.kind) {
+      if (entryCallsMatchHelper(statements, helper.kind) == false) {
+        return new MinimalProgramResult.Error(0);
+      }
+    }
+
+    if (resultSlotHelper(helper.kind)) {
+      if (resultSlotEntryValid(statements) == false) {
+        return new MinimalProgramResult.Error(0);
+      }
+    }
+
     SourceRange global = new SourceRange(0, 0);
     if (layout.globalCount == 1) {
       global = new SourceRange(
@@ -315,337 +464,33 @@ classical class HelperPrograms {
       );
     }
 
-    SourceRange helper = new SourceRange(tokenStarts[nameToken], tokenLengths[nameToken]);
+    long proofCount = 0;
     SourceRange proof = new SourceRange(0, 0);
-    if (proofCount == 1) {
+    if (-1 < proofToken) {
+      proofCount = 1;
       proof = new SourceRange(tokenStarts[proofToken], tokenLengths[proofToken]);
     }
 
-    long parameterCount = parameterCountForHelper(helperKind);
-
-    if (0 < parameterCount) {
-      long shifted = helperStatementCount;
-      while (0 < shifted) limit MAX_MINIMAL_STATEMENTS {
-        set(helperStarts, shifted + parameterCount - 1, helperStarts[shifted - 1]);
-        shifted -= 1;
-      }
-
-      long firstParameterMarker = 0 - (nameToken + 3);
-      boolean booleanParameters = booleanParameterHelper(helperKind);
-
-      if (booleanParameters) {
-        firstParameterMarker -= BOOLEAN_PARAMETER_TOKEN_BIAS;
-      }
-
-      set(helperStarts, 0, firstParameterMarker);
-      if (parameterCount == 2) {
-        long secondParameterMarker = 0 - (nameToken + 6);
-        if (booleanParameters) {
-          secondParameterMarker -= BOOLEAN_PARAMETER_TOKEN_BIAS;
-        }
-
-        set(helperStarts, 1, secondParameterMarker);
-      }
-    }
-
-    StatementSequence helperSequence = parseStatementSequence(
-      source,
-      tokenStarts,
-      tokenLengths,
-      helperStarts,
-      helperStatementCount
-    );
-    if (helperSequence.valid == false) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (helperKind == HELPER_SIGNED) {
-      if (0 < helperSequence.count) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long resultIndex = helperSequence.count - 1;
-      long resultOpcode = helperSequence.opcodes[resultIndex];
-      if (signedResultStatement(resultOpcode) == false) {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long preludeStatement = 0;
-      while (preludeStatement < resultIndex) limit MAX_MINIMAL_STATEMENTS {
-        if (resultStatement(helperSequence.opcodes[preludeStatement])) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        preludeStatement += 1;
-      }
-    }
-
-    boolean booleanHelper = booleanResultHelper(helperKind);
-
-    if (booleanHelper) {
-      if (0 < helperSequence.count) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long booleanResultIndex = helperSequence.count - 1;
-      long booleanResultOpcode = helperSequence.opcodes[booleanResultIndex];
-      boolean supportedBooleanResult = booleanResultOpcode == STATEMENT_RETURN_BOOLEAN;
-      if (booleanResultOpcode == STATEMENT_RETURN_BOOLEAN_NOT_NAMED) {
-        supportedBooleanResult = true;
-      }
-
-      if (returnComparisonStatement(booleanResultOpcode)) {
-        supportedBooleanResult = true;
-      }
-
-      if (resolvedLocalReturn(booleanResultOpcode)) {
-        if (resolvedSignedLocalReturn(booleanResultOpcode) == false) {
-          supportedBooleanResult = true;
-        }
-      }
-
-      if (supportedBooleanResult == false) {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long booleanPreludeStatement = 0;
-      while (booleanPreludeStatement < booleanResultIndex) limit MAX_MINIMAL_STATEMENTS {
-        if (resultStatement(helperSequence.opcodes[booleanPreludeStatement])) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        booleanPreludeStatement += 1;
-      }
-    }
-
-    if (helperKind == HELPER_SIGNED_ONE) {
-      if (0 < helperSequence.count) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long parameterResultIndex = helperSequence.count - 1;
-      if (signedResultStatement(helperSequence.opcodes[parameterResultIndex])) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long parameterPreludeStatement = 0;
-      while (parameterPreludeStatement < parameterResultIndex) limit MAX_MINIMAL_STATEMENTS {
-        if (resultStatement(helperSequence.opcodes[parameterPreludeStatement])) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        parameterPreludeStatement += 1;
-      }
-    }
-
-    if (helperKind == HELPER_SIGNED_TWO) {
-      if (0 < helperSequence.count) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      long pairResultIndex = helperSequence.count - 1;
-      if (helperSequence.count == 1) {
-        boolean supportedPairReturn = returnLocalPairStatement(
-          helperSequence.opcodes[pairResultIndex]
-        );
-        if (returnLocalBinaryStatement(helperSequence.opcodes[pairResultIndex])) {
-          supportedPairReturn = true;
-        }
-
-        if (supportedPairReturn == false) {
-          return new MinimalProgramResult.Error(0);
-        }
-      } else {
-        if (resolvedSignedLocalReturn(helperSequence.opcodes[pairResultIndex])) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-      }
-
-      long pairPreludeStatement = 0;
-      while (pairPreludeStatement < pairResultIndex) limit MAX_MINIMAL_STATEMENTS {
-        if (resultStatement(helperSequence.opcodes[pairPreludeStatement])) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        pairPreludeStatement += 1;
-      }
-    }
-
-    if (helperKind < HELPER_SIGNED) {
-      long helperStatement = 0;
-      while (helperStatement < helperSequence.count) limit MAX_MINIMAL_STATEMENTS {
-        if (resultStatement(helperSequence.opcodes[helperStatement])) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        helperStatement += 1;
-      }
-    }
-
-    if (helperKind == HELPER_REVERSIBLE) {
-      if (reversibleSequenceValid(helperSequence) == false) {
-        return new MinimalProgramResult.Error(0);
-      }
-    }
-
-    long helperResultStatement = 0;
-    if (resultSlotHelper(helperKind)) {
-      long computedPreludeIndex = resultSlotComputedPreludeIndex(helperSequence, parameterCount);
-      boolean computedPrelude = -1 < computedPreludeIndex;
-      if (helperSequence.count == 1) {} else {
-        if (computedPrelude) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-      }
-
-      if (computedPrelude) {
-        helperResultStatement = computedPreludeIndex;
-      }
-
-      long slotResultOpcode = helperSequence.opcodes[helperResultStatement];
-      boolean supportedSlotResult = slotResultOpcode == STATEMENT_RETURN_LONG;
-      if (computedPrelude) {
-        supportedSlotResult = true;
-      }
-
-      if (resolvedSignedLocalReturn(slotResultOpcode)) {
-        long slotResultSource = resolvedLocalReturnSource(slotResultOpcode);
-        if (slotResultSource < parameterCount) {
-          supportedSlotResult = true;
-        }
-      }
-
-      if (returnLocalBinaryStatement(slotResultOpcode)) {
-        long binarySource = helperSequence.secondaryOperands[0];
-        if (-1 < binarySource) {
-          if (binarySource < parameterCount) {
-            supportedSlotResult = true;
-          }
-        }
-      }
-
-      if (returnLocalPairStatement(slotResultOpcode)) {
-        long leftSource = helperSequence.secondaryOperands[0];
-        long rightSource = helperSequence.operands[0];
-        if (-1 < leftSource) {
-          if (leftSource < parameterCount) {
-            if (-1 < rightSource) {
-              if (rightSource < parameterCount) {
-                supportedSlotResult = true;
-              }
-            }
-          }
-        }
-      }
-
-      if (supportedSlotResult) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-    }
-
-    long entryCount = 0;
-    long preReverseCount = 0;
-    if (0 < resultEntryCount) {
-      while (entryCount < resultEntryCount) limit MAX_MINIMAL_STATEMENTS {
-        set(helperStarts, entryCount, helperStarts[MAX_HELPER_RESOLUTION_STARTS + entryCount]);
-        entryCount += 1;
-      }
-    } else {
-      if (-1 < preReverseStatement) {
-        set(helperStarts, entryCount, preReverseStatement);
-        entryCount += 1;
-        if (helperKind == HELPER_REVERSIBLE) {
-          preReverseCount = 1;
-        }
-      }
-
-      if (-1 < entryStatement) {
-        set(helperStarts, entryCount, entryStatement);
-        entryCount += 1;
-      }
-    }
-
-    StatementSequence entrySequence = parseStatementSequence(
-      source,
-      tokenStarts,
-      tokenLengths,
-      helperStarts,
-      entryCount
-    );
-    if (entrySequence.valid == false) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (HELPER_REVERSIBLE < helperKind) {
-      if (entryCallsMatchHelper(entrySequence, helperKind) == false) {
-        return new MinimalProgramResult.Error(0);
-      }
-    }
-
-    if (resultSlotHelper(helperKind)) {
-      if (resultSlotEntryValid(entrySequence)) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-    }
-
     MinimalProgram program = new MinimalProgram(
-      name,
+      new SourceRange(tokenStarts[2], tokenLengths[2]),
       global,
       layout.globalCount,
       layout.initialValue,
-      entrySequence.count,
-      entrySequence.opcodes,
-      entrySequence.operands,
-      entrySequence.secondaryOperands,
+      statements.count,
+      statements.opcodes,
+      statements.operands,
+      statements.secondaryOperands,
       emptyHelperCallIdentities(),
       emptyHelperCallIdentities(),
       0,
       1,
-      new HelperBody(
-        helper,
-        helperSequence.opcodes,
-        helperSequence.operands,
-        helperSequence.secondaryOperands,
-        helperKind,
-        parameterCount,
-        scalarHelperParameterTypes(helperKind, parameterCount),
-        helperSequence.count,
-        helperResultStatement,
-        emptyHelperCallOffsets(),
-        emptyHelperCallOffsets(),
-        emptyHelperCallIdentities(),
-        emptyHelperCallIdentities(),
-        0
-      ),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
-      emptyHelperBody(),
+      new HelperList.More(helper, new HelperList.Empty()),
       proof,
       proofCount,
-      helperCallCount,
-      preReverseCount,
-      library
+      entry.calls,
+      entry.beforeReverse,
+      entry.library
     );
     return new MinimalProgramResult.Value(program);
   }
-
 }

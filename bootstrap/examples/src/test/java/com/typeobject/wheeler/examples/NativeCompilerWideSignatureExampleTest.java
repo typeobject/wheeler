@@ -167,5 +167,7 @@ final class NativeCompilerWideSignatureExampleTest {
     NativeCompilerSelfSourceExampleTest.assertNoPublication(
         compiler,
         source.replace("long fifteenth,\n    long value", "long fifteenth,\n    long first"));
+    NativeCompilerSelfSourceExampleTest.assertNoPublication(
+        compiler, source.replace("long sixteenth\n", "long sixteenth, long extra\n"));
   }
 }
