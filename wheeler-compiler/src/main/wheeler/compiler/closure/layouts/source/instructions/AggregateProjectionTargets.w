@@ -13,7 +13,16 @@ classical class AggregateProjectionTargets {
   private const long MAX_OPERATIONS = 256;
   private const long TARGET_ROWS = 4 * MAX_OPERATIONS;
 
-  private boolean bindField(
+  /// The descriptor table needs the absolute member row. The instruction
+  /// addresses that same field relative to its record or variant arm.
+  public record ProjectionField(long member, long ordinal) {}
+
+  private ProjectionField missing() {
+    return new ProjectionField(-1, -1);
+  }
+
+  /// Selects a field inside a checked owner for both projection and indexing.
+  public ProjectionField aggregateProjectionField(
     borrow utf8 source,
     long operation,
     borrow mut words operations,
@@ -23,17 +32,14 @@ classical class AggregateProjectionTargets {
     long caseCount,
     borrow mut words cases,
     long memberCount,
-    borrow mut words members,
-    borrow mut words targets
+    borrow mut words members
   ) {
     long arm = -1;
     long first = aggregates[320 + owner];
     long count = aggregates[384 + owner];
-    if (aggregates[owner] == 1) {
-      set(targets, operation, OPCODE_RECORD_GET);
-    } else {
+    if (aggregates[owner] != 1) {
       if (aggregates[owner] != 4) {
-        return false;
+        return missing();
       }
 
       // A variant uses relative tags in instructions and absolute case
@@ -41,26 +47,24 @@ classical class AggregateProjectionTargets {
       long base = aggregates[192 + owner];
       long size = aggregates[256 + owner];
       if (aggregateWindow(base, size, caseCount) == false) {
-        return false;
+        return missing();
       }
 
       if (aggregateWindow(tag, 1, size) == false) {
-        return false;
+        return missing();
       }
 
       arm = base + tag;
       if (cases[arm] != owner) {
-        return false;
+        return missing();
       }
 
       first = cases[384 + arm];
       count = cases[512 + arm];
-      set(targets, operation, OPCODE_VARIANT_GET);
-      set(targets, 512 + operation, tag);
     }
 
     if (aggregateWindow(first, count, memberCount) == false) {
-      return false;
+      return missing();
     }
 
     long field = aggregateNameRow(
@@ -74,19 +78,18 @@ classical class AggregateProjectionTargets {
       count
     );
     if (field < 0) {
-      return false;
+      return missing();
     }
 
     if (members[field] != owner) {
-      return false;
+      return missing();
     }
 
     if (members[256 + field] != arm) {
-      return false;
+      return missing();
     }
 
-    set(targets, 768 + operation, field - first);
-    return true;
+    return new ProjectionField(field, field - first);
   }
 
   private boolean bindIndex(long operation, long kind, borrow mut words targets) {
@@ -158,7 +161,7 @@ classical class AggregateProjectionTargets {
 
         set(targets, 256 + row, owner);
         if (kind == 3) {
-          valid = bindField(
+          ProjectionField field = aggregateProjectionField(
             source,
             row,
             operationRows,
@@ -168,9 +171,16 @@ classical class AggregateProjectionTargets {
             caseCount,
             caseRows,
             memberCount,
-            memberRows,
-            targets
+            memberRows
           );
+          valid = -1 < field.member;
+          set(targets, 768 + row, field.ordinal);
+          if (aggregateRows[owner] == 1) {
+            set(targets, row, OPCODE_RECORD_GET);
+          } else {
+            set(targets, row, OPCODE_VARIANT_GET);
+            set(targets, 512 + row, ownerCaseRows[row]);
+          }
         } else {
           valid = bindIndex(row, aggregateRows[owner], targets);
         }

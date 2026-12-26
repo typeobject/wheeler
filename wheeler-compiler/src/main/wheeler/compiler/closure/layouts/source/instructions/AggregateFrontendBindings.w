@@ -1,12 +1,12 @@
-//! Joins aggregate source ranges to bounded primitive-frontend value products.
+//! Joins original aggregate ranges to frontend values before instruction placement.
 
 module wheeler.compiler.closure.aggregate_frontend_bindings;
 
-import wheeler.lexer.scanner;
+import wheeler.compiler.closure.aggregate_expression_temporaries;
+import wheeler.compiler.closure.source_aggregate_syntax;
 
 classical class AggregateFrontendBindings {
   private const long ARGUMENT_ROWS = 4096;
-  private const long LOCAL_ROWS = 256;
   private const long MAX_ARGUMENTS = 1024;
   private const long MAX_FUNCTIONS = 64;
   private const long MAX_LOCALS = 256;
@@ -21,44 +21,293 @@ classical class AggregateFrontendBindings {
   /// Reports whether every operation and argument joined one frontend value.
   public record AggregateFrontendBindingPlan(boolean valid) {}
 
-  private boolean equalRange(
-    borrow utf8 source,
-    long leftStart,
-    long leftLength,
-    long rightStart,
-    long rightLength
-  ) {
-    if (leftLength != rightLength) {
+  private boolean index(long row, long count) {
+    if (row < 0) {
       return false;
     }
 
-    long offset = 0;
-    while (offset < leftLength) limit 256 {
-      long left = utf8Scalar(source, leftStart + offset);
-      if (left != utf8Scalar(source, rightStart + offset)) {
+    return row < count;
+  }
+
+  private boolean rangeValid(borrow utf8 source, long start, long length) {
+    if (length < 1) {
+      return false;
+    }
+
+    return aggregateWindow(start, length, bufferLength(source));
+  }
+
+  private boolean validValues(borrow utf8 source, long count, borrow mut words rows) {
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (index(rows[row], MAX_FUNCTIONS) == false) {
         return false;
       }
 
-      offset += utf8Width(source, leftStart + offset);
+      if (index(rows[3072 + row], MAX_LOCALS) == false) {
+        return false;
+      }
+
+      if (rows[4096 + row] < 0) {
+        return false;
+      }
+
+      // A temporary can have an empty name. Its definition below must
+      // still cover the entire expression used by its consumer.
+      if (
+        aggregateWindow(rows[1024 + row], rows[2048 + row], bufferLength(source)) == false
+      ) {
+        return false;
+      }
+
+      if (rangeValid(source, rows[5120 + row], rows[6144 + row]) == false) {
+        return false;
+      }
+
+      row += 1;
     }
 
     return true;
   }
 
-  private boolean rangeValid(borrow utf8 source, long start, long length) {
-    if (start < 0) {
-      return false;
+  private boolean validStatements(borrow utf8 source, long count, borrow mut words rows) {
+    long row = 0;
+    while (row < count) limit MAX_STATEMENTS {
+      if (index(rows[row], MAX_FUNCTIONS) == false) {
+        return false;
+      }
+
+      if (index(rows[4096 + row], 2) == false) {
+        return false;
+      }
+
+      if (rows[8192 + row] < 0) {
+        return false;
+      }
+
+      if (rows[12288 + row] < 0) {
+        return false;
+      }
+
+      if (rangeValid(source, rows[16384 + row], rows[20480 + row]) == false) {
+        return false;
+      }
+
+      row += 1;
     }
 
-    if (length < 1) {
-      return false;
+    return true;
+  }
+
+  // A nested expression already has a local at its exact range. Only an
+  // ordinary name needs a search through the visible definitions. A tie
+  // stays ambiguous until a later definition hides both candidates.
+  private long resolve(
+    borrow utf8 source,
+    long start,
+    long length,
+    long function,
+    long ordinal,
+    long count,
+    borrow mut words values
+  ) {
+    if (rangeValid(source, start, length) == false) {
+      return -1;
     }
 
-    if (bufferLength(source) < start) {
-      return false;
+    long exact = aggregateDefinitionRow(count, values, function, start, length);
+    if (exact == -2) {
+      return -1;
     }
 
-    return length < bufferLength(source) - start + 1;
+    if (-1 < exact) {
+      if (ordinal < values[4096 + exact]) {
+        return -1;
+      }
+
+      return values[3072 + exact];
+    }
+
+    if (256 < length) {
+      return -1;
+    }
+
+    long local = -1;
+    long latest = -1;
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      long definition = values[4096 + row];
+      if (values[row] == function) {
+        if ((ordinal < definition) == false) {
+          if (
+            sameRange(source, start, length, values[1024 + row], values[2048 + row])
+          ) {
+            if (definition == latest) {
+              local = -1;
+            }
+
+            if (latest < definition) {
+              local = values[3072 + row];
+              latest = definition;
+            }
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return local;
+  }
+
+  private boolean stageOperations(
+    borrow utf8 source,
+    long count,
+    borrow mut words rows,
+    long valueCount,
+    borrow mut words values,
+    long statementCount,
+    borrow mut words statements,
+    borrow mut words destinations,
+    borrow mut words owners,
+    borrow mut words placements
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long kind = rows[row];
+      if (aggregateOperationKind(kind) == false) {
+        return false;
+      }
+
+      long start = rows[1280 + row];
+      long length = rows[1536 + row];
+      long statement = aggregateContainingStatement(statementCount, statements, start, length);
+      if (statement < 0) {
+        return false;
+      }
+
+      long result = aggregateDefinitionRow(valueCount, values, -1, start, length);
+      if (result < 0) {
+        return false;
+      }
+
+      // The destination determines the function. The statement identifies
+      // the source ordinal now and the instruction splice at publication.
+      long function = values[result];
+      long owner = -1;
+      if (2 < kind) {
+        if (kind < 5) {
+          long first = rows[256 + row];
+          long size = rows[512 + row];
+          if (first != start) {
+            return false;
+          }
+
+          if (length - 1 < size) {
+            return false;
+          }
+
+          owner = resolve(
+            source,
+            first,
+            size,
+            function,
+            statements[8192 + statement],
+            valueCount,
+            values
+          );
+          if (owner < 0) {
+            return false;
+          }
+        }
+      }
+
+      set(destinations, row, values[3072 + result]);
+      set(owners, row, owner);
+      set(placements, row, function);
+      set(placements, 256 + row, statements[4096 + statement]);
+      set(placements, 512 + row, statement);
+      row += 1;
+    }
+
+    return true;
+  }
+
+  private boolean stageArguments(
+    borrow utf8 source,
+    long count,
+    borrow mut words arguments,
+    long operationCount,
+    borrow mut words operations,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words statements,
+    borrow mut words placements,
+    borrow mut words locals
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_ARGUMENTS {
+      long operation = arguments[row];
+      if (index(operation, operationCount) == false) {
+        return false;
+      }
+
+      // A valid name elsewhere in the source cannot fill a detached
+      // argument row. The enclosing operation already fits its statement.
+      long start = arguments[2048 + row];
+      long length = arguments[3072 + row];
+      long first = operations[1280 + operation];
+      if (start < first + 1) {
+        return false;
+      }
+
+      if (
+        aggregateWindow(start - first, length, operations[1536 + operation]) == false
+      ) {
+        return false;
+      }
+
+      long statement = placements[512 + operation];
+      long local = resolve(
+        source,
+        start,
+        length,
+        placements[operation],
+        statements[8192 + statement],
+        valueCount,
+        values
+      );
+      if (local < 0) {
+        return false;
+      }
+
+      set(locals, row, local);
+      row += 1;
+    }
+
+    return true;
+  }
+
+  private void publish(
+    long count,
+    borrow mut words statements,
+    borrow mut words destinations,
+    borrow mut words owners,
+    borrow mut words placements,
+    borrow mut words destinationLocals,
+    borrow mut words ownerLocals,
+    borrow mut words placementRows
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long statement = placements[512 + row];
+      set(destinationLocals, row, destinations[row]);
+      set(ownerLocals, row, owners[row]);
+      set(placementRows, row, placements[row]);
+      set(placementRows, 256 + row, placements[256 + row]);
+      set(placementRows, 512 + row, statements[12288 + statement]);
+      row += 1;
+    }
   }
 
   /// Publishes destination, owner, argument, and splice rows after complete validation.
@@ -89,383 +338,75 @@ classical class AggregateFrontendBindings {
     assert(-1 < statementCount);
     assert(statementCount < MAX_STATEMENTS + 1);
     assert(bufferLength(statementRows) == STATEMENT_ROWS);
-    assert(bufferLength(destinationLocals) == LOCAL_ROWS);
-    assert(bufferLength(ownerLocals) == LOCAL_ROWS);
+    assert(bufferLength(destinationLocals) == MAX_OPERATIONS);
+    assert(bufferLength(ownerLocals) == MAX_OPERATIONS);
     assert(bufferLength(argumentLocals) == MAX_ARGUMENTS);
     assert(bufferLength(placementRows) == PLACEMENT_ROWS);
 
-    boolean valid = true;
-    long value = 0;
-    while (value < valueCount) limit MAX_VALUES {
-      long valueFunction = valueRows[value];
-      long valueLocal = valueRows[3072 + value];
-      long definitionOrdinal = valueRows[4096 + value];
-      if (valueFunction < 0) {
-        valid = false;
-      }
-
-      if (MAX_FUNCTIONS < valueFunction + 1) {
-        valid = false;
-      }
-
-      if (valueLocal < 0) {
-        valid = false;
-      }
-
-      if (MAX_LOCALS < valueLocal + 1) {
-        valid = false;
-      }
-
-      if (definitionOrdinal < 0) {
-        valid = false;
-      }
-
-      if (
-        rangeValid(source, valueRows[1024 + value], valueRows[2048 + value]) == false
-      ) {
-        valid = false;
-      }
-
-      if (
-        rangeValid(source, valueRows[5120 + value], valueRows[6144 + value]) == false
-      ) {
-        valid = false;
-      }
-
-      value += 1;
+    if (validValues(source, valueCount, valueRows) == false) {
+      return new AggregateFrontendBindingPlan(false);
     }
 
-    long argument = 0;
-    while (argument < argumentCount) limit MAX_ARGUMENTS {
-      long validatedOwnerOperation = argumentRows[argument];
-      if (validatedOwnerOperation < 0) {
-        valid = false;
-      } else {
-        if (operationCount < validatedOwnerOperation + 1) {
-          valid = false;
-        }
-      }
-
-      if (
-        rangeValid(source, argumentRows[2048 + argument], argumentRows[3072 + argument]) == false
-      ) {
-        valid = false;
-      }
-
-      argument += 1;
-    }
-
-    long statement = 0;
-    while (statement < statementCount) limit MAX_STATEMENTS {
-      long statementFunction = statementRows[statement];
-      long direction = statementRows[4096 + statement];
-      long ordinal = statementRows[8192 + statement];
-      long spliceOrdinal = statementRows[12288 + statement];
-      if (statementFunction < 0) {
-        valid = false;
-      }
-
-      if (MAX_FUNCTIONS < statementFunction + 1) {
-        valid = false;
-      }
-
-      if (direction < 0) {
-        valid = false;
-      }
-
-      if (1 < direction) {
-        valid = false;
-      }
-
-      if (ordinal < 0) {
-        valid = false;
-      }
-
-      if (spliceOrdinal < 0) {
-        valid = false;
-      }
-
-      if (
-        rangeValid(source, statementRows[16384 + statement], statementRows[20480 + statement])
-          == false
-      ) {
-        valid = false;
-      }
-
-      statement += 1;
-    }
-
-    if (valid == false) {
+    if (validStatements(source, statementCount, statementRows) == false) {
       return new AggregateFrontendBindingPlan(false);
     }
 
     region staging = new region(/* bytes= */ 18432, /* allocations= */ 4);
-    words stagedDestinations = allocate(staging, LOCAL_ROWS);
-    words stagedOwners = allocate(staging, LOCAL_ROWS);
-    words stagedArguments = allocate(staging, MAX_ARGUMENTS);
-    words stagedPlacements = allocate(staging, PLACEMENT_ROWS);
-    long operation = 0;
-    while (operation < MAX_OPERATIONS) limit MAX_OPERATIONS {
-      set(stagedDestinations, operation, -1);
-      set(stagedOwners, operation, -1);
-      operation += 1;
-    }
+    words destinations = allocate(staging, MAX_OPERATIONS);
+    words owners = allocate(staging, MAX_OPERATIONS);
+    words locals = allocate(staging, MAX_ARGUMENTS);
+    words placements = allocate(staging, PLACEMENT_ROWS);
+    boolean valid = stageOperations(
+      source,
+      operationCount,
+      operationRows,
+      valueCount,
+      valueRows,
+      statementCount,
+      statementRows,
+      destinations,
+      owners,
+      placements
+    );
 
-    operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      long expressionStart = operationRows[1280 + operation];
-      long expressionLength = operationRows[1536 + operation];
-      if (rangeValid(source, expressionStart, expressionLength) == false) {
-        valid = false;
-      }
-
-      long destinationMatches = 0;
-      long destination = -1;
-      long selectedFunction = -1;
-      value = 0;
-      while (value < valueCount) limit MAX_VALUES {
-        if (valueRows[5120 + value] == expressionStart) {
-          if (valueRows[6144 + value] == expressionLength) {
-            destinationMatches += 1;
-            destination = valueRows[3072 + value];
-            selectedFunction = valueRows[value];
-          }
-        }
-
-        value += 1;
-      }
-
-      if (destinationMatches != 1) {
-        valid = false;
-      } else {
-        set(stagedDestinations, operation, destination);
-      }
-
-      long selectedStatement = -1;
-      long statementMatches = 0;
-      statement = 0;
-      while (statement < statementCount) limit MAX_STATEMENTS {
-        long statementStart = statementRows[16384 + statement];
-        long statementLength = statementRows[20480 + statement];
-        if (statementStart < expressionStart + 1) {
-          if (expressionStart + expressionLength < statementStart + statementLength + 1) {
-            statementMatches += 1;
-            selectedStatement = statement;
-          }
-        }
-
-        statement += 1;
-      }
-
-      if (statementMatches != 1) {
-        valid = false;
-      }
-
-      long selectedOrdinal = 0;
-      if (-1 < selectedStatement) {
-        selectedOrdinal = statementRows[8192 + selectedStatement];
-        set(stagedPlacements, operation, selectedFunction);
-        set(stagedPlacements, 256 + operation, statementRows[4096 + selectedStatement]);
-        set(stagedPlacements, 512 + operation, statementRows[12288 + selectedStatement]);
-      }
-
-      long operationKind = operationRows[operation];
-      if (operationKind == 3) {
-        long ownerStart = operationRows[256 + operation];
-        long ownerLength = operationRows[512 + operation];
-        long owner = -1;
-        long ownerOrdinal = -1;
-        long ownerMatches = 0;
-        value = 0;
-        while (value < valueCount) limit MAX_VALUES {
-          if (valueRows[value] == selectedFunction) {
-            long candidateOrdinal = valueRows[4096 + value];
-            if (candidateOrdinal < selectedOrdinal + 1) {
-              if (
-                equalRange(
-                  source,
-                  ownerStart,
-                  ownerLength,
-                  valueRows[1024 + value],
-                  valueRows[2048 + value]
-                )
-              ) {
-                if (ownerOrdinal < candidateOrdinal) {
-                  owner = valueRows[3072 + value];
-                  ownerOrdinal = candidateOrdinal;
-                  ownerMatches = 1;
-                } else {
-                  if (ownerOrdinal == candidateOrdinal) {
-                    ownerMatches += 1;
-                  }
-                }
-              }
-            }
-          }
-
-          value += 1;
-        }
-
-        if (ownerMatches != 1) {
-          valid = false;
-        } else {
-          set(stagedOwners, operation, owner);
-        }
-      }
-
-      if (operationKind == 4) {
-        long indexedOwnerStart = operationRows[256 + operation];
-        long indexedOwnerLength = operationRows[512 + operation];
-        long indexedOwner = -1;
-        long indexedOrdinal = -1;
-        long indexedMatches = 0;
-        value = 0;
-        while (value < valueCount) limit MAX_VALUES {
-          if (valueRows[value] == selectedFunction) {
-            long indexedCandidateOrdinal = valueRows[4096 + value];
-            if (indexedCandidateOrdinal < selectedOrdinal + 1) {
-              if (
-                equalRange(
-                  source,
-                  indexedOwnerStart,
-                  indexedOwnerLength,
-                  valueRows[1024 + value],
-                  valueRows[2048 + value]
-                )
-              ) {
-                if (indexedOrdinal < indexedCandidateOrdinal) {
-                  indexedOwner = valueRows[3072 + value];
-                  indexedOrdinal = indexedCandidateOrdinal;
-                  indexedMatches = 1;
-                } else {
-                  if (indexedOrdinal == indexedCandidateOrdinal) {
-                    indexedMatches += 1;
-                  }
-                }
-              }
-            }
-          }
-
-          value += 1;
-        }
-
-        if (indexedMatches != 1) {
-          valid = false;
-        } else {
-          set(stagedOwners, operation, indexedOwner);
-        }
-      }
-
-      operation += 1;
-    }
-
-    argument = 0;
-    while (argument < argumentCount) limit MAX_ARGUMENTS {
-      long ownerOperation = argumentRows[argument];
-      long argumentStart = argumentRows[2048 + argument];
-      long argumentLength = argumentRows[3072 + argument];
-      if (rangeValid(source, argumentStart, argumentLength) == false) {
-        valid = false;
-      }
-
-      long argumentFunction = stagedPlacements[ownerOperation];
-      long argumentOrdinal = stagedPlacements[512 + ownerOperation];
-      long exactMatches = 0;
-      long exactLocal = -1;
-      value = 0;
-      while (value < valueCount) limit MAX_VALUES {
-        if (valueRows[value] == argumentFunction) {
-          if (valueRows[5120 + value] == argumentStart) {
-            if (valueRows[6144 + value] == argumentLength) {
-              exactMatches += 1;
-              exactLocal = valueRows[3072 + value];
-            }
-          }
-        }
-
-        value += 1;
-      }
-
-      if (exactMatches == 1) {
-        set(stagedArguments, argument, exactLocal);
-      } else {
-        long namedMatches = 0;
-        long namedLocal = -1;
-        long namedOrdinal = -1;
-        value = 0;
-        while (value < valueCount) limit MAX_VALUES {
-          if (valueRows[value] == argumentFunction) {
-            long namedCandidateOrdinal = valueRows[4096 + value];
-            if (namedCandidateOrdinal < argumentOrdinal + 1) {
-              if (
-                equalRange(
-                  source,
-                  argumentStart,
-                  argumentLength,
-                  valueRows[1024 + value],
-                  valueRows[2048 + value]
-                )
-              ) {
-                if (namedOrdinal < namedCandidateOrdinal) {
-                  namedLocal = valueRows[3072 + value];
-                  namedOrdinal = namedCandidateOrdinal;
-                  namedMatches = 1;
-                } else {
-                  if (namedOrdinal == namedCandidateOrdinal) {
-                    namedMatches += 1;
-                  }
-                }
-              }
-            }
-          }
-
-          value += 1;
-        }
-
-        if (namedMatches != 1) {
-          valid = false;
-        } else {
-          set(stagedArguments, argument, namedLocal);
-        }
-      }
-
-      argument += 1;
+    if (valid) {
+      valid = stageArguments(
+        source,
+        argumentCount,
+        argumentRows,
+        operationCount,
+        operationRows,
+        valueCount,
+        valueRows,
+        statementRows,
+        placements,
+        locals
+      );
     }
 
     if (valid) {
-      long row = 0;
-      while (row < operationCount) limit MAX_OPERATIONS {
-        set(destinationLocals, row, stagedDestinations[row]);
-        set(ownerLocals, row, stagedOwners[row]);
-        row += 1;
-      }
+      publish(
+        operationCount,
+        statementRows,
+        destinations,
+        owners,
+        placements,
+        destinationLocals,
+        ownerLocals,
+        placementRows
+      );
 
-      row = 0;
-      while (row < argumentCount) limit MAX_ARGUMENTS {
-        set(argumentLocals, row, stagedArguments[row]);
-        row += 1;
-      }
-
-      long column = 0;
-      while (column < 3) limit 3 {
-        row = 0;
-        while (row < operationCount) limit MAX_OPERATIONS {
-          set(
-            placementRows,
-            column * MAX_OPERATIONS + row,
-            stagedPlacements[column * MAX_OPERATIONS + row]
-          );
-          row += 1;
-        }
-
-        column += 1;
+      long argument = 0;
+      while (argument < argumentCount) limit MAX_ARGUMENTS {
+        set(argumentLocals, argument, locals[argument]);
+        argument += 1;
       }
     }
 
-    drop(stagedPlacements);
-    drop(stagedArguments);
-    drop(stagedOwners);
-    drop(stagedDestinations);
+    drop(placements);
+    drop(locals);
+    drop(owners);
+    drop(destinations);
     drop(staging);
     return new AggregateFrontendBindingPlan(valid);
   }

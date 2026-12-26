@@ -1,46 +1,400 @@
-//! Derives fixed-array owners produced by aggregate field projections.
+//! Binds array and slice owners to typed values and preceding field results.
 
 module wheeler.compiler.closure.aggregate_indexed_owners;
 
-import wheeler.lexer.scanner;
+import wheeler.compiler.closure.aggregate_projection_targets;
+import wheeler.compiler.closure.loop_body_values;
+import wheeler.compiler.closure.source_aggregate_layouts;
+import wheeler.compiler.closure.source_aggregate_syntax;
+import wheeler.compiler.compiler_token_limits;
+import wheeler.compiler.module_linker;
+import wheeler.compiler.source_scalars;
+import wheeler.compiler.source_type_syntax;
 
 classical class AggregateIndexedOwners {
-  private const long AGGREGATE_ROWS = 832;
-  private const long CASE_ROWS = 640;
   private const long MAX_AGGREGATES = 64;
   private const long MAX_CASES = 128;
+  private const long MAX_FUNCTIONS = 64;
+  private const long MAX_LOCALS = 256;
   private const long MAX_MEMBERS = 256;
   private const long MAX_OPERATIONS = 256;
   private const long MAX_VALUES = 1024;
-  private const long MEMBER_ROWS = 2048;
-  private const long OPERATION_ROWS = 2048;
-  private const long OWNER_ROWS = 256;
-  private const long PLACEMENT_ROWS = 768;
-  private const long VALUE_ROWS = 7168;
-  private const long VALUE_STRUCTURAL_ROWS = 1024;
 
-  /// Reports whether every indexed owner acquired one structural array descriptor.
+  /// Reports whether every index or slice acquired a structural descriptor.
   public record AggregateIndexedOwnerPlan(boolean valid) {}
 
-  private boolean equalRange(
-    borrow utf8 source,
-    long leftStart,
-    long leftLength,
-    long rightStart,
-    long rightLength
-  ) {
-    if (leftLength != rightLength) {
-      return false;
+  private boolean structural(long kind) {
+    if (kind == 2) {
+      return true;
     }
 
-    long offset = 0;
-    while (offset < leftLength) limit 256 {
-      long left = utf8Scalar(source, leftStart + offset);
-      if (left != utf8Scalar(source, rightStart + offset)) {
+    return kind == 3;
+  }
+
+  // Only the complete type before a name can identify its descriptor.
+  // The scanner removes comments and whitespace without making a suffix
+  // of a longer identifier look like the start of a type.
+  private long declaredType(
+    borrow utf8 source,
+    long tokens,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long name,
+    long count,
+    borrow mut words aggregates
+  ) {
+    long token = tokenAtStart(name, tokens, starts);
+    if (token < 0) {
+      return -2;
+    }
+
+    if (token < 3) {
+      return -1;
+    }
+
+    if (
+      punctuation(source, kinds, starts, token - 1, PUNCTUATION_CLOSE_SQUARE) == false
+    ) {
+      return -1;
+    }
+
+    long first = token - 3;
+    long kind = 3;
+    if (kinds[token - 2] == 2) {
+      first -= 1;
+      kind = 2;
+    }
+
+    if (first < 0) {
+      return -2;
+    }
+
+    SourceTypeFront type = sourceTypeFront(
+      source,
+      kinds,
+      starts,
+      lengths,
+      token,
+      first,
+      false
+    );
+    if (type.valid == false) {
+      return -2;
+    }
+
+    if (type.nextToken != token) {
+      return -2;
+    }
+
+    long start = starts[first];
+    long length = starts[token - 1] + lengths[token - 1] - start;
+    long selected = aggregateNameRow(
+      source,
+      start,
+      length,
+      aggregates,
+      MAX_AGGREGATES,
+      MAX_AGGREGATES,
+      0,
+      count
+    );
+    if (selected < 0) {
+      return -2;
+    }
+
+    if (aggregates[selected] != kind) {
+      return -2;
+    }
+
+    return selected;
+  }
+
+  private boolean stageValues(
+    borrow utf8 source,
+    long count,
+    borrow mut words values,
+    long aggregateCount,
+    borrow mut words aggregates,
+    borrow mut words structures
+  ) {
+    // Most modules need no sequence lookup. Keep the token storage out of
+    // their working set. Field results use member types in a separate pass.
+    long aggregate = 0;
+    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
+      if (structural(aggregates[aggregate])) {
+        break;
+      }
+
+      aggregate += 1;
+    }
+
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (aggregateWindow(values[row], 1, MAX_FUNCTIONS) == false) {
         return false;
       }
 
-      offset += utf8Width(source, leftStart + offset);
+      if (aggregateWindow(values[3072 + row], 1, MAX_LOCALS) == false) {
+        return false;
+      }
+
+      set(structures, row, -1);
+      row += 1;
+    }
+
+    if (aggregate == aggregateCount) {
+      return true;
+    }
+
+    if (count == 0) {
+      return true;
+    }
+
+    region scan = new region(/* bytes= */ 98304, /* allocations= */ 3);
+    words kinds = allocate(scan, MAX_COMPILER_TOKENS);
+    words starts = allocate(scan, MAX_COMPILER_TOKENS);
+    words lengths = allocate(scan, MAX_COMPILER_TOKENS);
+    long tokens = scanSemanticTokens(source, kinds, starts, lengths);
+    boolean valid = -1 < tokens;
+    row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (valid == false) {
+        break;
+      }
+
+      if (0 < values[2048 + row]) {
+        long type = declaredType(
+          source,
+          tokens,
+          kinds,
+          starts,
+          lengths,
+          values[1024 + row],
+          aggregateCount,
+          aggregates
+        );
+        valid = type != -2;
+        set(structures, row, type);
+      }
+
+      row += 1;
+    }
+
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+    drop(scan);
+    return valid;
+  }
+
+  // A local number is meaningful only inside its function. Keep absence
+  // distinct from a duplicate so an ambiguous index cannot use a fallback.
+  private long localType(
+    long function,
+    long local,
+    long count,
+    borrow mut words values,
+    borrow mut words structures
+  ) {
+    if (aggregateWindow(local, 1, MAX_LOCALS) == false) {
+      return -2;
+    }
+
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (values[row] == function) {
+        if (values[3072 + row] == local) {
+          if (-1 < structures[row]) {
+            if (-1 < selected) {
+              return -2;
+            }
+
+            selected = structures[row];
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return selected;
+  }
+
+  private boolean stageOwners(
+    long count,
+    borrow mut words operations,
+    borrow mut words destinations,
+    borrow mut words locals,
+    borrow mut words placements,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words structures,
+    long aggregateCount,
+    borrow mut words aggregates,
+    borrow mut words owners,
+    borrow mut words slices
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long kind = operations[row];
+      long function = placements[row];
+      if (aggregateOperationKind(kind) == false) {
+        return false;
+      }
+
+      if (aggregateWindow(function, 1, MAX_FUNCTIONS) == false) {
+        return false;
+      }
+
+      if (kind == 4) {
+        long target = localType(function, locals[row], valueCount, values, structures);
+        if (target == -2) {
+          return false;
+        }
+
+        long existing = owners[row];
+        if (existing != -1) {
+          if (aggregateWindow(existing, 1, aggregateCount) == false) {
+            return false;
+          }
+
+          if (structural(aggregates[existing]) == false) {
+            return false;
+          }
+
+          if (-1 < target) {
+            if (existing != target) {
+              return false;
+            }
+          }
+        } else {
+          set(owners, row, target);
+        }
+      }
+
+      if (kind == 5) {
+        long descriptor = localType(
+          function,
+          destinations[row],
+          valueCount,
+          values,
+          structures
+        );
+        if (descriptor < 0) {
+          return false;
+        }
+
+        if (aggregates[descriptor] != 3) {
+          return false;
+        }
+
+        set(slices, row, descriptor);
+      }
+
+      row += 1;
+    }
+
+    return true;
+  }
+
+  private long producer(
+    long index,
+    borrow mut words operations,
+    borrow mut words destinations,
+    borrow mut words locals,
+    borrow mut words placements
+  ) {
+    long selected = -1;
+    long row = 0;
+    while (row < index) limit MAX_OPERATIONS {
+      if (operations[row] == 3) {
+        if (placements[row] == placements[index]) {
+          if (destinations[row] == locals[index]) {
+            if (-1 < selected) {
+              return -1;
+            }
+
+            selected = row;
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return selected;
+  }
+
+  private boolean stageFields(
+    borrow utf8 source,
+    long count,
+    borrow mut words operations,
+    borrow mut words destinations,
+    borrow mut words locals,
+    borrow mut words placements,
+    long aggregateCount,
+    borrow mut words aggregates,
+    long caseCount,
+    borrow mut words cases,
+    long memberCount,
+    borrow mut words members,
+    borrow mut words owners,
+    borrow mut words tags
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      if (operations[row] == 4) {
+        if (owners[row] == -1) {
+          long field = producer(row, operations, destinations, locals, placements);
+          if (field < 0) {
+            return false;
+          }
+
+          long owner = owners[field];
+          if (aggregateWindow(owner, 1, aggregateCount) == false) {
+            return false;
+          }
+
+          // The index must read the field selected by the preceding GET.
+          // Share its owner, relative tag and member checks with emission.
+          ProjectionField selected = aggregateProjectionField(
+            source,
+            field,
+            operations,
+            owner,
+            tags[field],
+            aggregates,
+            caseCount,
+            cases,
+            memberCount,
+            members
+          );
+          if (selected.member < 0) {
+            return false;
+          }
+
+          if (members[1536 + selected.member] != 1) {
+            return false;
+          }
+
+          long target = members[1792 + selected.member];
+          if (aggregateWindow(target, 1, aggregateCount) == false) {
+            return false;
+          }
+
+          if (aggregates[target] != 2) {
+            return false;
+          }
+
+          set(owners, row, target);
+        }
+
+        set(tags, row, -1);
+      }
+
+      row += 1;
     }
 
     return true;
@@ -67,384 +421,94 @@ classical class AggregateIndexedOwners {
     borrow mut words ownerCaseRows,
     borrow mut words sliceDescriptorRows
   ) {
-    assert(-1 < operationCount);
-    assert(operationCount < MAX_OPERATIONS + 1);
-    assert(bufferLength(operationRows) == OPERATION_ROWS);
-    assert(bufferLength(destinationLocals) == OWNER_ROWS);
-    assert(bufferLength(ownerLocals) == OWNER_ROWS);
-    assert(bufferLength(placementRows) == PLACEMENT_ROWS);
-    assert(-1 < valueCount);
-    assert(valueCount < MAX_VALUES + 1);
-    assert(bufferLength(valueRows) == VALUE_ROWS);
-    assert(bufferLength(valueStructuralRows) == VALUE_STRUCTURAL_ROWS);
-    assert(-1 < aggregateCount);
-    assert(aggregateCount < MAX_AGGREGATES + 1);
-    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
-    assert(-1 < caseCount);
-    assert(caseCount < MAX_CASES + 1);
-    assert(bufferLength(caseRows) == CASE_ROWS);
-    assert(-1 < memberCount);
-    assert(memberCount < MAX_MEMBERS + 1);
-    assert(bufferLength(memberRows) == MEMBER_ROWS);
-    assert(bufferLength(ownerAggregateRows) == OWNER_ROWS);
-    assert(bufferLength(ownerCaseRows) == OWNER_ROWS);
-    assert(bufferLength(sliceDescriptorRows) == OWNER_ROWS);
+    assert(aggregateWindow(0, operationCount, MAX_OPERATIONS));
+    assert(aggregateWindow(0, valueCount, MAX_VALUES));
+    assert(aggregateWindow(0, aggregateCount, MAX_AGGREGATES));
+    assert(aggregateWindow(0, caseCount, MAX_CASES));
+    assert(aggregateWindow(0, memberCount, MAX_MEMBERS));
+    assert(bufferLength(operationRows) == 8 * MAX_OPERATIONS);
+    assert(bufferLength(destinationLocals) == MAX_OPERATIONS);
+    assert(bufferLength(ownerLocals) == MAX_OPERATIONS);
+    assert(bufferLength(placementRows) == 3 * MAX_OPERATIONS);
+    assert(bufferLength(valueRows) == 7 * MAX_VALUES);
+    assert(bufferLength(valueStructuralRows) == MAX_VALUES);
+    assert(bufferLength(aggregateRows) == 13 * MAX_AGGREGATES);
+    assert(bufferLength(caseRows) == 5 * MAX_CASES);
+    assert(bufferLength(memberRows) == 8 * MAX_MEMBERS);
+    assert(bufferLength(ownerAggregateRows) == MAX_OPERATIONS);
+    assert(bufferLength(ownerCaseRows) == MAX_OPERATIONS);
+    assert(bufferLength(sliceDescriptorRows) == MAX_OPERATIONS);
 
     region staging = new region(/* bytes= */ 14336, /* allocations= */ 4);
-    words stagedAggregates = allocate(staging, OWNER_ROWS);
-    words stagedCases = allocate(staging, OWNER_ROWS);
-    words stagedSlices = allocate(staging, OWNER_ROWS);
-    words stagedValueStructures = allocate(staging, VALUE_STRUCTURAL_ROWS);
+    words owners = allocate(staging, MAX_OPERATIONS);
+    words tags = allocate(staging, MAX_OPERATIONS);
+    words slices = allocate(staging, MAX_OPERATIONS);
+    words structures = allocate(staging, MAX_VALUES);
     long row = 0;
     while (row < operationCount) limit MAX_OPERATIONS {
-      set(stagedAggregates, row, ownerAggregateRows[row]);
-      set(stagedCases, row, ownerCaseRows[row]);
-      set(stagedSlices, row, sliceDescriptorRows[row]);
+      set(owners, row, ownerAggregateRows[row]);
+      set(tags, row, ownerCaseRows[row]);
+      set(slices, row, sliceDescriptorRows[row]);
       row += 1;
     }
 
-    AggregateStructuralOwnerPlan structuralOwners = deriveAggregateStructuralOwners(
+    boolean valid = stageValues(
       source,
-      aggregateCount,
-      aggregateRows,
       valueCount,
       valueRows,
-      operationCount,
-      operationRows,
-      destinationLocals,
-      ownerLocals,
-      placementRows,
-      stagedAggregates,
-      stagedSlices,
-      stagedValueStructures
+      aggregateCount,
+      aggregateRows,
+      structures
     );
-    boolean valid = structuralOwners.valid;
-    long operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      boolean unresolvedIndex = operationRows[operation] == 4;
-      if (-1 < stagedAggregates[operation]) {
-        unresolvedIndex = false;
-      }
-
-      if (unresolvedIndex) {
-        long selectedProducer = -1;
-        long producerMatches = 0;
-        long producer = 0;
-        while (producer < operation) limit MAX_OPERATIONS {
-          if (operationRows[producer] == 3) {
-            if (placementRows[producer] == placementRows[operation]) {
-              if (destinationLocals[producer] == ownerLocals[operation]) {
-                selectedProducer = producer;
-                producerMatches += 1;
-              }
-            }
-          }
-
-          producer += 1;
-        }
-
-        if (producerMatches != 1) {
-          valid = false;
-        }
-
-        long sourceAggregate = -1;
-        long firstMember = 0;
-        long sourceMemberCount = 0;
-        if (-1 < selectedProducer) {
-          sourceAggregate = stagedAggregates[selectedProducer];
-          if (sourceAggregate < 0) {
-            valid = false;
-          } else {
-            long sourceKind = aggregateRows[sourceAggregate];
-            if (sourceKind == 1) {
-              firstMember = aggregateRows[320 + sourceAggregate];
-              sourceMemberCount = aggregateRows[384 + sourceAggregate];
-            } else {
-              if (sourceKind == 4) {
-                long relativeCase = stagedCases[selectedProducer];
-                long selectedCase = aggregateRows[192 + sourceAggregate] + relativeCase;
-                if (relativeCase < 0) {
-                  valid = false;
-                } else {
-                  if (caseCount < selectedCase + 1) {
-                    valid = false;
-                  } else {
-                    firstMember = caseRows[384 + selectedCase];
-                    sourceMemberCount = caseRows[512 + selectedCase];
-                  }
-                }
-              } else {
-                valid = false;
-              }
-            }
-          }
-        }
-
-        if (firstMember + sourceMemberCount < memberCount + 1) {} else {
-          valid = false;
-        }
-
-        long selectedMember = -1;
-        long memberMatches = 0;
-        long member = firstMember;
-        while (member < firstMember + sourceMemberCount) limit MAX_MEMBERS {
-          if (
-            equalRange(
-              source,
-              operationRows[768 + selectedProducer],
-              operationRows[1024 + selectedProducer],
-              memberRows[512 + member],
-              memberRows[768 + member]
-            )
-          ) {
-            selectedMember = member;
-            memberMatches += 1;
-          }
-
-          member += 1;
-        }
-
-        if (memberMatches != 1) {
-          valid = false;
-        } else {
-          if (memberRows[1536 + selectedMember] != 1) {
-            valid = false;
-          }
-
-          long indexedAggregate = memberRows[1792 + selectedMember];
-          if (indexedAggregate < 0) {
-            valid = false;
-          } else {
-            if (aggregateCount < indexedAggregate + 1) {
-              valid = false;
-            } else {
-              if (aggregateRows[indexedAggregate] != 2) {
-                valid = false;
-              }
-            }
-          }
-
-          if (valid) {
-            set(stagedAggregates, operation, indexedAggregate);
-            set(stagedCases, operation, -1);
-          }
-        }
-      }
-
-      operation += 1;
+    if (valid) {
+      valid = stageOwners(
+        operationCount,
+        operationRows,
+        destinationLocals,
+        ownerLocals,
+        placementRows,
+        valueCount,
+        valueRows,
+        structures,
+        aggregateCount,
+        aggregateRows,
+        owners,
+        slices
+      );
     }
 
     if (valid) {
-      row = 0;
-      while (row < operationCount) limit MAX_OPERATIONS {
-        set(ownerAggregateRows, row, stagedAggregates[row]);
-        set(ownerCaseRows, row, stagedCases[row]);
-        set(sliceDescriptorRows, row, stagedSlices[row]);
-        row += 1;
-      }
-
-      row = 0;
-      while (row < valueCount) limit MAX_VALUES {
-        set(valueStructuralRows, row, stagedValueStructures[row]);
-        row += 1;
-      }
+      valid = stageFields(
+        source,
+        operationCount,
+        operationRows,
+        destinationLocals,
+        ownerLocals,
+        placementRows,
+        aggregateCount,
+        aggregateRows,
+        caseCount,
+        caseRows,
+        memberCount,
+        memberRows,
+        owners,
+        tags
+      );
     }
 
-    drop(stagedValueStructures);
-    drop(stagedSlices);
-    drop(stagedCases);
-    drop(stagedAggregates);
+    if (valid) {
+      publishAggregateRows(structures, valueStructuralRows, MAX_VALUES, valueCount);
+      publishAggregateRows(slices, sliceDescriptorRows, MAX_OPERATIONS, operationCount);
+      publishAggregateRows(tags, ownerCaseRows, MAX_OPERATIONS, operationCount);
+      publishAggregateRows(owners, ownerAggregateRows, MAX_OPERATIONS, operationCount);
+    } else {
+      drop(structures);
+      drop(slices);
+      drop(tags);
+      drop(owners);
+    }
+
     drop(staging);
     return new AggregateIndexedOwnerPlan(valid);
-  }
-
-  /// Reports whether every published structural value has one exact descriptor.
-  private record AggregateStructuralOwnerPlan(boolean valid) {}
-
-  private long precedingByte(long offset) {
-    assert(0 < offset);
-    return offset - 1;
-  }
-
-  /// Publishes value and indexed-owner rows after exact source-type matching.
-  private AggregateStructuralOwnerPlan deriveAggregateStructuralOwners(
-    borrow utf8 source,
-    long aggregateCount,
-    borrow mut words aggregateRows,
-    long valueCount,
-    borrow mut words valueRows,
-    long operationCount,
-    borrow mut words operationRows,
-    borrow mut words destinationLocals,
-    borrow mut words ownerLocals,
-    borrow mut words placementRows,
-    borrow mut words ownerAggregateRows,
-    borrow mut words sliceDescriptorRows,
-    borrow mut words valueStructuralRows
-  ) {
-    assert(-1 < aggregateCount);
-    assert(aggregateCount < MAX_AGGREGATES + 1);
-    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
-    assert(-1 < valueCount);
-    assert(valueCount < MAX_VALUES + 1);
-    assert(bufferLength(valueRows) == VALUE_ROWS);
-    assert(-1 < operationCount);
-    assert(operationCount < MAX_OPERATIONS + 1);
-    assert(bufferLength(operationRows) == OPERATION_ROWS);
-    assert(bufferLength(destinationLocals) == OWNER_ROWS);
-    assert(bufferLength(ownerLocals) == OWNER_ROWS);
-    assert(bufferLength(placementRows) == PLACEMENT_ROWS);
-    assert(bufferLength(ownerAggregateRows) == OWNER_ROWS);
-    assert(bufferLength(sliceDescriptorRows) == OWNER_ROWS);
-    assert(bufferLength(valueStructuralRows) == VALUE_STRUCTURAL_ROWS);
-
-    region staging = new region(/* bytes= */ 10240, /* allocations= */ 2);
-    words stagedOwners = allocate(staging, OWNER_ROWS);
-    words stagedStructures = allocate(staging, VALUE_STRUCTURAL_ROWS);
-    long row = 0;
-    while (row < operationCount) limit MAX_OPERATIONS {
-      set(stagedOwners, row, ownerAggregateRows[row]);
-      row += 1;
-    }
-
-    row = 0;
-    while (row < valueCount) limit MAX_VALUES {
-      set(stagedStructures, row, -1);
-      row += 1;
-    }
-
-    boolean valid = true;
-    long value = 0;
-    while (value < valueCount) limit MAX_VALUES {
-      long nameStart = valueRows[1024 + value];
-      long typeEnd = precedingByte(nameStart);
-
-      long selected = -1;
-      long structuralMatches = 0;
-      long aggregate = 0;
-      while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-        long kind = aggregateRows[aggregate];
-        boolean structuralKind = kind == 2;
-        if (kind == 3) {
-          structuralKind = true;
-        }
-
-        if (structuralKind) {
-          long typeLength = aggregateRows[128 + aggregate];
-          if (typeLength < typeEnd + 1) {
-            long typeStart = typeEnd - typeLength;
-            if (
-              equalRange(
-                source,
-                typeStart,
-                typeLength,
-                aggregateRows[64 + aggregate],
-                typeLength
-              )
-            ) {
-              selected = aggregate;
-              structuralMatches += 1;
-            }
-          }
-        }
-
-        aggregate += 1;
-      }
-
-      if (1 < structuralMatches) {
-        valid = false;
-      }
-
-      if (structuralMatches == 1) {
-        set(stagedStructures, value, selected);
-      }
-
-      value += 1;
-    }
-
-    long operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      if (operationRows[operation] == 4) {
-        long selectedValue = -1;
-        long ownerMatches = 0;
-        value = 0;
-        while (value < valueCount) limit MAX_VALUES {
-          if (valueRows[value] == placementRows[operation]) {
-            if (valueRows[3072 + value] == ownerLocals[operation]) {
-              if (-1 < stagedStructures[value]) {
-                selectedValue = value;
-                ownerMatches += 1;
-              }
-            }
-          }
-
-          value += 1;
-        }
-
-        if (1 < ownerMatches) {
-          valid = false;
-        }
-
-        if (ownerMatches == 1) {
-          long target = stagedStructures[selectedValue];
-          long existing = stagedOwners[operation];
-          if (-1 < existing) {
-            if (existing != target) {
-              valid = false;
-            }
-          } else {
-            set(stagedOwners, operation, target);
-          }
-        }
-      }
-
-      if (operationRows[operation] == 5) {
-        long sliceValue = -1;
-        long sliceMatches = 0;
-        value = 0;
-        while (value < valueCount) limit MAX_VALUES {
-          if (valueRows[value] == placementRows[operation]) {
-            if (valueRows[3072 + value] == destinationLocals[operation]) {
-              long sliceTarget = stagedStructures[value];
-              if (-1 < sliceTarget) {
-                if (aggregateRows[sliceTarget] == 3) {
-                  sliceValue = value;
-                  sliceMatches += 1;
-                }
-              }
-            }
-          }
-
-          value += 1;
-        }
-
-        if (sliceMatches != 1) {
-          valid = false;
-        } else {
-          set(sliceDescriptorRows, operation, stagedStructures[sliceValue]);
-        }
-      }
-
-      operation += 1;
-    }
-
-    if (valid) {
-      row = 0;
-      while (row < operationCount) limit MAX_OPERATIONS {
-        set(ownerAggregateRows, row, stagedOwners[row]);
-        row += 1;
-      }
-
-      row = 0;
-      while (row < valueCount) limit MAX_VALUES {
-        set(valueStructuralRows, row, stagedStructures[row]);
-        row += 1;
-      }
-    }
-
-    drop(stagedStructures);
-    drop(stagedOwners);
-    drop(staging);
-    return new AggregateStructuralOwnerPlan(valid);
   }
 }
