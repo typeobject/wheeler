@@ -2,6 +2,7 @@
 
 module wheeler.compiler.closure.direct_call_conditional_returns;
 
+import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.guarded_returns;
 import wheeler.compiler.closure.loop_body_values;
 import wheeler.compiler.closure.source_call_argument_layouts;
@@ -53,21 +54,17 @@ classical class DirectCallConditionalReturns {
   /// Check the selected callee against the whole condition. A trailing
   /// expression must never disappear from the branch instruction stream.
   public DirectCallConditionalReturn directCallConditionalReturn(
+    DirectWindow window,
+    DirectRoot root,
     borrow utf8 source,
     borrow byteview constantNames,
     borrow mut words constants,
     borrow byteview symbolNames,
     borrow byteview globalNames,
-    long globalCount,
-    long globalStart,
     borrow mut words globals,
-    long token,
-    long tokenCount,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
-    long moduleOwner,
-    long symbolCount,
     borrow mut words symbolOwners,
     borrow mut words symbolStarts,
     borrow mut words symbolLengths,
@@ -78,13 +75,9 @@ classical class DirectCallConditionalReturns {
     long kind,
     long arity,
     long callLocalWidth,
-    long owner,
-    long statement,
-    long statementCount,
     borrow mut words statementRows,
     borrow mut words statementLocalRows,
     borrow mut words statementPhysicalStarts,
-    long valueCount,
     borrow mut words values
   ) {
     if (kind != CALL_FORWARD_BOOLEAN) {
@@ -93,28 +86,28 @@ classical class DirectCallConditionalReturns {
 
     GuardedReturn guard = guardedReturn(
       source,
-      token,
-      tokenCount,
+      root.token,
+      window.tokenCount,
       kinds,
       starts,
       lengths,
-      owner,
-      statement,
-      statementCount,
+      root.owner,
+      root.statement,
+      window.statementCount,
       statementRows
     );
     if (guard.child < 0) {
       return invalid(10);
     }
 
-    long name = tokenAtStart(callStart, tokenCount, starts);
+    long name = tokenAtStart(callStart, window.tokenCount, starts);
     if (
       sourceCallWindow(
         source,
         kinds,
         starts,
         lengths,
-        token + 2,
+        root.token + 2,
         name,
         guard.close,
         arity,
@@ -130,7 +123,7 @@ classical class DirectCallConditionalReturns {
 
     if (
       guardedFrameValid(
-        statement,
+        root.statement,
         guard.child,
         callLocalWidth,
         1,
@@ -148,14 +141,14 @@ classical class DirectCallConditionalReturns {
       lengths,
       guard.result,
       guard.semicolon,
-      owner,
-      valueCount,
+      root.owner,
+      window.valueCount,
       values,
       constantNames,
       constants,
       symbolNames,
-      moduleOwner,
-      symbolCount,
+      window.moduleOwner,
+      window.symbolCount,
       symbolOwners,
       symbolStarts,
       symbolLengths,
@@ -163,8 +156,8 @@ classical class DirectCallConditionalReturns {
       symbolValues,
       symbolResolved,
       globalNames,
-      globalCount,
-      globalStart,
+      window.globalCount,
+      window.globalStart,
       globals
     );
     return childValue(guard.child, value, kinds[guard.result] == 1);

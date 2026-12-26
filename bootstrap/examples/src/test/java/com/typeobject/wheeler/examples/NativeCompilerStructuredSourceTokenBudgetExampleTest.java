@@ -121,6 +121,15 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsRootDispatchAndPublicationWithinTheScannerAndFrameLimits() throws Exception {
+    String statements = "compiler/closure/layouts/source/instructions/";
+    checkFrames(statements + "DirectStatementProducts.w",
+        statements + "calls/DirectCallDestinations.w",
+        statements + "coordinates/DirectStatementPublication.w",
+        statements + "roots/RootInstructions.w");
+  }
+
+  @Test
   void keepsScalarUpdatesWithinTheScannerAndFrameLimits() throws Exception {
     String statements = "compiler/closure/layouts/source/instructions/";
     checkFrames(

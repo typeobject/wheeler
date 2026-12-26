@@ -8,124 +8,64 @@ import wheeler.compiler.closure.direct_scalar_relations;
 import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.opcodes;
-import wheeler.compiler.source_scalars;
 import wheeler.compiler.type_codes;
 
 classical class DirectScalarStores {
   /// Bind the destination independently of the expression. A compound
   /// update reads the old value only after evaluating the right side.
   public DirectScalarExtent writeDirectStore(
+    DirectWindow window,
+    DirectRoot root,
+    DirectStatementPlan prefix,
+    long operation,
+    DirectScalarRelationProduct value,
     borrow utf8 source,
-    borrow byteview constantNames,
-    borrow mut words constants,
-    borrow byteview symbolNames,
     borrow byteview globalNames,
-    long globalCount,
-    long globalProductStart,
     borrow mut words globals,
-    long token,
-    long tokenCount,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long moduleOwner,
-    long owner,
-    long ordinal,
-    long statementCount,
-    borrow mut words statementRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts,
-    long valueCount,
-    borrow mut words valueRows,
-    long symbolCount,
-    borrow mut words symbolOwners,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words symbolTypes,
-    borrow mut words symbolValues,
-    borrow mut words symbolResolved,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words statements,
+    borrow mut words locals,
+    borrow mut words physical,
+    borrow mut words values,
     borrow mut words types,
-    long firstType,
-    borrow mut bytes output,
-    long cursor,
-    long localBase
+    borrow mut bytes output
   ) {
-    long operation = sourceStoreOperation(source, token, tokenCount, tokenKinds, tokenStarts);
-    if (operation < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
 
     DirectScalarLocation destination = resolveDirectScalarLocation(
       source,
-      tokenStarts[token],
-      tokenLengths[token],
+      starts[root.token],
+      lengths[root.token],
       globalNames,
-      globalCount,
-      globalProductStart,
+      window.globalCount,
+      window.globalStart,
       globals,
-      owner,
-      ordinal,
-      statementCount,
-      statementRows,
-      statementLocalRows,
-      statementPhysicalStarts,
-      valueCount,
-      valueRows,
-      tokenCount,
-      tokenStarts,
-      tokenLengths
+      root.owner,
+      root.ordinal,
+      window.statementCount,
+      statements,
+      locals,
+      physical,
+      window.valueCount,
+      values,
+      window.tokenCount,
+      starts,
+      lengths
     );
     if (destination.valid == false) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
-    long first = token + 2;
-    if (operation != OPCODE_LOCAL_STORE_GLOBAL) {
-      first += 1;
-    }
-
-    DirectScalarRelationProduct value = resolveDirectScalarValue(
-      source,
-      constantNames,
-      constants,
-      symbolNames,
-      globalNames,
-      globalCount,
-      globalProductStart,
-      globals,
-      first,
-      tokenCount,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      moduleOwner,
-      owner,
-      ordinal,
-      statementCount,
-      statementRows,
-      statementLocalRows,
-      statementPhysicalStarts,
-      valueCount,
-      valueRows,
-      symbolCount,
-      symbolOwners,
-      symbolStarts,
-      symbolLengths,
-      symbolTypes,
-      symbolValues,
-      symbolResolved,
-      PUNCTUATION_SEMICOLON
-    );
     return writeStore(
       output,
-      cursor,
-      localBase,
+      prefix.length,
+      root.base,
       operation,
       destination,
       value,
-      owner,
+      root.owner,
       types,
-      firstType
+      prefix.typeCount
     );
   }
 

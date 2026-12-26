@@ -117,8 +117,9 @@ final class NativeDirectStatementPublicationExampleTest {
             mark(outputTypes); mark(outputWidths); mark(metadata);
             setByte(output, 0, %d); setByte(output, CALLER_CODE_BYTES - 1, %d);
             prepared = 1;
-            DirectStatementPlan plan = publishDirectStatements(%d, %d, %d, %d, %d, %d, %d,
-              /* failureStatement= */ 7, /* failureCode= */ 11, %s,
+            DirectStatementPlan batch = new DirectStatementPlan(%d, %d, %d, %d,
+              /* failureStatement= */ 7, /* failureCode= */ 11, %s);
+            DirectStatementPlan plan = publishDirectStatements(batch, %d, %d, %d,
               staged, kinds, conditions, results, types, widths, code,
               outputRows, outputCalls, outputConditions, outputResults, outputTypes, outputWidths, output);
             set(metadata, 0, 0); if (plan.valid) { set(metadata, 0, 1); }
@@ -133,8 +134,8 @@ final class NativeDirectStatementPublicationExampleTest {
           }
         }
         """.formatted(shortTypes, shortCode, Long.BYTES, SENTINEL, SENTINEL, SENTINEL, SENTINEL,
-            count.products(), count.instructions(), count.bytes(), count.types(), count.calls(),
-            count.functions(), count.statements(), producerValid));
+            count.products(), count.instructions(), count.bytes(), count.types(), producerValid,
+            count.calls(), count.functions(), count.statements()));
     var program = new WheelerCompiler().compileModuleFiles(modules, "example.statement_publication");
     var machine = new VirtualMachine(program);
     while (machine.global("prepared") == 0) machine.stepWithoutRewindHistory();

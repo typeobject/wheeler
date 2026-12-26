@@ -22,7 +22,7 @@ classical class DirectStatementPublication {
   /// Bounds source-local calls.
   public const long DIRECT_CALLS = 256;
   private const long TOKEN_COLUMNS = 3;
-  private const long FUNCTION_COLUMNS = 3;
+  private const long FUNCTION_COLUMNS = 2;
   private const long CALL_COLUMNS = 2;
   private const long WORD_BYTES = 8;
   private const long STAGING_WORDS = MAX_COMPILER_TOKENS * TOKEN_COLUMNS + DIRECT_ROWS + TYPE_ROWS
@@ -32,6 +32,44 @@ classical class DirectStatementPublication {
   /// Counts token columns, direct/type tables, function/call columns, widths, and code.
   public const long DIRECT_STAGING_BUFFERS = TOKEN_COLUMNS + 2 + FUNCTION_COLUMNS + CALL_COLUMNS
     + 2;
+
+  /// Source bounds remain fixed while the writer appends roots to the batch.
+  public record DirectWindow(
+    long moduleOwner,
+    long globalCount,
+    long globalStart,
+    long symbolCount,
+    long functionCount,
+    long statementCount,
+    long callCount,
+    long valueCount,
+    long tokenCount
+  ) {}
+
+  /// The source ordinal selects visible names. The physical base selects
+  /// the next free temporary. They diverge after the first expression.
+  public record DirectRoot(
+    long statement,
+    long owner,
+    long ordinal,
+    long effect,
+    long token,
+    long word,
+    long call,
+    long base,
+    long instructionStart
+  ) {}
+
+  /// A call contributes to the instruction prefix of its owner. Its code
+  /// and types belong to the later call pass, so it consumes no direct rows.
+  public record DirectStep(
+    long next,
+    long instructions,
+    long width,
+    long resultType,
+    long failureCode,
+    boolean valid
+  ) {}
 
   /// Reports the complete published prefix or one failing private statement coordinate.
   public record DirectStatementPlan(
@@ -44,18 +82,33 @@ classical class DirectStatementPublication {
     boolean valid
   ) {}
 
-  /// Constructs the result before copying any caller-visible product, type, or code byte.
+  // The statement and type tables share a stride. Copy the active rows
+  // of each column so a shorter batch leaves the caller's tails alone.
+  private void copyColumns(
+    long columns,
+    long count,
+    borrow mut words source,
+    borrow mut words target
+  ) {
+    long column = 0;
+    while (column < columns) limit DIRECT_COLUMNS {
+      long row = 0;
+      while (row < count) limit MAX_STATEMENTS {
+        long cell = column * MAX_STATEMENTS + row;
+        set(target, cell, source[cell]);
+        row += 1;
+      }
+
+      column += 1;
+    }
+  }
+
+  /// Check every output window before copying the first row.
   public DirectStatementPlan publishDirectStatements(
-    long productCount,
-    long instructionCount,
-    long length,
-    long typeCount,
+    DirectStatementPlan batch,
     long callCount,
     long functionCount,
     long statementCount,
-    long failureStatement,
-    long failureCode,
-    boolean valid,
     borrow mut words stagedRows,
     borrow mut words stagedCallKinds,
     borrow mut words stagedCallResultOperands,
@@ -71,11 +124,22 @@ classical class DirectStatementPublication {
     borrow mut words statementPhysicalWidths,
     borrow mut bytes output
   ) {
-    if (valid == false) {
-      return new DirectStatementPlan(0, 0, 0, 0, failureStatement, failureCode, false);
+    if (batch.valid == false) {
+      return new DirectStatementPlan(
+        0,
+        0,
+        0,
+        0,
+        batch.failureStatement,
+        batch.failureCode,
+        false
+      );
     }
 
-    assert(-1 < instructionCount);
+    long productCount = batch.productCount;
+    long typeCount = batch.typeCount;
+    long length = batch.length;
+    assert(-1 < batch.instructionCount);
     assert(-1 < productCount);
     assert(productCount < MAX_STATEMENTS + 1);
     assert(-1 < typeCount);
@@ -107,24 +171,16 @@ classical class DirectStatementPublication {
 
     DirectStatementPlan result = new DirectStatementPlan(
       productCount,
-      instructionCount,
+      batch.instructionCount,
       length,
       typeCount,
       -1,
       0,
       true
     );
-    long column = 0;
-    while (column < DIRECT_COLUMNS) limit DIRECT_COLUMNS {
-      long row = 0;
-      while (row < productCount) limit MAX_STATEMENTS {
-        long cell = column * MAX_STATEMENTS + row;
-        set(directRows, cell, stagedRows[cell]);
-        row += 1;
-      }
 
-      column += 1;
-    }
+    copyColumns(DIRECT_COLUMNS, productCount, stagedRows, directRows);
+    copyColumns(TYPE_COLUMNS, typeCount, stagedTypes, typeRows);
 
     long call = 0;
     while (call < callCount) limit DIRECT_CALLS {
@@ -137,18 +193,6 @@ classical class DirectStatementPublication {
     while (function < functionCount) limit DIRECT_FUNCTIONS {
       set(functionResultTypes, function, stagedResultTypes[function]);
       function += 1;
-    }
-
-    long typeColumn = 0;
-    while (typeColumn < TYPE_COLUMNS) limit TYPE_COLUMNS {
-      long type = 0;
-      while (type < typeCount) limit MAX_STATEMENTS {
-        long typeCell = typeColumn * MAX_STATEMENTS + type;
-        set(typeRows, typeCell, stagedTypes[typeCell]);
-        type += 1;
-      }
-
-      typeColumn += 1;
     }
 
     long statement = 0;
