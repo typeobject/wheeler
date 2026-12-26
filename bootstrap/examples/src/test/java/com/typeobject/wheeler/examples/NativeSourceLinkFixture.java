@@ -11,16 +11,35 @@ final class NativeSourceLinkFixture {
   private NativeSourceLinkFixture() {}
 
   static Program sharedHelperProgram() throws Exception {
+    return helperProgram("");
+  }
+
+  static Program shiftedHelperProgram() throws Exception {
+    // An unqualified call leaves the qualification count at zero for both
+    // ranges. Only checking that count would let the wrong range through.
+    return helperProgram("""
+        plan = new LinkPlan(
+          plan.importedStart, plan.importedLength,
+          plan.importedModuleStart + 1, plan.importedModuleLength,
+          plan.linkedOwnerStart, plan.linkedOwnerLength, plan.importedHelperCount,
+          plan.rootInsertion, plan.linkedLength, plan.qualificationCount,
+          plan.exportedCount, plan.privatizeExports, plan.valid
+        );
+        """);
+  }
+
+  private static Program helperProgram(String change) throws Exception {
     return program(List.of("wheeler.compiler.imported_helpers", "wheeler.compiler.canonical_helper_linking"),
-        "planSharedResolvedHelperImport", "writeCanonicalHelperImport");
+        "planSharedResolvedHelperImport", "writeCanonicalHelperImport", change);
   }
 
   static Program constantProgram(boolean privateExports) throws Exception {
     return program(List.of(), privateExports ? "planPrivateConstantImport" : "planConstantImport",
-        "writeConstantImport");
+        "writeConstantImport", "");
   }
 
-  private static Program program(List<String> owners, String planner, String writer) throws Exception {
+  private static Program program(List<String> owners, String planner, String writer, String change)
+      throws Exception {
     var imports = new TreeSet<>(owners);
     imports.add("wheeler.compiler.module_linker");
     var modules = new LinkedHashMap<String, String>();
@@ -61,6 +80,7 @@ final class NativeSourceLinkFixture {
             utf8 root = freezeUtf8(rootBytes);
             LinkPlan plan = %s(imported, root, 1);
             assert(plan.valid);
+            %s
             region emission = new region(/* bytes= */ 36864, /* allocations= */ 1);
             bytes linked = allocateBytes(emission, plan.linkedLength);
             phase = 1;
@@ -81,7 +101,7 @@ final class NativeSourceLinkFixture {
             drop(sources);
           }
         }
-        """.formatted(importText, planner, writer));
+        """.formatted(importText, planner, change, writer));
     return new WheelerCompiler().compileModuleFiles(modules, "example.source_link_probe");
   }
 }

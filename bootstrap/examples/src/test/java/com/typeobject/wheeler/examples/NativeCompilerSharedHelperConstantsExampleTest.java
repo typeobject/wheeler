@@ -115,6 +115,27 @@ final class NativeCompilerSharedHelperConstantsExampleTest {
   }
 
   @Test
+  void rejectsAChangedModuleRangeEvenWithoutQualifiedCalls() throws Exception {
+    String imported = "module example.imported; classical class Imported { " + BASE
+        + "public long helper() { return BASE; } }";
+    String root = "module example.root; import example.imported; classical class Root { " + BASE
+        + "entry void main() { long value = helper(); assert(value == 7); } }";
+    var writer = NativeModuleCompilerHarness.writer(
+        NativeSourceLinkFixture.shiftedHelperProgram(), List.of(imported), root);
+    var initial = writer.snapshot();
+
+    assertThrows(VmTrap.class, writer::run);
+    assertEquals(1, writer.global("phase"));
+    assertEquals(0, writer.global("published"));
+    assertArrayEquals(new byte[32_768], writer.hostOutput());
+
+    while (writer.historySize() > 0) {
+      writer.rewindOne();
+    }
+    assertEquals(initial, writer.snapshot());
+  }
+
+  @Test
   void preservesQuotedAndCommentedQualificationsAcrossStateInsertionWindows() throws Exception {
     String imported = "module example.imported; classical class Imported { "
         + "private const long BASE = 7; private const long GAP = 3; "

@@ -287,6 +287,15 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsImportScansAndCopiesWithinTheScannerAndFrameLimits() throws Exception {
+    String modules = "compiler/frontend/modules/";
+    checkFrames(
+        modules + "Linker.w",
+        modules + "ImportedHelpers.w",
+        modules + "CanonicalHelperLinking.w");
+  }
+
+  @Test
   void keepsDeclarationIntakeWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames(
         "compiler/packages/PackageManifest.w",
