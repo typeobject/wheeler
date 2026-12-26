@@ -2,7 +2,6 @@ package com.typeobject.wheeler.examples;
 
 import static com.typeobject.wheeler.examples.NativeCompilerPhysicalSelection.comparable;
 import static com.typeobject.wheeler.examples.NativeCompilerPhysicalSelection.owner;
-import static com.typeobject.wheeler.examples.NativeCompilerPhysicalSelection.ownerRows;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
@@ -43,6 +42,11 @@ final class NativeCompilerArchiveClosureProgram {
       boolean compilePhysicalProducts,
       List<PhysicalModule> comparableModules,
       List<PhysicalModule> callableModules) throws Exception {
+    return program(NativeCompilerPhysicalProductSource.transaction(
+        compilePhysicalProducts, comparableModules, callableModules));
+  }
+
+  static Program program(String transaction) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     CoreSources.addBinaryClosure(sources);
     sources.put("Sha256.w", CoreSources.read("crypto/Sha256.w"));
@@ -112,6 +116,7 @@ final class NativeCompilerArchiveClosureProgram {
         import wheeler.compiler.closure.source_product_artifact;
         import wheeler.compiler.closure.symbol_identities;
         import wheeler.compiler.constant_product_schema;
+        import wheeler.compiler.encoding;
         import wheeler.compiler.packages.manifest_kinds;
 
         classical class ArchiveClosureExample {
@@ -312,7 +317,6 @@ final class NativeCompilerArchiveClosureProgram {
             words directRelocationOwners = allocate(columns, /* length= */ 256);
             bytes directRelocationIdentities = allocateBytes(columns, /* length= */ 8192);
             words physicalStubCallableRows = allocate(columns, /* length= */ 64);
-            PHYSICAL_MODULE_OWNERS
             bytes packageIdentity = allocateBytes(columns, /* length= */ 32);
             bytes symbolIdentities = allocateBytes(columns, MAX_SYMBOLS * 32);
             bytes moduleIdentities = allocateBytes(columns, MAX_MODULES * 32);
@@ -624,13 +628,6 @@ final class NativeCompilerArchiveClosureProgram {
                   symbolResolved,
                   moduleIdentities
                 );
-                region products = new region(/* bytes= */ 4210688, /* allocations= */ 5);
-                bytes bodyArchive = allocateBytes(products, /* length= */ 4194304);
-                words bodyModulePublished = allocate(products, /* length= */ 512);
-                words bodyModuleRanks = allocate(products, /* length= */ 512);
-                words bodyStarts = allocate(products, /* length= */ 512);
-                words bodyLengths = allocate(products, /* length= */ 512);
-                PHYSICAL_PRODUCT_COMPILATION
                 classifyClosureExecutableOwners(
                   archive,
                   manifest,
@@ -805,7 +802,6 @@ final class NativeCompilerArchiveClosureProgram {
                     + moduleIdentities[rootModuleIdentity + 3];
                   moduleIdentitiesPublished = 1;
                 }
-                published = 1;
                 if (constantExecution.attempted) {
                   setOutputLength(output, constantExecution.length);
                 } else {
@@ -819,15 +815,11 @@ final class NativeCompilerArchiveClosureProgram {
                     }
                     setOutputLength(output, compiledCallableModuleLength);
                   } else {
-                    PHYSICAL_PRODUCT_PUBLICATION
+                    PHYSICAL_PRODUCT_TRANSACTION
                   }
                 }
-                drop(bodyLengths);
-                drop(bodyStarts);
-                drop(bodyModuleRanks);
-                drop(bodyModulePublished);
-                drop(bodyArchive);
-                drop(products);
+
+                published = 1;
               }
               case ArchiveSourceIndexResult.Error(long offset) {
                 assert(offset < 0);
@@ -943,14 +935,7 @@ final class NativeCompilerArchiveClosureProgram {
           }
         }
         """
-            .replace(
-                "PHYSICAL_MODULE_OWNERS",
-                ownerRows(comparableModules, callableModules))
-            .replace(
-                "PHYSICAL_PRODUCT_COMPILATION",
-                compilePhysicalProducts ? NativeCompilerPhysicalProductSource.compilation() : "")
-            .replace("PHYSICAL_PRODUCT_PUBLICATION", NativeCompilerPhysicalProductSource.publication())
-            .replace("PHYSICAL_COMPARABLE_COUNT", Integer.toString(comparableModules.size()))
+            .replace("PHYSICAL_PRODUCT_TRANSACTION", transaction)
             .replace(
                 "STRUCTURED_SOURCE_MODULE_OWNER",
                 Integer.toString(owner(PHYSICAL_MODULES.getLast())))
@@ -976,10 +961,7 @@ final class NativeCompilerArchiveClosureProgram {
                 "RESULT_SLOT_VERIFIER_MODULE_OWNER",
                 Integer.toString(owner(PHYSICAL_RESULT_SLOT_VERIFIER_MODULE)))
             .replace("PHYSICAL_CLOSURE_MODULE_COUNT", Integer.toString(
-                CompilerSources.bootstrapModuleManifest().modules().size()))
-            .replace(
-                "PHYSICAL_MODULE_COUNT",
-                Integer.toString(comparableModules.size() + callableModules.size())));
+                CompilerSources.bootstrapModuleManifest().modules().size())));
     return new WheelerCompiler().compileModuleFiles(sources, "example.archive_closure");
   }
 

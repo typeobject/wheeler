@@ -3,9 +3,8 @@ package com.typeobject.wheeler.examples;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
-import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import com.typeobject.wheeler.core.bytecode.InstructionForm.OperandRole;
+import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -23,31 +22,27 @@ final class NativeCompilerCallFormsPhysicalProductExampleTest {
     long expectedInstructions = localFunctions.stream()
         .mapToLong(function -> function.forward().size() + function.inverse().size())
         .sum();
-    assertEquals(4, localFunctions.size());
+    assertEquals(5, localFunctions.size());
 
-    var productProgram = NativeCompilerPhysicalPrograms.callable(module);
-    var manifest = CompilerSources.bootstrapModuleManifest();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(
-        productProgram,
-        framed(CompilerSources.packageArchive(), manifest.canonicalBytes()),
-        1_048_576);
+    // A call to wideLocalCallStatement stays within this module. Only calls
+    // whose targets live in another module need an imported relocation.
+    long imported = localFunctions.stream()
+        .flatMap(function -> function.forward().stream())
+        .filter(instruction -> instruction.opcode().form().roles().contains(OperandRole.FUNCTION))
+        .map(instruction -> expectedProgram.function(
+            Math.toIntExact(instruction.operand(OperandRole.FUNCTION))))
+        .filter(target -> !localFunctions.contains(target))
+        .count();
+    assertEquals(10, imported);
 
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
-
-    assertEquals(1, machine.global("published"));
-    assertEquals(localFunctions.size(), machine.global("physicalRetainedFunctionCount"));
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(1, machine.global("physicalCallableProductCount"));
-    assertEquals(4, machine.global("physicalCallableRelocationCount"));
-    assertEquals(4, machine.global("physicalResolvedCallableTargetCount"));
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
+    var product = NativeCompilerPhysicalBatch.callable(module);
+    assertEquals(localFunctions.size(), product.functions());
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(1, product.callableCount());
+    assertEquals(imported, product.relocations());
+    assertEquals(imported, product.resolved());
+    NativeCompilerPhysicalProductAssertions.assertCallables(
+        CompilerSources.bootstrapModuleManifest(), Map.of(module.name(), expectedProgram),
+        product.transport());
   }
 }

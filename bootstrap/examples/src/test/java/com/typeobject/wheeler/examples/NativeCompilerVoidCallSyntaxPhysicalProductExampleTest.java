@@ -4,9 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
-import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -25,33 +22,16 @@ final class NativeCompilerVoidCallSyntaxPhysicalProductExampleTest {
         .orElseThrow();
     assertEquals(134, expectedFunction.forward().size());
 
-    Program productProgram = NativeCompilerPhysicalPrograms.callable(
-        module);
-    var manifest = CompilerSources.bootstrapModuleManifest();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(
-        productProgram,
-        framed(CompilerSources.packageArchive(), manifest.canonicalBytes()),
-        1_048_576);
-
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    var product = NativeCompilerPhysicalBatch.callable(module);
 
     long expectedInstructions = expectedProgram.functions().stream()
         .filter(function -> function.name().startsWith(module.name() + "::"))
         .mapToLong(function -> function.forward().size() + function.inverse().size())
         .sum();
-    assertEquals(5, machine.global("physicalRetainedFunctionCount"));
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(1, machine.global("physicalCallableProductCount"));
-    assertEquals(1, machine.global("physicalCallableRelocationCount"));
-    assertEquals(1, machine.global("physicalResolvedCallableTargetCount"));
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
+    assertEquals(5, product.functions());
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(1, product.callableCount());
+    assertEquals(1, product.relocations());
+    assertEquals(1, product.resolved());
   }
 }

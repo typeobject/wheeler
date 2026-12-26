@@ -22,7 +22,20 @@ From the repository root:
 ./bootstrap/gradlew -p bootstrap :tools:wheeler --args='check .'
 ```
 
-No root-level Gradle wrapper or build file is retained. That is deliberate: the repository is a Wheeler project with one quarantined host seed, not a Java multiproject wearing Wheeler source as a resource directory.
+Run the physical compiler checks after changing the catalog, products or linker:
+
+```bash
+./bootstrap/gradlew -p bootstrap :examples:closureEvidenceTest
+```
+
+The focused tests share two Wheeler passes over the archive and manifest.
+One handles individual libraries. The other handles imported calls and groups.
+Each VM stays within 65,535 lifetime buffer identities. Each selection starts a
+fresh product archive, resets the counters and assigns ranks from zero. The
+harness checks every owner and frame before sharing the results within that
+test worker. The graph, callable-free and linked closure tests each run a
+separate VM. The linked closure test compares the complete selected
+artifact prefix with stage 0 and checks each relocated callable body.
 
 ## Trust boundary
 

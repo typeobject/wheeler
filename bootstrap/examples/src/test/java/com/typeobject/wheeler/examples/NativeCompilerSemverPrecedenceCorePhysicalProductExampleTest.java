@@ -4,8 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import org.junit.jupiter.api.Tag;
@@ -34,23 +32,14 @@ final class NativeCompilerSemverPrecedenceCorePhysicalProductExampleTest {
       }
     }
 
-    var productProgram = NativeCompilerPhysicalPrograms.callable(module);
-    byte[] archive = CompilerSources.packageArchive();
-    byte[] manifest = CompilerSources.bootstrapModuleManifest().canonicalBytes();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(
-        productProgram,
-        framed(archive, manifest),
-        1_048_576);
-
-    CompilerMachineRunner.runWithoutRewindHistory(machine);
-
-    assertEquals(expectedFunctions, machine.global("physicalRetainedFunctionCount"));
-    assertEquals(expectedInstructions, machine.global("physicalRetainedInstructionCount"));
-    assertEquals(1, machine.global("physicalCallableProductCount"));
-    assertEquals(6, machine.global("physicalCallableRelocationCount"));
+    var product = NativeCompilerPhysicalBatch.callable(module);
+    assertEquals(expectedFunctions, product.functions());
+    assertEquals(expectedInstructions, product.instructions());
+    assertEquals(1, product.callableCount());
+    assertEquals(6, product.relocations());
     assertEquals(
-        machine.global("physicalCallableRelocationCount"),
-        machine.global("physicalResolvedCallableTargetCount"));
+        product.relocations(),
+        product.resolved());
   }
 
   @Test
@@ -86,14 +75,5 @@ final class NativeCompilerSemverPrecedenceCorePhysicalProductExampleTest {
             + "1.0.0-rc.1/1.0.0").getBytes(StandardCharsets.US_ASCII));
 
     machine.run();
-  }
-
-  private static byte[] framed(byte[] archive, byte[] manifest) {
-    return ByteBuffer.allocate(Integer.BYTES + archive.length + manifest.length)
-        .order(ByteOrder.LITTLE_ENDIAN)
-        .putInt(archive.length)
-        .put(archive)
-        .put(manifest)
-        .array();
   }
 }

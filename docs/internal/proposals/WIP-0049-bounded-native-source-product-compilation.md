@@ -206,6 +206,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 - [x] Final callable local types consume validated temporary nominal projections and exact function-local carrier projections. Aggregate construction operands consume stable aggregate projections.
 - [x] Proof and result-slot products compile through the counted path. `ProofRules.w` is retained as its physical semantic owner, `ResultSlotVerifier.w` compiles byte for byte without dependency source, and linked proof rows share the verified product container.
 - [x] WIP-0052 publishes bounded multi-statement block and loop products. Physical loops remain source control flow and are not rewritten as recursion. Physical adoption remains tracked by WIP-0052.
+- [x] `NativeCompilerPhysicalBatch` checks the physical graph once for individual
+  libraries and once for calls and groups. Each selection compiles its own ranges and
+  publishes a separate archive and relocation table. The reader checks ranks,
+  byte counts and footers before sharing the batch. The full link runs separately.
 - [ ] Every physical compiler module publishes one source-local product artifact.
   The selected set uses direct structured products for callable bodies and canonical
   empty products for callable-free owners. Imported calls resolve from copied names,

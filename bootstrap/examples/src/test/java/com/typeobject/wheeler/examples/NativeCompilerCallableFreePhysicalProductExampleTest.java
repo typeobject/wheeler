@@ -31,7 +31,7 @@ final class NativeCompilerCallableFreePhysicalProductExampleTest {
     var manifest = CompilerSources.bootstrapModuleManifest();
     assertEquals("wheeler.compiler.main", manifest.root());
     List<Reference> references = references(manifest);
-    assertEquals(21, references.size(), "complete current compiler-target callable-free inventory");
+    assertEquals(23, references.size(), "complete current compiler-target callable-free inventory");
     byte[] expected = transport(references);
     var selected = references.stream().map(Reference::module).toList();
     var productProgram = NativeCompilerArchiveClosureProgram.program(true, selected, List.of());
@@ -84,8 +84,12 @@ final class NativeCompilerCallableFreePhysicalProductExampleTest {
       var oracle = new WheelerCompiler().compileLibraryModuleFiles(
           CompilerSources.moduleClosure(module.name()), module.name());
       assertEquals(1, oracle.functions().size(), module.name());
-      // These physical owners are constant authorities, not nominal descriptor evidence.
-      assertTrue(module.imports().isEmpty(), module.name());
+      // The global schema derives its widths from two other constant tables.
+      // Keep the import inventory exact and compare its emitted bytes too.
+      List<String> imports = module.name().equals("wheeler.compiler.closure.source_global_schema")
+          ? List.of("wheeler.compiler.compiler_token_limits", "wheeler.compiler.opcodes")
+          : List.of();
+      assertEquals(imports, module.imports(), module.name());
       assertTrue(oracle.globals().isEmpty(), module.name());
       assertTrue(oracle.recordTypes().isEmpty(), module.name());
       assertTrue(oracle.variantTypes().isEmpty(), module.name());

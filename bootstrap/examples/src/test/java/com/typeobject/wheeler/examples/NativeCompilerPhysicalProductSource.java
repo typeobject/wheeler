@@ -1,5 +1,6 @@
 package com.typeobject.wheeler.examples;
 
+import com.typeobject.wheeler.examples.NativeCompilerArchiveClosureProgram.PhysicalModule;
 import java.util.List;
 
 /** Owns the physical source-product compilation transaction used by closure evidence. */
@@ -170,7 +171,54 @@ final class NativeCompilerPhysicalProductSource {
     return routing.toString();
   }
 
-  static String compilation() {
+  static String transaction(
+      boolean compile, List<PhysicalModule> comparable, List<PhysicalModule> callable) {
+    int count = comparable.size() + callable.size();
+    return """
+        long outputCursor = 0;
+        OWNERS
+        SELECTION
+        setOutputLength(output, outputCursor);
+        """
+        .replace("OWNERS", NativeCompilerPhysicalSelection.ownerRows(comparable, callable))
+        .replace("SELECTION", selection(compile, "", count))
+        .replace("PHYSICAL_COMPARABLE_COUNT", Integer.toString(comparable.size()))
+        .replace("PHYSICAL_MODULE_COUNT", Integer.toString(count));
+  }
+
+  // Each module contributes at most one 32 KiB artifact. Reserving the full
+  // 4 MiB archive alongside the batch output exhausts the VM's live storage.
+  // The four rank columns always have one slot per possible manifest owner.
+  static String selection(boolean compile, String header, int maxModules) {
+    int capacity = Math.min(4_194_304, maxModules * 32_768);
+    int region = capacity + 4 * 512 * Long.BYTES;
+    return """
+        region products = new region(/* bytes= */ REGION_BYTES, /* allocations= */ 5);
+        bytes bodyArchive = allocateBytes(products, /* length= */ ARCHIVE_BYTES);
+        words bodyModulePublished = allocate(products, /* length= */ 512);
+        words bodyModuleRanks = allocate(products, /* length= */ 512);
+        words bodyStarts = allocate(products, /* length= */ 512);
+        words bodyLengths = allocate(products, /* length= */ 512);
+
+        PHYSICAL_PRODUCT_COMPILATION
+        SELECTION_HEADER
+        PHYSICAL_PRODUCT_PUBLICATION
+
+        drop(bodyLengths);
+        drop(bodyStarts);
+        drop(bodyModuleRanks);
+        drop(bodyModulePublished);
+        drop(bodyArchive);
+        drop(products);
+        """
+        .replace("REGION_BYTES", Integer.toString(region))
+        .replace("ARCHIVE_BYTES", Integer.toString(capacity))
+        .replace("PHYSICAL_PRODUCT_COMPILATION", compile ? compilation() : "")
+        .replace("SELECTION_HEADER", header)
+        .replace("PHYSICAL_PRODUCT_PUBLICATION", publication());
+  }
+
+  private static String compilation() {
     return """
         if (closure.moduleCount == PHYSICAL_CLOSURE_MODULE_COUNT) {
           long physicalProduct = 0;
@@ -599,15 +647,15 @@ final class NativeCompilerPhysicalProductSource {
         .replace("DIRECT_SOURCE_MODULE_ROUTING", directSourceRouting());
   }
 
-  static String publication() {
+  private static String publication() {
     return """
         if (1 < bufferLength(output)) {
           long physicalByte = 0;
           while (physicalByte < physicalRetainedProductLength) limit 16777216 {
-            setByte(output, physicalByte, bodyArchive[physicalByte]);
+            setByte(output, outputCursor + physicalByte, bodyArchive[physicalByte]);
             physicalByte += 1;
           }
-          long physicalMetadata = physicalRetainedProductLength;
+          long physicalMetadata = outputCursor + physicalRetainedProductLength;
           long physicalArtifact = 0;
           while (physicalArtifact < PHYSICAL_MODULE_COUNT) limit 512 {
             long physicalArtifactOwner = physicalOwners[physicalArtifact];
@@ -676,9 +724,10 @@ final class NativeCompilerPhysicalProductSource {
             physicalMetadata + 7,
             physicalCallableRelocationCount % 256
           );
-          setOutputLength(output, physicalMetadata + 8);
+          outputCursor = physicalMetadata + 8;
         } else {
           setByte(output, 0, 1);
+          outputCursor = 1;
         }
         """;
   }
