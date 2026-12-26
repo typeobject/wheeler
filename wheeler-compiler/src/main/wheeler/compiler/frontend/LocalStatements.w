@@ -97,7 +97,18 @@ classical class LocalStatements {
         statementStart,
         opcode
       );
-      long sourceToken = localLiteralAssignmentConditionToken(statementStart, opcode);
+      long targetToken = localLiteralAssignmentTargetToken(
+        source,
+        tokenStarts,
+        statementStart,
+        opcode
+      );
+      long sourceToken = localLiteralAssignmentConditionToken(
+        statementStart,
+        opcode,
+        targetToken
+      );
+
       long assignmentSourceLocal = resolvePriorDeclaration(
         source,
         tokenStarts,
@@ -106,12 +117,6 @@ classical class LocalStatements {
         previousCount,
         sourceToken,
         booleanCondition == false
-      );
-      long targetToken = localLiteralAssignmentTargetToken(
-        source,
-        tokenStarts,
-        statementStart,
-        opcode
       );
       long targetLocal = resolvePriorDeclaration(
         source,

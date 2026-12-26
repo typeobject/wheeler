@@ -52,10 +52,11 @@ classical class Conditionals {
     return opcode == STATEMENT_IF_LITERAL_LT_LOCAL_ASSIGN_LOCAL_NAMED;
   }
 
-  /// Returns the condition-local token for one local-literal assignment guard.
-  public long localLiteralAssignmentConditionToken(long statementStart, long opcode) {
+  /// A reversed guard ends with the local, `)` and `{`. Count back from
+  /// the assignment so the sign of a leading literal cannot move the name.
+  public long localLiteralAssignmentConditionToken(long statementStart, long opcode, long target) {
     if (localLiteralAssignmentReversed(opcode)) {
-      return statementStart + 4;
+      return target - 3;
     }
 
     return statementStart + 2;
@@ -104,12 +105,54 @@ classical class Conditionals {
     long opcode
   ) {
     long literalToken = localLiteralAssignmentComparisonToken(statementStart, opcode);
-    long literal = sourceTokenCode(source, tokenStarts, tokenLengths, literalToken);
-    if (literal == TOKEN_TRUE) {
-      return true;
+    return booleanTokenCode(sourceTokenCode(source, tokenStarts, tokenLengths, literalToken));
+  }
+
+  // Both guards start with `if (` and end the comparison with `) {`.
+  // A candidate opcode says which operator to expect. It cannot establish
+  // that the input contains the complete punctuation.
+  private boolean guard(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long start,
+    long operator,
+    boolean less,
+    long close
+  ) {
+    if (
+      punctuationAt(source, kinds, starts, start + 1, PUNCTUATION_OPEN_PAREN) == false
+    ) {
+      return false;
     }
 
-    return literal == TOKEN_FALSE;
+    if (less) {
+      if (
+        punctuationAt(source, kinds, starts, operator, PUNCTUATION_LESS_THAN) == false
+      ) {
+        return false;
+      }
+    } else {
+      if (
+        punctuationAt(source, kinds, starts, operator, PUNCTUATION_ASSIGN) == false
+      ) {
+        return false;
+      }
+
+      if (
+        punctuationAt(source, kinds, starts, operator + 1, PUNCTUATION_ASSIGN) == false
+      ) {
+        return false;
+      }
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, close, PUNCTUATION_CLOSE_PAREN) == false
+    ) {
+      return false;
+    }
+
+    return punctuationAt(source, kinds, starts, close + 1, PUNCTUATION_OPEN_BRACE);
   }
 
   /// Returns the exact token width of one local-literal assignment guard.
@@ -125,57 +168,17 @@ classical class Conditionals {
       return -1;
     }
 
-    long conditionToken = localLiteralAssignmentConditionToken(statementStart, opcode);
-    long literalToken = localLiteralAssignmentComparisonToken(statementStart, opcode);
-    if (tokenKinds[conditionToken] == 1) {} else {
-      return -1;
-    }
-
-    long literalWidth = 1;
-    long literal = sourceTokenCode(source, tokenStarts, tokenLengths, literalToken);
-    boolean booleanLiteral = literal == TOKEN_TRUE;
-    if (literal == TOKEN_FALSE) {
-      booleanLiteral = true;
-    }
-
-    if (booleanLiteral == false) {
-      literalWidth = signedNumberWidth(source, tokenKinds, tokenStarts, literalToken);
-      if (literalWidth < 1) {
-        return -1;
-      }
-
-      if (signedNumberValid(source, tokenStarts, tokenLengths, literalToken) == false) {
-        return -1;
-      }
-    }
-
-    if (localLiteralAssignmentLessThan(opcode)) {
-      if (booleanLiteral) {
-        return -1;
-      }
-
-      long lessThanToken = statementStart + 3;
-      if (localLiteralAssignmentReversed(opcode)) {
-        lessThanToken = literalToken + literalWidth;
-      }
-
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, lessThanToken, PUNCTUATION_LESS_THAN)
-          == false
-      ) {
+    long literal = localLiteralAssignmentComparisonToken(statementStart, opcode);
+    boolean less = localLiteralAssignmentLessThan(opcode);
+    if (
+      booleanTokenCode(sourceTokenCode(source, tokenStarts, tokenLengths, literal))
+    ) {
+      if (less) {
         return -1;
       }
     } else {
       if (
-        punctuationAt(source, tokenKinds, tokenStarts, statementStart + 3, PUNCTUATION_ASSIGN)
-          == false
-      ) {
-        return -1;
-      }
-
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, statementStart + 4, PUNCTUATION_ASSIGN)
-          == false
+        checkedSignedWidth(source, tokenKinds, tokenStarts, tokenLengths, literal) < 1
       ) {
         return -1;
       }
@@ -187,21 +190,24 @@ classical class Conditionals {
       statementStart,
       opcode
     );
-    if (tokenKinds[targetToken] == 1) {} else {
+    long local = localLiteralAssignmentConditionToken(statementStart, opcode, targetToken);
+    if (tokenKinds[local] != 1) {
       return -1;
     }
 
+    long operator = statementStart + 3;
+    if (localLiteralAssignmentReversed(opcode)) {
+      operator = local - 1;
+    }
+
     if (
-      punctuationAt(source, tokenKinds, tokenStarts, targetToken - 2, PUNCTUATION_CLOSE_PAREN)
+      guard(source, tokenKinds, tokenStarts, statementStart, operator, less, targetToken - 2)
         == false
     ) {
       return -1;
     }
 
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, targetToken - 1, PUNCTUATION_OPEN_BRACE)
-        == false
-    ) {
+    if (tokenKinds[targetToken] != 1) {
       return -1;
     }
 
@@ -212,10 +218,8 @@ classical class Conditionals {
     }
 
     long assigned = sourceTokenCode(source, tokenStarts, tokenLengths, targetToken + 2);
-    if (assigned == TOKEN_TRUE) {} else {
-      if (assigned == TOKEN_FALSE) {} else {
-        return -1;
-      }
+    if (booleanTokenCode(assigned) == false) {
+      return -1;
     }
 
     if (
@@ -316,81 +320,31 @@ classical class Conditionals {
       return -1;
     }
 
+    if (tokenKinds[statementStart + 2] != 1) {
+      return -1;
+    }
+
+    boolean less = literalComparisonConditionalLessThan(statementKind);
+    long right = statementStart + 5;
+    if (less) {
+      right = statementStart + 4;
+    }
+
+    long width = namedOrSignedWidth(source, tokenKinds, tokenStarts, tokenLengths, right);
+    if (width < 1) {
+      return -1;
+    }
+
+    long closeCondition = right + width;
     if (
-      punctuationAt(
+      guard(
         source,
         tokenKinds,
         tokenStarts,
-        statementStart + 1,
-        PUNCTUATION_OPEN_PAREN
-      ) == false
-    ) {
-      return -1;
-    }
-
-    if (tokenKinds[statementStart + 2] == 1) {} else {
-      return -1;
-    }
-
-    long comparisonStart = statementStart + 5;
-    if (literalComparisonConditionalLessThan(statementKind)) {
-      comparisonStart = statementStart + 4;
-      if (
-        punctuationAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          statementStart + 3,
-          PUNCTUATION_LESS_THAN
-        ) == false
-      ) {
-        return -1;
-      }
-    } else {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, statementStart + 3, PUNCTUATION_ASSIGN)
-          == false
-      ) {
-        return -1;
-      }
-
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, statementStart + 4, PUNCTUATION_ASSIGN)
-          == false
-      ) {
-        return -1;
-      }
-    }
-
-    long comparisonWidth = 1;
-    if (tokenKinds[comparisonStart] == 1) {} else {
-      comparisonWidth = signedNumberWidth(source, tokenKinds, tokenStarts, comparisonStart);
-      if (comparisonWidth < 1) {
-        return -1;
-      }
-
-      if (
-        signedNumberValid(source, tokenStarts, tokenLengths, comparisonStart) == false
-      ) {
-        return -1;
-      }
-    }
-
-    long closeCondition = comparisonStart + comparisonWidth;
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, closeCondition, PUNCTUATION_CLOSE_PAREN)
-        == false
-    ) {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        closeCondition + 1,
-        PUNCTUATION_OPEN_BRACE
+        statementStart,
+        statementStart + 3,
+        less,
+        closeCondition
       ) == false
     ) {
       return -1;
@@ -439,16 +393,15 @@ classical class Conditionals {
       operandToken += 1;
     }
 
-    long operandWidth = 1;
-    if (tokenKinds[operandToken] == 1) {} else {
-      operandWidth = signedNumberWidth(source, tokenKinds, tokenStarts, operandToken);
-      if (operandWidth < 1) {
-        return -1;
-      }
-
-      if (signedNumberValid(source, tokenStarts, tokenLengths, operandToken) == false) {
-        return -1;
-      }
+    long operandWidth = namedOrSignedWidth(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      operandToken
+    );
+    if (operandWidth < 1) {
+      return -1;
     }
 
     if (

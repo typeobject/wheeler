@@ -60,7 +60,7 @@ final class NativeCompilerArchiveClosureExampleTest {
         "physical declaration products",
         () -> assertEquals(2_275, machine.global("symbolCount")),
         () -> assertEquals(machine.global("symbolCount"), machine.global("resolvedSymbolCount")),
-        () -> assertEquals(2_382, machine.global("callableCount")));
+        () -> assertEquals(2_401, machine.global("callableCount")));
     assertTrue(machine.global("callableParameterCount") > 1_000);
     assertTrue(machine.global("borrowedParameterCount") > 0);
     assertTrue(machine.global("mutableParameterCount") > 0);

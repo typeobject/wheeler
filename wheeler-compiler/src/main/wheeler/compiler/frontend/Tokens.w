@@ -182,6 +182,10 @@ classical class Tokens {
     }
 
     if (punctuationAt(source, tokenKinds, tokenStarts, token, PUNCTUATION_MINUS)) {
+      if (bufferLength(tokenKinds) == token + 1) {
+        return -1;
+      }
+
       if (tokenKinds[token + 1] == 2) {
         return 2;
       }
@@ -259,6 +263,42 @@ classical class Tokens {
   ) {
     NumberValue number = signedTokenNumber(source, tokenStarts, tokenLengths, token);
     return number.valid;
+  }
+
+  /// Keep the magnitude inside the same token window as its sign. Callers
+  /// use this width to find the punctuation following an operand.
+  public long checkedSignedWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token
+  ) {
+    long width = signedNumberWidth(source, kinds, starts, token);
+    if (width < 1) {
+      return -1;
+    }
+
+    if (signedNumberValid(source, starts, lengths, token)) {
+      return width;
+    }
+
+    return -1;
+  }
+
+  /// A name always occupies one token. Resolution later checks its type.
+  public long namedOrSignedWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token
+  ) {
+    if (kinds[token] == 1) {
+      return 1;
+    }
+
+    return checkedSignedWidth(source, kinds, starts, lengths, token);
   }
 
   /// Decodes one signed integer token after canonical syntax validation.

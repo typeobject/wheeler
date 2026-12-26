@@ -132,12 +132,12 @@ classical class LoopForms {
 
     boolean reversed = whileReversed(source, tokenStarts, statementStart);
     long targetToken = whileTargetToken(source, tokenStarts, statementStart);
-    if (tokenKinds[targetToken] == 1) {} else {
+    if (tokenKinds[targetToken] != 1) {
       return -1;
     }
 
     if (reversed) {
-      if (tokenLengths[statementStart + 2] == 1) {} else {
+      if (tokenLengths[statementStart + 2] != 1) {
         return -1;
       }
     }
@@ -150,20 +150,15 @@ classical class LoopForms {
     }
 
     long conditionRight = statementStart + 4;
-    long conditionWidth = 1;
-    if (reversed) {} else {
-      if (tokenKinds[conditionRight] == 1) {} else {
-        conditionWidth = signedNumberWidth(source, tokenKinds, tokenStarts, conditionRight);
-        if (conditionWidth < 1) {
-          return -1;
-        }
-
-        if (
-          signedNumberValid(source, tokenStarts, tokenLengths, conditionRight) == false
-        ) {
-          return -1;
-        }
-      }
+    long conditionWidth = namedOrSignedWidth(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      conditionRight
+    );
+    if (conditionWidth < 1) {
+      return -1;
     }
 
     long closeCondition = conditionRight + conditionWidth;
@@ -175,22 +170,21 @@ classical class LoopForms {
     }
 
     if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, closeCondition + 1) == TOKEN_LIMIT
-    ) {} else {
+      sourceTokenCode(source, tokenStarts, tokenLengths, closeCondition + 1) != TOKEN_LIMIT
+    ) {
       return -1;
     }
 
     long limitToken = closeCondition + 2;
-    long limitWidth = 1;
-    if (tokenKinds[limitToken] == 1) {} else {
-      limitWidth = signedNumberWidth(source, tokenKinds, tokenStarts, limitToken);
-      if (limitWidth < 1) {
-        return -1;
-      }
-
-      if (signedNumberValid(source, tokenStarts, tokenLengths, limitToken) == false) {
-        return -1;
-      }
+    long limitWidth = namedOrSignedWidth(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      limitToken
+    );
+    if (limitWidth < 1) {
+      return -1;
     }
 
     long openBody = limitToken + limitWidth;
@@ -201,56 +195,18 @@ classical class LoopForms {
     }
 
     long updateTarget = openBody + 1;
-    if (tokenKinds[updateTarget] == 1) {} else {
-      return -1;
-    }
-
     if (
-      sameTokenText(source, tokenStarts, tokenLengths, targetToken, updateTarget) == false
+      unitLoopTail(
+        source,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        targetToken,
+        updateTarget,
+        false
+      )
     ) {
-      return -1;
-    }
-
-    long updateOperator = utf8Scalar(source, tokenStarts[updateTarget + 1]);
-    boolean acceptedOperator = updateOperator == PUNCTUATION_PLUS;
-    if (updateOperator == PUNCTUATION_MINUS) {
-      acceptedOperator = true;
-    }
-
-    if (updateOperator == PUNCTUATION_CARET) {
-      acceptedOperator = true;
-    }
-
-    if (acceptedOperator == false) {
-      return -1;
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, updateTarget + 2, PUNCTUATION_ASSIGN) == false
-    ) {
-      return -1;
-    }
-
-    if (utf8Scalar(source, tokenStarts[updateTarget + 3]) == SCALAR_DIGIT_ONE) {} else {
-      return -1;
-    }
-
-    if (tokenLengths[updateTarget + 3] == 1) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, updateTarget + 4, PUNCTUATION_SEMICOLON)
-        == false
-    ) {
-      return -1;
-    }
-
-    long closeBody = updateTarget + 5;
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, closeBody, PUNCTUATION_CLOSE_BRACE)
-    ) {
-      return closeBody - statementStart + 1;
+      return updateTarget + 6 - statementStart;
     }
 
     return -1;
