@@ -87,6 +87,13 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void fitsCallableCoordinatesAndTypeWindowsInNativeFrames() throws Exception {
+    checkFrames(
+        "compiler/closure/layouts/source/carriers/CallableCoordinateProducts.w",
+        "compiler/closure/products/CallableTypeProducts.w");
+  }
+
+  @Test
   void keepsTheBootstrapCoreWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames("compiler/Core.w");
   }
