@@ -201,7 +201,7 @@ final class NativeCompilerSignedOrderingExampleTest {
       assertArtifact(compiler, source("", "", "long " + word + " = -1; observed = 7;"), true);
       String state = "module consumer.globals; classical class Literal { state long " + word
           + " = -1; entry void main() { } }";
-      var writer = new VirtualMachine(compiler, state.getBytes(StandardCharsets.UTF_8), 32_768);
+      var writer = CompilerMachineRunner.singleSource(compiler, state.getBytes(StandardCharsets.UTF_8), 32_768);
       CompilerMachineRunner.runWithoutRewindHistory(writer);
       assertArrayEquals(new BytecodeWriter().write(reference(state)), writer.hostOutput());
       var execution = new VirtualMachine(new BytecodeReader().read(writer.hostOutput()));
@@ -227,7 +227,7 @@ final class NativeCompilerSignedOrderingExampleTest {
     Program compiler = CompilerSources.minimalCompilerProgram();
     String source = source("", "", "assert(-9223372036854775808 < observed); observed = 7;");
     byte[] expected = new BytecodeWriter().write(reference(source));
-    var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), expected.length);
+    var writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), expected.length);
     var initial = writer.snapshot();
     writer.run();
     assertArrayEquals(expected, writer.hostOutput());
@@ -245,7 +245,7 @@ final class NativeCompilerSignedOrderingExampleTest {
   }
 
   static void assertRejected(Program compiler, String source, int capacity, boolean history) {
-    var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), capacity);
+    var writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), capacity);
     var initial = writer.snapshot();
     if (history) { assertThrows(VmTrap.class, writer::run, source); }
     else { assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(writer), source); }
@@ -265,7 +265,7 @@ final class NativeCompilerSignedOrderingExampleTest {
 
   static void assertArtifact(Program compiler, String source, boolean passes) {
     Program expected = reference(source);
-    VirtualMachine writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), 32_768);
+    VirtualMachine writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), 32_768);
     assertDoesNotThrow(() -> CompilerMachineRunner.runWithoutRewindHistory(writer), source);
     assertEquals(MachineStatus.HALTED, writer.status());
     assertArrayEquals(new BytecodeWriter().write(expected), writer.hostOutput());

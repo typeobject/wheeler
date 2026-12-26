@@ -943,7 +943,7 @@ class NativeVmExampleTest {
     CoreSources.addBinaryClosure(modules);
     Program compiler = new WheelerCompiler().compileModuleFiles(
         modules, "wheeler.compiler.main");
-    VirtualMachine machine = new VirtualMachine(
+    VirtualMachine machine = CompilerMachineRunner.singleSource(
         compiler, source.getBytes(StandardCharsets.UTF_8), 1024);
     machine.run();
     return machine.hostOutput();

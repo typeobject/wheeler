@@ -104,6 +104,15 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         closure + "PackageTarget.w");
   }
 
+  @Test
+  void keepsBinaryCompilationWithinTheScannerAndFrameLimits() throws Exception {
+    checkFrames(
+        "MinimalCompiler.w",
+        "compiler/closure/inputs/CompilerExecution.w",
+        "compiler/closure/products/CountedConstantExecutor.w",
+        "compiler/closure/products/ProductRootSource.w");
+  }
+
   private static void checkFrames(String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.

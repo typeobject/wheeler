@@ -42,6 +42,14 @@ Three different paths provide native evidence today:
 - The scalar AOT path executes a verified subset on x86-64 Linux. Stage 0 still
   owns that backend. Native execution does not imply self-hosted compilation.
 
+The `compiler` target accepts binary input. A four-byte little-endian zero
+followed by a UTF-8 source selects single-source compilation. A positive
+length gives the package archive size in bytes. Append that archive and its
+canonical bootstrap module manifest in that order. The compiler checks the
+`compiler` tool target, source identities and graph before it emits a qualified
+root executable. This entry accepts local scalar constant dependencies. A
+second executable module or an external dependency still fails before output.
+
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.
 It includes calls, callee bodies, executed inverse bodies, and termination.

@@ -25,7 +25,7 @@ class MinimalCompilerExampleTest {
     String source =
         "classical class LongClass { state long value = 7; "
             + "entry void main() { value += 5; } }";
-    VirtualMachine writer = new VirtualMachine(
+    VirtualMachine writer = CompilerMachineRunner.singleSource(
         writerProgram, source.getBytes(StandardCharsets.UTF_8), 512);
     var initial = writer.snapshot();
 
@@ -39,7 +39,7 @@ class MinimalCompilerExampleTest {
     assertEquals(504, emitted.length);
     assertArrayEquals(stageZero, emitted);
     String moduleSource = "module examples.seed; " + source;
-    VirtualMachine moduleWriter = new VirtualMachine(
+    VirtualMachine moduleWriter = CompilerMachineRunner.singleSource(
         writerProgram, moduleSource.getBytes(StandardCharsets.UTF_8), 528);
     moduleWriter.run();
     assertArrayEquals(
@@ -49,7 +49,7 @@ class MinimalCompilerExampleTest {
     String helperModuleSource = "module examples.seed; classical class ModuleHelper { "
         + "state long value = 1; private void bump() { value += 2; } "
         + "entry void main() { bump(); assert(value == 3); } }";
-    VirtualMachine helperModuleWriter = new VirtualMachine(
+    VirtualMachine helperModuleWriter = CompilerMachineRunner.singleSource(
         writerProgram, helperModuleSource.getBytes(StandardCharsets.UTF_8), 1024);
     var helperModuleInitial = helperModuleWriter.snapshot();
     helperModuleWriter.run();
@@ -65,7 +65,7 @@ class MinimalCompilerExampleTest {
         "module examples.seed; classical class NoStateModuleHelper { "
             + "public void inspect() { boolean ready = true; assert(ready); } "
             + "entry void main() { inspect(); } }";
-    VirtualMachine noStateHelperModuleWriter = new VirtualMachine(
+    VirtualMachine noStateHelperModuleWriter = CompilerMachineRunner.singleSource(
         writerProgram, noStateHelperModuleSource.getBytes(StandardCharsets.UTF_8), 1024);
     noStateHelperModuleWriter.run();
     assertArrayEquals(
@@ -77,7 +77,7 @@ class MinimalCompilerExampleTest {
             + "rev void inspect() { } "
             + "theorem inspectInverse proves inverse(inspect); "
             + "entry void main() { inspect(); reverse { inspect(); } } }";
-    VirtualMachine noStateProofModuleWriter = new VirtualMachine(
+    VirtualMachine noStateProofModuleWriter = CompilerMachineRunner.singleSource(
         writerProgram, noStateProofModuleSource.getBytes(StandardCharsets.UTF_8), 1024);
     noStateProofModuleWriter.run();
     assertArrayEquals(
@@ -88,25 +88,25 @@ class MinimalCompilerExampleTest {
         + "state long value = 1; rev void bump() { value += 2; } "
         + "theorem bumpInverse proves inverse(bump); "
         + "entry void main() { bump(); reverse { bump(); } } }";
-    VirtualMachine proofModuleWriter = new VirtualMachine(
+    VirtualMachine proofModuleWriter = CompilerMachineRunner.singleSource(
         writerProgram, proofModuleSource.getBytes(StandardCharsets.UTF_8), 1024);
     proofModuleWriter.run();
     assertArrayEquals(
         new BytecodeWriter().write(new WheelerCompiler().compileModuleFiles(
             Map.of("ModuleProof.w", proofModuleSource), "examples.seed")),
         proofModuleWriter.hostOutput());
-    VirtualMachine malformedModule = new VirtualMachine(
+    VirtualMachine malformedModule = CompilerMachineRunner.singleSource(
         writerProgram,
         ("module examples.; " + source).getBytes(StandardCharsets.UTF_8),
         528);
     assertThrows(VmTrap.class, malformedModule::run);
-    VirtualMachine undersizedOutput = new VirtualMachine(
+    VirtualMachine undersizedOutput = CompilerMachineRunner.singleSource(
         writerProgram, source.getBytes(StandardCharsets.UTF_8), emitted.length - 1);
     assertThrows(VmTrap.class, undersizedOutput::run);
     assertArrayEquals(new byte[emitted.length - 1], undersizedOutput.hostOutput());
     for (long variant = 1; variant <= 32; variant++) {
       String decorated = decoratedMinimalSource(variant);
-      VirtualMachine decoratedWriter = new VirtualMachine(
+      VirtualMachine decoratedWriter = CompilerMachineRunner.singleSource(
           writerProgram, decorated.getBytes(StandardCharsets.UTF_8), 512);
       decoratedWriter.run();
       assertArrayEquals(stageZero, decoratedWriter.hostOutput());
@@ -115,12 +115,12 @@ class MinimalCompilerExampleTest {
           new WheelerCompiler().compileToBytecode(decorated));
     }
     String commentHeavy = "/*c*/".repeat(3000) + source;
-    VirtualMachine commentHeavyWriter = new VirtualMachine(
+    VirtualMachine commentHeavyWriter = CompilerMachineRunner.singleSource(
         writerProgram, commentHeavy.getBytes(StandardCharsets.UTF_8), 512);
     CompilerMachineRunner.runWithoutRewindHistory(commentHeavyWriter);
     assertArrayEquals(stageZero, commentHeavyWriter.hostOutput());
     String commentOverflow = "/*c*/".repeat(4096) + source;
-    VirtualMachine commentOverflowWriter = new VirtualMachine(
+    VirtualMachine commentOverflowWriter = CompilerMachineRunner.singleSource(
         writerProgram, commentOverflow.getBytes(StandardCharsets.UTF_8), 512);
     assertThrows(
         VmTrap.class,
@@ -893,7 +893,7 @@ class MinimalCompilerExampleTest {
   private void assertDifferentialHalt(
       Program writerProgram,
       String source) {
-    VirtualMachine writer = new VirtualMachine(
+    VirtualMachine writer = CompilerMachineRunner.singleSource(
         writerProgram, source.getBytes(StandardCharsets.UTF_8), 8192);
     CompilerMachineRunner.runWithoutRewindHistory(writer);
     assertArrayEquals(
@@ -908,7 +908,7 @@ class MinimalCompilerExampleTest {
   private void assertDifferentialTrap(
       Program writerProgram,
       String source) {
-    VirtualMachine writer = new VirtualMachine(
+    VirtualMachine writer = CompilerMachineRunner.singleSource(
         writerProgram, source.getBytes(StandardCharsets.UTF_8), 8192);
     CompilerMachineRunner.runWithoutRewindHistory(writer);
     assertArrayEquals(
@@ -924,7 +924,7 @@ class MinimalCompilerExampleTest {
       String source,
       String global,
       long expected) {
-    VirtualMachine writer = new VirtualMachine(
+    VirtualMachine writer = CompilerMachineRunner.singleSource(
         writerProgram, source.getBytes(StandardCharsets.UTF_8), 8192);
     try {
       CompilerMachineRunner.runWithoutRewindHistory(writer);

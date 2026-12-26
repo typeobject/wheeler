@@ -634,7 +634,7 @@ class MinimalCompilerResultExampleTest {
   }
 
   private static VirtualMachine writer(Program writerProgram, String source) {
-    return new VirtualMachine(
+    return CompilerMachineRunner.singleSource(
         writerProgram,
         source.getBytes(StandardCharsets.UTF_8),
         8192);

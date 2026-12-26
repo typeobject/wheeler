@@ -545,14 +545,14 @@ class MinimalCompilerConstantExampleTest {
   }
 
   private static byte[] compileNative(Program compiler, String source) {
-    VirtualMachine writer = new VirtualMachine(
+    VirtualMachine writer = CompilerMachineRunner.singleSource(
         compiler, source.getBytes(StandardCharsets.UTF_8), OUTPUT_CAPACITY);
     CompilerMachineRunner.runWithoutRewindHistory(writer);
     return writer.hostOutput();
   }
 
   private static void assertNativeTrap(Program compiler, String source) {
-    VirtualMachine writer = new VirtualMachine(
+    VirtualMachine writer = CompilerMachineRunner.singleSource(
         compiler, source.getBytes(StandardCharsets.UTF_8), OUTPUT_CAPACITY);
     assertThrows(
         VmTrap.class,

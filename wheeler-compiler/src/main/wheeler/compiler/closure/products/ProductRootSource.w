@@ -160,7 +160,70 @@ classical class ProductRootSources {
     return -1;
   }
 
-  private long writeProductSource(
+  private ProductConstantExpression constantAt(
+    borrow byteview archive,
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token,
+    long count,
+    long firstSymbol,
+    long symbolCount,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words imports
+  ) {
+    // A local constant shadows an unqualified import. It cannot hide the
+    // first segment of a module path in a qualified reference.
+    ProductConstantExpression qualified = lookupQualifiedProductConstant(
+      source,
+      starts,
+      lengths,
+      token,
+      count,
+      archive,
+      imports
+    );
+    if (qualified.found) {
+      return qualified;
+    }
+
+    if (
+      localName(
+        archive,
+        source,
+        starts,
+        lengths,
+        token,
+        firstSymbol,
+        symbolCount,
+        symbolStarts,
+        symbolLengths
+      )
+    ) {
+      return new ProductConstantExpression(0, token + 1, false, false, true);
+    }
+
+    ProductConstantResolution local = lookupProductConstant(
+      source,
+      starts,
+      lengths,
+      token,
+      archive,
+      imports
+    );
+    return new ProductConstantExpression(
+      local.value,
+      token + 1,
+      local.found,
+      local.signed,
+      local.valid
+    );
+  }
+
+  /// Keep the module declaration so the final entry and helpers use the
+  /// same qualified names as the source linker. Only imports disappear.
+  public long writeProductModuleSource(
     borrow byteview archive,
     long sourceStart,
     long sourceLength,
@@ -169,8 +232,7 @@ classical class ProductRootSources {
     borrow mut words symbolStarts,
     borrow mut words symbolLengths,
     borrow mut words importedRows,
-    borrow mut bytes output,
-    boolean retainModuleHeader
+    borrow mut bytes output
   ) {
     if (0 < sourceLength) {} else {
       return -1;
@@ -212,81 +274,32 @@ classical class ProductRootSources {
     }
 
     long written = -1;
-    if (-1 < body) {
-      written = 0;
-      if (retainModuleHeader) {
-        long moduleEnd = moduleRange[0] + moduleRange[1] + 1;
-        written = copyRange(source, 0, moduleEnd, output, written);
-        if (-1 < written) {
-          setByte(output, written, 10);
-          written += 1;
-        }
+    if (0 < body) {
+      long moduleEnd = moduleRange[0] + moduleRange[1] + 1;
+      written = copyRange(source, 0, moduleEnd, output, 0);
+      if (-1 < written) {
+        setByte(output, written, 10);
+        written += 1;
       }
 
       long sourceCursor = tokenStarts[body];
       long token = body;
       while (token < tokenCount) limit MAX_COMPILER_TOKENS {
-        boolean local = localName(
+        ProductConstantExpression replacement = constantAt(
           archive,
           source,
           tokenStarts,
           tokenLengths,
           token,
+          tokenCount,
           firstLocalSymbol,
           localSymbolCount,
           symbolStarts,
-          symbolLengths
+          symbolLengths,
+          importedRows
         );
-        ProductConstantExpression qualified = new ProductConstantExpression(
-          0,
-          token,
-          false,
-          false,
-          true
-        );
-        ProductConstantResolution unqualified = new ProductConstantResolution(
-          0,
-          false,
-          false,
-          true
-        );
-        if (local == false) {
-          qualified = lookupQualifiedProductConstant(
-            source,
-            tokenStarts,
-            tokenLengths,
-            token,
-            tokenCount,
-            archive,
-            importedRows
-          );
-          if (qualified.found == false) {
-            unqualified = lookupProductConstant(
-              source,
-              tokenStarts,
-              tokenLengths,
-              token,
-              archive,
-              importedRows
-            );
-          }
-        }
-
-        boolean replacing = qualified.found;
-        long replacementValue = qualified.value;
-        boolean replacementSigned = qualified.signed;
-        long nextToken = qualified.next;
-        boolean replacementValid = qualified.valid;
-        if (unqualified.found) {
-          replacing = true;
-          replacementValue = unqualified.value;
-          replacementSigned = unqualified.signed;
-          replacementValid = unqualified.valid;
-          nextToken = token + 1;
-        }
-
-        if (replacing) {
-          if (replacementValid) {} else {
+        if (replacement.found) {
+          if (replacement.valid == false) {
             written = -1;
             break;
           }
@@ -296,17 +309,16 @@ classical class ProductRootSources {
             break;
           }
 
-          written = writeValue(replacementValue, replacementSigned, output, written);
+          written = writeValue(replacement.value, replacement.signed, output, written);
           if (-1 < written) {} else {
             break;
           }
 
-          long finalToken = nextToken - 1;
+          long finalToken = replacement.next - 1;
           sourceCursor = tokenStarts[finalToken] + tokenLengths[finalToken];
-          token = nextToken;
-        } else {
-          token += 1;
         }
+
+        token = replacement.next;
       }
 
       if (-1 < written) {
@@ -322,57 +334,5 @@ classical class ProductRootSources {
     drop(source);
     drop(sourceArena);
     return written;
-  }
-
-  /// Removes the module header and substitutes resolved direct product references.
-  public long writeProductRootSource(
-    borrow byteview archive,
-    long sourceStart,
-    long sourceLength,
-    long firstLocalSymbol,
-    long localSymbolCount,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words importedRows,
-    borrow mut bytes output
-  ) {
-    return writeProductSource(
-      archive,
-      sourceStart,
-      sourceLength,
-      firstLocalSymbol,
-      localSymbolCount,
-      symbolStarts,
-      symbolLengths,
-      importedRows,
-      output,
-      false
-    );
-  }
-
-  /// Retains one canonical module declaration while removing product-only imports.
-  public long writeProductModuleSource(
-    borrow byteview archive,
-    long sourceStart,
-    long sourceLength,
-    long firstLocalSymbol,
-    long localSymbolCount,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words importedRows,
-    borrow mut bytes output
-  ) {
-    return writeProductSource(
-      archive,
-      sourceStart,
-      sourceLength,
-      firstLocalSymbol,
-      localSymbolCount,
-      symbolStarts,
-      symbolLengths,
-      importedRows,
-      output,
-      true
-    );
   }
 }

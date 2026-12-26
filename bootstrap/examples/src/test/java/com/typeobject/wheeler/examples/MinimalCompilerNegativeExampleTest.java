@@ -23,7 +23,7 @@ class MinimalCompilerNegativeExampleTest {
         "/* unterminated",
         "module broken.; classical class Example { entry void main() {} }",
         "classical class Example { entry void main() { assert(1 = 1); } }")) {
-      var machine = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), 512);
+      var machine = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), 512);
       var initial = machine.snapshot();
 
       assertThrows(VmTrap.class, machine::run, source);
@@ -40,7 +40,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsMalformedOrUnresolvedSourcesWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine duplicate = new VirtualMachine(
+    VirtualMachine duplicate = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class main { state long alpha = 0; "
             + "entry void main() { alpha += 0; } }")
@@ -48,7 +48,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(duplicate, 512);
 
-    VirtualMachine duplicateHelperVisibility = new VirtualMachine(
+    VirtualMachine duplicateHelperVisibility = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class DuplicateVisibility { state long value = 0; "
             + "public public void setup() { value += 1; } "
@@ -56,7 +56,7 @@ class MinimalCompilerNegativeExampleTest {
             .getBytes(StandardCharsets.UTF_8),
         1024);
     assertTrapWithoutOutput(duplicateHelperVisibility, 1024);
-    VirtualMachine duplicatePrivateVisibility = new VirtualMachine(
+    VirtualMachine duplicatePrivateVisibility = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class DuplicatePrivateVisibility { state long value = 0; "
             + "private private void setup() { value += 1; } "
@@ -65,7 +65,7 @@ class MinimalCompilerNegativeExampleTest {
         1024);
     assertTrapWithoutOutput(duplicatePrivateVisibility, 1024);
 
-    VirtualMachine irreversibleHelper = new VirtualMachine(
+    VirtualMachine irreversibleHelper = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BadReverse { state long value = 1; "
             + "rev void set() { value = 2; } "
@@ -74,7 +74,7 @@ class MinimalCompilerNegativeExampleTest {
         1024);
     assertTrapWithoutOutput(irreversibleHelper, 1024);
 
-    VirtualMachine signedOverflow = new VirtualMachine(
+    VirtualMachine signedOverflow = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class Overflow { "
             + "state long value = -9223372036854775809; "
@@ -83,7 +83,7 @@ class MinimalCompilerNegativeExampleTest {
         1024);
     assertTrapWithoutOutput(signedOverflow, 1024);
 
-    VirtualMachine invalid = new VirtualMachine(
+    VirtualMachine invalid = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class Caf\u00e9 { state long value = 7; "
             + "entry void main() { value += 5; } }")
@@ -91,7 +91,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(invalid, 512);
 
-    VirtualMachine bareAssertion = new VirtualMachine(
+    VirtualMachine bareAssertion = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class Bare { state long value = 1; "
             + "entry void main() { assert value == 1; } }")
@@ -99,21 +99,21 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(bareAssertion, 512);
 
-    VirtualMachine malformedLiteralAssertion = new VirtualMachine(
+    VirtualMachine malformedLiteralAssertion = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class BadLiteralAssert { entry void main() { assert(0 = 0); } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(malformedLiteralAssertion, 512);
 
-    VirtualMachine invalidBoolean = new VirtualMachine(
+    VirtualMachine invalidBoolean = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class BadBoolean { entry void main() { boolean flag = 1; } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(invalidBoolean, 512);
 
-    VirtualMachine doubleNegation = new VirtualMachine(
+    VirtualMachine doubleNegation = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class DoubleNot { entry void main() { boolean flag = !!false; } }"
             .getBytes(StandardCharsets.UTF_8),
@@ -125,7 +125,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsInvalidHelperResultsWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine missingResult = new VirtualMachine(
+    VirtualMachine missingResult = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingResult { long answer() { } "
                 + "entry void main() { long value = answer(); } }")
@@ -133,7 +133,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingResult, 512);
 
-    VirtualMachine earlyResult = new VirtualMachine(
+    VirtualMachine earlyResult = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class EarlyResult { long answer() { return 42; long late = 0; } "
                 + "entry void main() { long value = answer(); } }")
@@ -141,7 +141,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(earlyResult, 512);
 
-    VirtualMachine missingResultLocal = new VirtualMachine(
+    VirtualMachine missingResultLocal = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingResultLocal { "
                 + "long answer() { long value = 42; return missing; } "
@@ -150,7 +150,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingResultLocal, 512);
 
-    VirtualMachine booleanResultLocal = new VirtualMachine(
+    VirtualMachine booleanResultLocal = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanResultLocal { "
                 + "long answer() { boolean value = true; return value; } "
@@ -159,7 +159,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanResultLocal, 512);
 
-    VirtualMachine booleanResultAsSigned = new VirtualMachine(
+    VirtualMachine booleanResultAsSigned = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanResultAsSigned { boolean ready() { return true; } "
                 + "entry void main() { long result = ready(); } }")
@@ -167,7 +167,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanResultAsSigned, 512);
 
-    VirtualMachine signedResultAsBoolean = new VirtualMachine(
+    VirtualMachine signedResultAsBoolean = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedResultAsBoolean { long answer() { return 1; } "
                 + "entry void main() { boolean result = answer(); } }")
@@ -175,7 +175,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedResultAsBoolean, 512);
 
-    VirtualMachine signedLocalAsBooleanResult = new VirtualMachine(
+    VirtualMachine signedLocalAsBooleanResult = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedLocalAsBooleanResult { "
                 + "boolean ready() { long value = 1; return value; } "
@@ -184,7 +184,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedLocalAsBooleanResult, 512);
 
-    VirtualMachine reversibleBooleanResult = new VirtualMachine(
+    VirtualMachine reversibleBooleanResult = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ReversibleBooleanResult { "
                 + "rev boolean ready() { return true; } entry void main() { } }")
@@ -192,7 +192,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(reversibleBooleanResult, 512);
 
-    VirtualMachine reversibleComputedResult = new VirtualMachine(
+    VirtualMachine reversibleComputedResult = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ReversibleComputedResult { "
                 + "rev long answer() { return 1 + 2; } entry void main() { } }")
@@ -200,7 +200,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(reversibleComputedResult, 512);
 
-    VirtualMachine reversibleResultPrelude = new VirtualMachine(
+    VirtualMachine reversibleResultPrelude = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ReversibleResultPrelude { "
                 + "rev long answer() { long value = 1; return value; } "
@@ -209,7 +209,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(reversibleResultPrelude, 512);
 
-    VirtualMachine mismatchedResultPrelude = new VirtualMachine(
+    VirtualMachine mismatchedResultPrelude = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MismatchedResultPrelude { "
                 + "rev long answer(long left, long right) { "
@@ -219,7 +219,7 @@ class MinimalCompilerNegativeExampleTest {
         1024);
     assertTrapWithoutOutput(mismatchedResultPrelude, 1024);
 
-    VirtualMachine chainedResultPrelude = new VirtualMachine(
+    VirtualMachine chainedResultPrelude = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ChainedResultPrelude { "
                 + "rev long answer(long left, long right) { "
@@ -229,7 +229,7 @@ class MinimalCompilerNegativeExampleTest {
         1024);
     assertTrapWithoutOutput(chainedResultPrelude, 1024);
 
-    VirtualMachine threeParameterReversibleResult = new VirtualMachine(
+    VirtualMachine threeParameterReversibleResult = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ThreeParameterReversibleResult { "
                 + "rev long answer(long left, long middle, long right) { return -1; } "
@@ -242,7 +242,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsInvalidHelperParametersWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine wrongReturnedParameter = new VirtualMachine(
+    VirtualMachine wrongReturnedParameter = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class WrongReturnedParameter { "
                 + "long identity(long value) { return other; } "
@@ -251,7 +251,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(wrongReturnedParameter, 512);
 
-    VirtualMachine missingParameterPreludeSource = new VirtualMachine(
+    VirtualMachine missingParameterPreludeSource = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingParameterPreludeSource { "
                 + "long increment(long value) { long result = missing + 1; return result; } "
@@ -260,7 +260,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingParameterPreludeSource, 512);
 
-    VirtualMachine duplicateParameterLocal = new VirtualMachine(
+    VirtualMachine duplicateParameterLocal = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class DuplicateParameterLocal { "
                 + "long increment(long value) { long value = value + 1; return value; } "
@@ -269,7 +269,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(duplicateParameterLocal, 512);
 
-    VirtualMachine wrongReturnRightParameter = new VirtualMachine(
+    VirtualMachine wrongReturnRightParameter = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class WrongReturnRightParameter { "
                 + "long identity(long value) { return value + other; } "
@@ -278,7 +278,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(wrongReturnRightParameter, 512);
 
-    VirtualMachine duplicateParameters = new VirtualMachine(
+    VirtualMachine duplicateParameters = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class DuplicateParameters { "
                 + "long add(long value, long value) { return value + value; } "
@@ -287,7 +287,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(duplicateParameters, 512);
 
-    VirtualMachine reversedParameters = new VirtualMachine(
+    VirtualMachine reversedParameters = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ReversedParameters { "
                 + "long subtract(long left, long right) { return right - left; } "
@@ -296,7 +296,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(reversedParameters, 512);
 
-    VirtualMachine missingPairPreludeSource = new VirtualMachine(
+    VirtualMachine missingPairPreludeSource = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingPairPreludeSource { "
                 + "long add(long left, long right) { "
@@ -318,7 +318,7 @@ class MinimalCompilerNegativeExampleTest {
           .append(statement).append("; ");
     }
     oversizedResultEntry.append("long answer = value(); } }");
-    VirtualMachine oversizedResultEntryMachine = new VirtualMachine(
+    VirtualMachine oversizedResultEntryMachine = CompilerMachineRunner.singleSource(
         writerProgram,
         oversizedResultEntry.toString().getBytes(StandardCharsets.UTF_8),
         4096);
@@ -329,7 +329,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsInvalidHelperCallsWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine missingResultCall = new VirtualMachine(
+    VirtualMachine missingResultCall = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingResultCall { long value() { return 1; } "
                 + "entry void main() { long ignored = 0; } }")
@@ -337,7 +337,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingResultCall, 512);
 
-    VirtualMachine missingCallArgument = new VirtualMachine(
+    VirtualMachine missingCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingCallArgument { long identity(long value) { return value; } "
                 + "entry void main() { long answer = identity(); } }")
@@ -345,7 +345,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingCallArgument, 512);
 
-    VirtualMachine unexpectedCallArgument = new VirtualMachine(
+    VirtualMachine unexpectedCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnexpectedCallArgument { long answer() { return 42; } "
                 + "entry void main() { long value = answer(1); } }")
@@ -353,7 +353,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unexpectedCallArgument, 512);
 
-    VirtualMachine missingLocalCallArgument = new VirtualMachine(
+    VirtualMachine missingLocalCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingLocalCallArgument { "
                 + "long identity(long value) { return value; } "
@@ -362,7 +362,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingLocalCallArgument, 512);
 
-    VirtualMachine booleanCallArgument = new VirtualMachine(
+    VirtualMachine booleanCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanCallArgument { long identity(long value) { return value; } "
                 + "entry void main() { boolean flag = true; long answer = identity(flag); } }")
@@ -370,7 +370,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanCallArgument, 512);
 
-    VirtualMachine signedBooleanCallArgument = new VirtualMachine(
+    VirtualMachine signedBooleanCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedBooleanCallArgument { "
                 + "boolean identity(boolean value) { return value; } "
@@ -379,7 +379,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedBooleanCallArgument, 512);
 
-    VirtualMachine signedLocalBooleanCallArgument = new VirtualMachine(
+    VirtualMachine signedLocalBooleanCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedLocalBooleanCallArgument { "
                 + "boolean identity(boolean value) { return value; } "
@@ -388,7 +388,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedLocalBooleanCallArgument, 512);
 
-    VirtualMachine booleanSignedCallArgument = new VirtualMachine(
+    VirtualMachine booleanSignedCallArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanSignedCallArgument { "
                 + "boolean nonzero(long value) { boolean result = value != 0; return result; } "
@@ -397,7 +397,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanSignedCallArgument, 512);
 
-    VirtualMachine mixedBooleanResultParameters = new VirtualMachine(
+    VirtualMachine mixedBooleanResultParameters = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MixedBooleanResultParameters { "
                 + "boolean compare(long left, boolean right) { return right; } "
@@ -406,7 +406,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(mixedBooleanResultParameters, 512);
 
-    VirtualMachine booleanLocalSignedPairArgument = new VirtualMachine(
+    VirtualMachine booleanLocalSignedPairArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLocalSignedPairArgument { "
                 + "boolean different(long left, long right) { "
@@ -417,7 +417,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLocalSignedPairArgument, 512);
 
-    VirtualMachine mixedLocalSignedPairArguments = new VirtualMachine(
+    VirtualMachine mixedLocalSignedPairArguments = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MixedLocalSignedPairArguments { "
                 + "boolean different(long left, long right) { "
@@ -428,7 +428,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(mixedLocalSignedPairArguments, 512);
 
-    VirtualMachine signedBooleanPairArgument = new VirtualMachine(
+    VirtualMachine signedBooleanPairArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedBooleanPairArgument { "
                 + "boolean same(boolean left, boolean right) { return left; } "
@@ -437,7 +437,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedBooleanPairArgument, 512);
 
-    VirtualMachine missingBooleanPairArgument = new VirtualMachine(
+    VirtualMachine missingBooleanPairArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MissingBooleanPairArgument { "
                 + "boolean same(boolean left, boolean right) { return left; } "
@@ -446,7 +446,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(missingBooleanPairArgument, 512);
 
-    VirtualMachine duplicateBooleanParameters = new VirtualMachine(
+    VirtualMachine duplicateBooleanParameters = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class DuplicateBooleanParameters { "
                 + "boolean same(boolean value, boolean value) { return value; } "
@@ -455,7 +455,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(duplicateBooleanParameters, 512);
 
-    VirtualMachine booleanTwoArgument = new VirtualMachine(
+    VirtualMachine booleanTwoArgument = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanTwoArgument { "
                 + "long add(long left, long right) { return left + right; } "
@@ -464,7 +464,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanTwoArgument, 512);
 
-    VirtualMachine wrongResultHelper = new VirtualMachine(
+    VirtualMachine wrongResultHelper = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class WrongResultHelper { long answer() { return 42; } "
                 + "entry void main() { long value = other(); } }")
@@ -472,7 +472,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(wrongResultHelper, 512);
 
-    VirtualMachine valueFromVoid = new VirtualMachine(
+    VirtualMachine valueFromVoid = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class ValueFromVoid { void answer() { return 42; } "
                 + "entry void main() { answer(); } }")
@@ -485,7 +485,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsStatementAndResolutionOverflowWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine sixtyFifthHelperStatement = new VirtualMachine(
+    VirtualMachine sixtyFifthHelperStatement = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SixtyFiveHelperStatements { state long value = 0; "
             + "void setup() { "
@@ -495,7 +495,7 @@ class MinimalCompilerNegativeExampleTest {
         8192);
     assertTrapWithoutOutput(sixtyFifthHelperStatement, 8192);
 
-    VirtualMachine sixtyFifthStatement = new VirtualMachine(
+    VirtualMachine sixtyFifthStatement = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SixtyFiveLocals { entry void main() { "
             + booleanDeclarations(65)
@@ -509,7 +509,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsInvalidLocalStateUpdatesWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine unknownLocalCondition = new VirtualMachine(
+    VirtualMachine unknownLocalCondition = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownLocalCondition { state long result = 0; "
                 + "entry void main() { if (missing) { result += 1; } } }")
@@ -517,7 +517,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownLocalCondition, 512);
 
-    VirtualMachine unknownNegatedLocalCondition = new VirtualMachine(
+    VirtualMachine unknownNegatedLocalCondition = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownNegatedLocalCondition { state long result = 0; "
                 + "entry void main() { if (!missing) { result += 1; } } }")
@@ -525,7 +525,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownNegatedLocalCondition, 512);
 
-    VirtualMachine unknownLocalAssignment = new VirtualMachine(
+    VirtualMachine unknownLocalAssignment = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownLocalAssignment { state long result = 0; "
                 + "entry void main() { result = missing; } }")
@@ -533,7 +533,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownLocalAssignment, 512);
 
-    VirtualMachine booleanLocalAssignment = new VirtualMachine(
+    VirtualMachine booleanLocalAssignment = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLocalAssignment { state long result = 0; "
                 + "entry void main() { boolean answer = true; result = answer; } }")
@@ -541,14 +541,14 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLocalAssignment, 512);
 
-    VirtualMachine unknownAssignmentTarget = new VirtualMachine(
+    VirtualMachine unknownAssignmentTarget = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownAssignmentTarget { entry void main() { missing = 1; } }")
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unknownAssignmentTarget, 512);
 
-    VirtualMachine signedBooleanAssignment = new VirtualMachine(
+    VirtualMachine signedBooleanAssignment = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedBooleanAssignment { entry void main() { "
                 + "long value = 1; boolean ready = true; value = ready; } }")
@@ -556,7 +556,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedBooleanAssignment, 512);
 
-    VirtualMachine booleanSignedAssignment = new VirtualMachine(
+    VirtualMachine booleanSignedAssignment = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanSignedAssignment { entry void main() { "
                 + "boolean value = true; long answer = 1; value = answer; } }")
@@ -564,7 +564,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanSignedAssignment, 512);
 
-    VirtualMachine unknownLocalUpdate = new VirtualMachine(
+    VirtualMachine unknownLocalUpdate = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownLocalUpdate { state long result = 0; "
                 + "entry void main() { result += missing; } }")
@@ -572,7 +572,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownLocalUpdate, 512);
 
-    VirtualMachine booleanLocalUpdate = new VirtualMachine(
+    VirtualMachine booleanLocalUpdate = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLocalUpdate { state long result = 0; "
                 + "entry void main() { boolean delta = true; result += delta; } }")
@@ -580,14 +580,14 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLocalUpdate, 512);
 
-    VirtualMachine unknownSignedLocalTarget = new VirtualMachine(
+    VirtualMachine unknownSignedLocalTarget = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownSignedLocalTarget { entry void main() { missing += 1; } }")
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unknownSignedLocalTarget, 512);
 
-    VirtualMachine booleanUpdateTarget = new VirtualMachine(
+    VirtualMachine booleanUpdateTarget = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanUpdateTarget { entry void main() { "
                 + "boolean value = true; value += 1; } }")
@@ -595,7 +595,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanUpdateTarget, 512);
 
-    VirtualMachine booleanLocalUpdateOperand = new VirtualMachine(
+    VirtualMachine booleanLocalUpdateOperand = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLocalUpdateOperand { entry void main() { "
                 + "long value = 1; boolean delta = true; value += delta; } }")
@@ -603,7 +603,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLocalUpdateOperand, 512);
 
-    VirtualMachine unknownWhileTarget = new VirtualMachine(
+    VirtualMachine unknownWhileTarget = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownWhileTarget { entry void main() { "
                 + "while (missing < 1) limit 1 { missing += 1; } } }")
@@ -611,7 +611,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownWhileTarget, 512);
 
-    VirtualMachine booleanWhileTarget = new VirtualMachine(
+    VirtualMachine booleanWhileTarget = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanWhileTarget { entry void main() { boolean value = false; "
                 + "while (value < 1) limit 1 { value += 1; } } }")
@@ -619,7 +619,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanWhileTarget, 512);
 
-    VirtualMachine unknownWhileLimit = new VirtualMachine(
+    VirtualMachine unknownWhileLimit = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownWhileLimit { entry void main() { long value = 0; "
                 + "while (value < 1) limit missing { value += 1; } } }")
@@ -627,7 +627,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownWhileLimit, 512);
 
-    VirtualMachine mismatchedWhileTarget = new VirtualMachine(
+    VirtualMachine mismatchedWhileTarget = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MismatchedWhileTarget { entry void main() { "
                 + "long first = 0; long second = 0; "
@@ -636,7 +636,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(mismatchedWhileTarget, 512);
 
-    VirtualMachine wideWhileUpdate = new VirtualMachine(
+    VirtualMachine wideWhileUpdate = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class WideWhileUpdate { entry void main() { long value = 0; "
                 + "while (value < 2) limit 1 { value += 2; } } }")
@@ -644,7 +644,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(wideWhileUpdate, 512);
 
-    VirtualMachine unknownGuardedLocalUpdate = new VirtualMachine(
+    VirtualMachine unknownGuardedLocalUpdate = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownGuardedLocalUpdate { state long result = 0; "
                 + "entry void main() { boolean ready = true; "
@@ -653,7 +653,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownGuardedLocalUpdate, 512);
 
-    VirtualMachine booleanGuardedLocalUpdate = new VirtualMachine(
+    VirtualMachine booleanGuardedLocalUpdate = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanGuardedLocalUpdate { state long result = 0; "
                 + "entry void main() { boolean ready = true; boolean delta = true; "
@@ -667,7 +667,7 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsInvalidTypedExpressionsWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine booleanLessThanCondition = new VirtualMachine(
+    VirtualMachine booleanLessThanCondition = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLessThanCondition { state long result = 0; "
                 + "entry void main() { boolean answer = true; "
@@ -676,7 +676,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLessThanCondition, 512);
 
-    VirtualMachine booleanEqualityCondition = new VirtualMachine(
+    VirtualMachine booleanEqualityCondition = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanEqualityCondition { state long result = 0; "
                 + "entry void main() { boolean answer = true; "
@@ -685,7 +685,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanEqualityCondition, 512);
 
-    VirtualMachine booleanLiteralEquality = new VirtualMachine(
+    VirtualMachine booleanLiteralEquality = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLiteralEquality { entry void main() { "
                 + "boolean answer = true; boolean same = answer == 1; } }")
@@ -693,7 +693,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLiteralEquality, 512);
 
-    VirtualMachine booleanLiteralLessThan = new VirtualMachine(
+    VirtualMachine booleanLiteralLessThan = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLiteralLessThan { entry void main() { "
                 + "boolean answer = true; boolean less = answer < 1; } }")
@@ -701,7 +701,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLiteralLessThan, 512);
 
-    VirtualMachine booleanLessThan = new VirtualMachine(
+    VirtualMachine booleanLessThan = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanLessThan { entry void main() { "
                 + "boolean first = false; boolean second = true; "
@@ -710,7 +710,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanLessThan, 512);
 
-    VirtualMachine mixedLocalEquality = new VirtualMachine(
+    VirtualMachine mixedLocalEquality = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MixedLocalEquality { entry void main() { "
                 + "long first = 1; boolean second = true; "
@@ -719,7 +719,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(mixedLocalEquality, 512);
 
-    VirtualMachine mixedLocalInequality = new VirtualMachine(
+    VirtualMachine mixedLocalInequality = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class MixedLocalInequality { entry void main() { "
                 + "long first = 1; boolean second = true; "
@@ -732,21 +732,21 @@ class MinimalCompilerNegativeExampleTest {
   @Test
   void rejectsUnresolvedLocalsWithoutPublishingOutput() throws Exception {
     Program writerProgram = CompilerSources.minimalCompilerProgram();
-    VirtualMachine unresolvedBooleanCopy = new VirtualMachine(
+    VirtualMachine unresolvedBooleanCopy = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class UnknownBooleanCopy { entry void main() { boolean result = missing; } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unresolvedBooleanCopy, 512);
 
-    VirtualMachine unresolvedBooleanNot = new VirtualMachine(
+    VirtualMachine unresolvedBooleanNot = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class UnknownBooleanNot { entry void main() { boolean result = !missing; } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unresolvedBooleanNot, 512);
 
-    VirtualMachine signedBooleanHelperEquality = new VirtualMachine(
+    VirtualMachine signedBooleanHelperEquality = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class SignedBooleanHelperEquality { "
                 + "boolean invalid() { long value = 1; return value == true; } "
@@ -755,7 +755,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(signedBooleanHelperEquality, 512);
 
-    VirtualMachine booleanSignedHelperLessThan = new VirtualMachine(
+    VirtualMachine booleanSignedHelperLessThan = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanSignedHelperLessThan { "
                 + "boolean invalid(boolean value) { return value < 1; } "
@@ -764,7 +764,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanSignedHelperLessThan, 512);
 
-    VirtualMachine unknownSignedHelperComparison = new VirtualMachine(
+    VirtualMachine unknownSignedHelperComparison = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownSignedHelperComparison { "
                 + "boolean invalid(long value) { return value < missing; } "
@@ -773,7 +773,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownSignedHelperComparison, 512);
 
-    VirtualMachine unknownBooleanHelperNot = new VirtualMachine(
+    VirtualMachine unknownBooleanHelperNot = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownBooleanHelperNot { "
                 + "boolean invert(boolean value) { return !missing; } "
@@ -782,7 +782,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownBooleanHelperNot, 512);
 
-    VirtualMachine unknownBooleanHelperInequality = new VirtualMachine(
+    VirtualMachine unknownBooleanHelperInequality = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownBooleanHelperInequality { "
                 + "boolean different(boolean value) { return value != missing; } "
@@ -791,7 +791,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unknownBooleanHelperInequality, 512);
 
-    VirtualMachine booleanHelperXor = new VirtualMachine(
+    VirtualMachine booleanHelperXor = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanHelperXor { "
                 + "long mask(long value) { return value ^ true; } "
@@ -800,7 +800,7 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanHelperXor, 512);
 
-    VirtualMachine booleanHelperAnd = new VirtualMachine(
+    VirtualMachine booleanHelperAnd = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class BooleanHelperAnd { "
                 + "long mask(long value) { return value & true; } "
@@ -809,21 +809,21 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(booleanHelperAnd, 512);
 
-    VirtualMachine unresolvedSignedCopy = new VirtualMachine(
+    VirtualMachine unresolvedSignedCopy = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class UnknownSignedCopy { entry void main() { long result = missing; } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unresolvedSignedCopy, 512);
 
-    VirtualMachine unresolvedSignedAdd = new VirtualMachine(
+    VirtualMachine unresolvedSignedAdd = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class UnknownSignedAdd { entry void main() { long result = missing + 1; } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unresolvedSignedAdd, 512);
 
-    VirtualMachine unresolvedSignedPair = new VirtualMachine(
+    VirtualMachine unresolvedSignedPair = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownSignedPair { entry void main() { "
                 + "long first = 1; long result = first + missing; } }")
@@ -831,14 +831,14 @@ class MinimalCompilerNegativeExampleTest {
         512);
     assertTrapWithoutOutput(unresolvedSignedPair, 512);
 
-    VirtualMachine unresolvedLocal = new VirtualMachine(
+    VirtualMachine unresolvedLocal = CompilerMachineRunner.singleSource(
         writerProgram,
         "classical class UnknownLocal { entry void main() { assert(missing); } }"
             .getBytes(StandardCharsets.UTF_8),
         512);
     assertTrapWithoutOutput(unresolvedLocal, 512);
 
-    VirtualMachine unresolvedHelperLocal = new VirtualMachine(
+    VirtualMachine unresolvedHelperLocal = CompilerMachineRunner.singleSource(
         writerProgram,
         ("classical class UnknownHelperLocal { state long total = 0; "
             + "void setup() { assert(missing); } entry void main() { setup(); } }")

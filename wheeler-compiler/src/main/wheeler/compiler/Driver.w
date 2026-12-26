@@ -22,7 +22,7 @@ import wheeler.compiler.closure.compiled_function_products;
 import wheeler.compiler.closure.compiled_global_products;
 import wheeler.compiler.closure.compiled_proof_products;
 import wheeler.compiler.closure.compiled_string_products;
-import wheeler.compiler.closure.compiler_inputs;
+import wheeler.compiler.closure.compiler_execution;
 import wheeler.compiler.closure.counted_aggregate_layouts;
 import wheeler.compiler.closure.counted_constant_executor;
 import wheeler.compiler.closure.counted_function_products;
@@ -57,6 +57,13 @@ classical class CompilerDriver {
 
   private Compilation publicCompilation(GraphCompilation compiled) {
     return new Compilation(compiled.length, compiled.codeStart);
+  }
+
+  /// Compiles a framed source or a counted archive from the binary host input.
+  public Compilation compileInput(borrow byteview input, borrow mut bytes output) {
+    CoreCompilation result = compileCompilerInput(input, output);
+    assert(0 < result.length);
+    return new Compilation(result.length, result.codeStart);
   }
 
   /// Compiles one bounded bootstrap source into caller-owned artifact storage.
