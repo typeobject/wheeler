@@ -2,7 +2,7 @@
 
 module wheeler.compiler.closure.direct_scalar_declarations;
 
-import wheeler.compiler.closure.direct_buffer_declarations;
+import wheeler.compiler.closure.direct_buffer_products;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_relations;
 import wheeler.compiler.closure.direct_statement_publication;
@@ -220,17 +220,14 @@ classical class DirectScalarDeclarations {
         return rejected();
       }
 
-      if (MAX_STATEMENTS - 4 < first) {
-        return rejected();
-      }
-
-      return writeBufferInitializer(
+      return writeDirectBuffer(
         source,
         start,
         count,
         kinds,
         starts,
         lengths,
+        /* initializer= */ true,
         owner,
         ordinal,
         statementCount,

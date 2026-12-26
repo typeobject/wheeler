@@ -2,6 +2,7 @@
 
 module wheeler.compiler.closure.source_value_products;
 
+import wheeler.compiler.closure.direct_buffer_operands;
 import wheeler.compiler.closure.direct_statement_coordinates;
 import wheeler.compiler.closure.loop_body_instruction_encoding;
 import wheeler.compiler.closure.loop_body_layouts;
@@ -38,6 +39,68 @@ classical class SourceValueProducts {
     + FUNCTION_LOCAL_ROWS + STATEMENT_LOCAL_ROWS;
   private const long STAGING_BYTES = STAGING_WORDS * WORD_BYTES;
   private const long STAGING_BUFFERS = TOKEN_COLUMNS + 3;
+
+  private long bufferWidth(
+    borrow utf8 source,
+    long token,
+    long count,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long word,
+    long owner,
+    long ordinal,
+    long valueCount,
+    borrow mut words values
+  ) {
+    boolean initializer = word == TOKEN_LONG;
+    if (initializer) {
+      token += 3;
+    } else {
+      if (bufferWriteWord(word) == false) {
+        return 0;
+      }
+    }
+
+    BufferForm form = directBufferForm(
+      source,
+      token,
+      count,
+      kinds,
+      starts,
+      lengths,
+      initializer
+    );
+    if (form.valid == false) {
+      return 0;
+    }
+
+    LoopBodyValue buffer = resolveLoopBodyValue(
+      source,
+      starts[form.buffer],
+      lengths[form.buffer],
+      owner,
+      ordinal,
+      valueCount,
+      values
+    );
+    if (buffer.valid == false) {
+      return 0;
+    }
+
+    long type = directBufferLocalType(
+      source,
+      owner,
+      buffer.local,
+      valueCount,
+      values,
+      count,
+      starts,
+      lengths
+    );
+    BufferLayout layout = directBufferLayout(form, type);
+    return layout.locals;
+  }
 
   /// Reports named values and reserved widths, not complete operand-name admission.
   /// Instruction binding must still validate every assertion before statement publication.
@@ -631,6 +694,33 @@ classical class SourceValueProducts {
                 resultLocal = localBase + initializerWidth;
               }
 
+            }
+
+            // Direct reads and writes share their temporary layout with
+            // code generation. The loop planner handles indexed copies.
+            if (statementRows[4096 + statement] == functionRootBlock) {
+              if (statementCall < 0) {
+                long width = bufferWidth(
+                  source,
+                  statementToken,
+                  semanticCount,
+                  tokenKinds,
+                  tokenStarts,
+                  tokenLengths,
+                  valueWordCode,
+                  localFunction,
+                  statementRows[8192 + statement],
+                  valueCount,
+                  stagedValues
+                );
+                if (0 < width) {
+                  localWidth = width;
+                  resultLocal = -1;
+                  if (declares) {
+                    resultLocal = localBase + width - 1;
+                  }
+                }
+              }
             }
 
             if (valueWordCode == TOKEN_ASSERT) {

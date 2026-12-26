@@ -69,6 +69,13 @@ classical class SourceLongWords {
       return TOKEN_ROTATE_RIGHT_32;
     }
 
+    long setOutputLengthHead = 137245048562333813;
+    long setOutputLengthTail = 1075762033195624;
+    boolean outputWord = sameWordLanes(head, tail, setOutputLengthHead, setOutputLengthTail);
+    if (outputWord == true) {
+      return TOKEN_SET_OUTPUT_LENGTH;
+    }
+
     long undefinedHead = 138409987005904741;
     long undefinedTail = 228;
     boolean undefinedWord = sameWordLanes(head, tail, undefinedHead, undefinedTail);

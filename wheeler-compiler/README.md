@@ -243,6 +243,12 @@ Qualified uses search the full packet. A Boolean keeps its type even when its
 bits equal a signed constant. Reversible returns fill the slot directly from
 a constant or a preserved parameter.
 
+`DirectBufferOperands.w` binds buffer names, signed locals and literals.
+`DirectBufferProducts.w` uses the same layout as the frame planner for indexed
+reads, `bufferLength`, `utf8Scalar`, `utf8Width`, `set`, `setByte` and
+`setOutputLength`. The last operation takes a mutable bytes loan and a signed
+length. A compiled entry can publish a prefix of the caller's output buffer.
+
 Root stores keep declaration ordinals. The `+=`, `-=` and `^=` writers
 evaluate the right side before loading the old global into the next local.
 The encoder checks space for the load, arithmetic and final store before
@@ -332,11 +338,11 @@ bounded helper compiler below.
 
 ### Package-manifest composition
 
-`compiler/syntax/tokens/words/SourceWords.w` classifies 72 fixed source words by
+`compiler/syntax/tokens/words/SourceWords.w` classifies 73 fixed source words by
 exact, length-bearing ASCII lanes. `Tokens.w` checks token-column windows before
 projecting those ranges. Keyword, Boolean, primitive-type, intrinsic, and native
-test-metadata consumers no longer use token hashes. The thirteen-byte vocabulary
-bound does not shorten identifiers or source leases. Constant-prefix admission
+test-metadata consumers no longer use token hashes. The 15-byte vocabulary
+limit does not shorten identifiers or source leases. Constant-prefix admission
 rejects unindexed fields before declaration-name publication and consumes every
 leading state declaration.
 

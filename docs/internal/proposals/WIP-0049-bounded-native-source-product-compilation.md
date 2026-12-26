@@ -182,6 +182,7 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 
 - [x] The counted constant fixture uses `ProductRootSource.w` to substitute scalar products without dependency source. The compiler entry binds package roots directly from the original module and its scoped products.
 - [x] `DirectScalarRelations.w` binds bare and qualified values for declarations, stores, returns and assertions. A local constant hides only the bare import. Full artifact tests cover signed updates to a second global, Boolean declarations, reversible constant slots and a 64-function root.
+- [x] `DirectBufferProducts.w` emits reads, writes and `setOutputLength` from one operand layout. The serialized compiler builds an entry that reads binary input and publishes two bytes. Tests compare the complete artifact, run it, rewind it and replay it.
 - [x] `ImportedCallableStubs.w` generates deterministic primitive signature stubs.
 - [x] `compileSourceModuleProductWithImports` compiles one complete primitive local class from local source and imported products.
 - [x] `compileCallableModuleProductWithImports` compiles counted primitive callable ranges.
@@ -236,9 +237,9 @@ rather than clearing or copying full capacities. The
 
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces token hashes with exact
 word codes across compiler and native test-source consumers. The shared
-vocabulary now has 72 spellings. Sentinel-prefixed ASCII lanes keep length and
-order without collisions. Unknown words return zero, and the thirteen-byte word
-bound does not shorten identifiers or source leases.
+vocabulary has 73 spellings. Sentinel-prefixed ASCII lanes keep length and
+order without collisions. Unknown words return zero. The 15-byte word limit
+does not shorten identifiers or source leases.
 
 The consolidated pass compares complete Boolean and long-word artifacts and all
 short-word and range-classifier bodies after two imported calls resolve.

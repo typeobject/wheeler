@@ -22,7 +22,7 @@ final class NativeCompilerSourceWordsExampleTest {
 
   @Test
   void matchesEveryWordAndRejectsChangesInBothLengthBearingLanes() throws Exception {
-    assertEquals(72, WORDS.size());
+    assertEquals(73, WORDS.size());
     var input = new Ranges();
     for (String word : WORDS.keySet()) {
       input.add(word);
@@ -47,6 +47,8 @@ final class NativeCompilerSourceWordsExampleTest {
       input.add(alias);
     }
     input.add("x".repeat(14));
+    input.add("x".repeat(15));
+    input.add("x".repeat(16));
     input.add("x".repeat(256));
     input.add("x".repeat(257));
     input.add("" + (char) 127 + "x".repeat(12));
@@ -296,6 +298,7 @@ final class NativeCompilerSourceWordsExampleTest {
         utf8Width 103071926799573
         set 113762
         setByte 105063682186
+        setOutputLength 6599367851229792457
         put 111375
         mapGet 3213567066
         mapHas 3213567902

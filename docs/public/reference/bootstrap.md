@@ -249,7 +249,11 @@ metadata handoff, not complete nominal source compilation.
 
 Source keywords, Boolean literals, primitive types, intrinsics, and native test
 metadata now use exact word codes instead of token hashes. The fixed vocabulary
-contains 72 spellings and does not limit identifier length. The scanner admits
+contains 73 spellings and does not limit identifier length. The longest intrinsic,
+`setOutputLength`, takes a mutable bytes loan and a signed length. A compiled
+entry can read a byte view, write bytes and publish the used part of the output.
+
+The scanner admits
 source whitespace, including tabs and Unicode separators but not nonbreaking
 spaces. The exact set is `U+0009..U+000D`, `U+001C..U+0020`, `U+1680`,
 `U+2000..U+200A` except `U+2007`, `U+2028..U+2029`, `U+205F`, and `U+3000`.

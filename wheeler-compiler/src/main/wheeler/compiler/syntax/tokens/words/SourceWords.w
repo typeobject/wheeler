@@ -8,7 +8,8 @@ import wheeler.compiler.source_short_words;
 classical class SourceWords {
   /// Classifies one scanner-owned ASCII range, or returns zero without publication.
   /// Each base-128 lane starts with a one digit, retaining its exact length.
-  /// Eight head bytes and five tail bytes require at most 57 and 36 bits respectively.
+  /// `setOutputLength` uses eight head bytes and seven tail bytes. The
+  /// two lanes need at most 57 and 50 bits including the leading digit.
   public long sourceWordCode(borrow utf8 source, long start, long length) {
     if (start < 0) {
       return 0;
@@ -18,7 +19,7 @@ classical class SourceWords {
       return 0;
     }
 
-    long maximumWordLength = 13;
+    long maximumWordLength = 15;
     if (maximumWordLength < length) {
       return 0;
     }
@@ -34,7 +35,7 @@ classical class SourceWords {
     long offset = 0;
     boolean ascii = true;
     long lastAscii = 127;
-    while (offset < length) limit 13 {
+    while (offset < length) limit 15 {
       long index = start + offset;
       long scalar = utf8Scalar(source, index);
       long nextHead = appendWordHead(head, scalar, offset);

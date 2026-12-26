@@ -3,7 +3,8 @@
 module wheeler.compiler.closure.direct_statement_products;
 
 import wheeler.compiler.closure.direct_assertion_products;
-import wheeler.compiler.closure.direct_buffer_mutation_products;
+import wheeler.compiler.closure.direct_buffer_operands;
+import wheeler.compiler.closure.direct_buffer_products;
 import wheeler.compiler.closure.direct_call_conditional_returns;
 import wheeler.compiler.closure.direct_call_destinations;
 import wheeler.compiler.closure.direct_conditional_return_products;
@@ -434,21 +435,15 @@ classical class DirectStatementProducts {
                     statementValid = false;
                   }
                 } else {
-                  boolean wordMutation = wordCode == TOKEN_SET;
-                  boolean bufferMutation = wordMutation;
-                  if (wordCode == TOKEN_SET_BYTE) {
-                    bufferMutation = true;
-                  }
-
-                  if (bufferMutation) {
-                    DirectBufferMutationProduct mutation = writeDirectBufferMutation(
+                  if (bufferWriteWord(wordCode)) {
+                    DirectScalarExtent mutation = writeDirectBuffer(
                       source,
                       token,
                       semanticCount,
                       tokenKinds,
                       tokenStarts,
                       tokenLengths,
-                      wordMutation,
+                      /* initializer= */ false,
                       owner,
                       statementRows[LOOP_STATEMENT_ORDINAL_ROW + statement],
                       statementCount,
@@ -465,8 +460,8 @@ classical class DirectStatementProducts {
                     );
                     if (mutation.valid) {
                       cursor = mutation.next;
-                      typeCount = mutation.typeCount;
-                      productInstructions = 4;
+                      typeCount += mutation.localCount;
+                      productInstructions = mutation.instructionCount;
                     } else {
                       statementValid = false;
                     }

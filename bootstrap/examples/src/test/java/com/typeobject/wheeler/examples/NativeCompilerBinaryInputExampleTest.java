@@ -18,6 +18,84 @@ import org.junit.jupiter.api.Test;
 /** Runs the serialized compiler executable on framed package and source inputs. */
 final class NativeCompilerBinaryInputExampleTest {
   @Test
+  void compilesABinaryEntryThatPublishesItsOwnOutput() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        entry void main(borrow byteview input, borrow mut bytes output) {
+          long length = bufferLength(input);
+          long first = input[0];
+          long last = input[1];
+          setByte(output, 0, last);
+          setByte(output, 1, first);
+          setOutputLength(output, length);
+        }
+        """);
+    var run = VirtualMachine.withBinaryInput(compile(fixture), new byte[] {-1, 37}, 8);
+    var initial = run.snapshot();
+    run.run();
+    assertArrayEquals(new byte[] {37, -1}, run.hostOutput());
+
+    while (run.historySize() > 0) {
+      run.rewindOne();
+    }
+
+    assertEquals(initial, run.snapshot());
+    run.run();
+    assertArrayEquals(new byte[] {37, -1}, run.hostOutput());
+  }
+
+  @Test
+  void publishesTheWidthOfOneUtf8Scalar() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        entry void main(borrow utf8 input, borrow mut bytes output) {
+          long width = utf8Width(input, 0);
+          setByte(output, 0, width);
+          setOutputLength(output, 1);
+        }
+        """);
+    var run = new VirtualMachine(compile(fixture), new byte[] {(byte) 0xc3, (byte) 0xa9}, 8);
+    run.run();
+    assertArrayEquals(new byte[] {2}, run.hostOutput());
+  }
+
+  @Test
+  void checksBothOutputLocalsBeforePublishingTheLastInstruction() throws Exception {
+    // Two parameters and 63 four-local reads leave slots 254 and 255
+    // for the effect. Keep both inputs at the 64-statement block limit.
+    StringBuilder body = new StringBuilder("""
+        private long add(long a, long b) { return a + b; }
+        entry void main(borrow byteview input, borrow mut bytes output) {
+        """);
+    for (int i = 0; i < 61; i++) {
+      body.append("long v").append(i).append(" = input[0];\n");
+    }
+
+    String end = "setOutputLength(output, size); }";
+    String lastReads = "long next = input[0]; long size = input[1]; ";
+    var program = compile(NativeCompilerProductFixtures.executableRoot("", body + lastReads + end));
+    assertEquals(256, program.function(program.entryFunctionId()).localCount());
+
+    // A two-argument call takes six locals and a length takes three.
+    String wider = "long next = add(v0, v1); long size = bufferLength(input); ";
+    var excess = NativeCompilerProductFixtures.executableRoot("", body + wider + end);
+    var input = CompilerMachineRunner.frame(excess.archive(), excess.manifest().canonicalBytes());
+    assertRejected(serializedCompiler(), input, 16384);
+  }
+
+  @Test
+  void rejectsMalformedHostWritesBeforePublishingCode() throws Exception {
+    var compiler = serializedCompiler();
+    for (String statement : List.of("setOutputLength(input, 1);", "setOutputLength(output, input);",
+        "setOutputLength(output, 1, 2);", "setOutputLength(output, 1) extra;",
+        "setOutputLength(output, 9223372036854775808);", "setByte(input, 0, 1);",
+        "setByte(output, 0, input);", "set(output, 0, 1);")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("",
+          "entry void main(borrow byteview input, borrow mut bytes output) { " + statement + " }");
+      byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void compilesAnArchiveWithOnlyTheExecutableRoot() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("",
         "private long read() { return 19; } entry void main() { outcome = read(); }");
