@@ -223,6 +223,9 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         closure + "ArchiveSources.w",
         closure + "ClosurePlan.w",
         closure + "inputs/CompilerInputs.w",
+        closure + "inputs/PackageFrames.w",
+        closure + "inputs/LockedPackages.w",
+        closure + "products/CallableIdentities.w",
         closure + "ModuleManifest.w",
         closure + "PackageTarget.w");
   }

@@ -30,24 +30,25 @@ classical class ArchiveSources {
     case Error(long offset);
   }
 
-  private boolean archiveMagicValid(borrow byteview source) {
-    if (source[0] == 87) {
-      if (source[1] == 80) {
-        if (source[2] == 75) {
-          if (source[3] == 71) {
-            if (source[4] == 0) {
-              if (source[5] == 0) {
-                if (source[6] == 0) {
-                  return source[7] == 1;
-                }
-              }
-            }
-          }
-        }
-      }
+  private boolean archiveMagicValid(borrow byteview source, long base) {
+    // The header starts with WPKG and ends in a big-endian version word.
+    if (source[base] != 87) {
+      return false;
     }
 
-    return false;
+    if (source[base + 1] != 80) {
+      return false;
+    }
+
+    if (source[base + 2] != 75) {
+      return false;
+    }
+
+    if (source[base + 3] != 71) {
+      return false;
+    }
+
+    return readUnsigned(source, base + 4, 4) == 16777216;
   }
 
   private boolean digestMatches(
@@ -191,8 +192,11 @@ classical class ArchiveSources {
     borrow mut words dataStarts,
     borrow mut words dataLengths
   ) {
-    long end = index.payloadLength;
-    if (digestMatches(source, 0, end, end, digest, arena) == false) {
+    long base = index.manifestStart - 16;
+    long end = base + index.payloadLength;
+    if (
+      digestMatches(source, base, index.payloadLength, end, digest, arena) == false
+    ) {
       return end;
     }
 
@@ -277,45 +281,77 @@ classical class ArchiveSources {
     borrow mut words dataStarts,
     borrow mut words dataLengths
   ) {
-    long fileLength = bufferLength(source);
-    if (63 < fileLength) {} else {
+    return indexArchiveWindow(
+      source,
+      /* base= */ 0,
+      bufferLength(source),
+      pathStarts,
+      pathLengths,
+      dataStarts,
+      dataLengths
+    );
+  }
+
+  /// Keep every offset relative to the input loan. Only the bytes in the
+  /// selected WPK contribute to its digest, even when another WPK follows.
+  public ArchiveSourceIndexResult indexArchiveWindow(
+    borrow byteview source,
+    long base,
+    long fileLength,
+    borrow mut words pathStarts,
+    borrow mut words pathLengths,
+    borrow mut words dataStarts,
+    borrow mut words dataLengths
+  ) {
+    if (base < 0) {
       return new ArchiveSourceIndexResult.Error(0);
     }
 
-    if (fileLength < MAX_ARCHIVE_BYTES + 1) {} else {
-      return new ArchiveSourceIndexResult.Error(MAX_ARCHIVE_BYTES);
-    }
-
-    if (columnsValid(pathStarts, pathLengths, dataStarts, dataLengths)) {} else {
+    if (bufferLength(source) < base) {
       return new ArchiveSourceIndexResult.Error(0);
     }
 
-    if (archiveMagicValid(source)) {} else {
-      return new ArchiveSourceIndexResult.Error(0);
+    if (fileLength < 64) {
+      return new ArchiveSourceIndexResult.Error(base);
     }
 
-    long manifestLength = readUnsigned(source, 8, 4);
-    long entryCount = readUnsigned(source, 12, 4);
-    if (0 < manifestLength) {} else {
-      return new ArchiveSourceIndexResult.Error(8);
+    if (bufferLength(source) - base < fileLength) {
+      return new ArchiveSourceIndexResult.Error(base);
     }
 
-    if (manifestLength < MAX_MANIFEST_BYTES + 1) {} else {
-      return new ArchiveSourceIndexResult.Error(8);
+    if (MAX_ARCHIVE_BYTES < fileLength) {
+      return new ArchiveSourceIndexResult.Error(base + MAX_ARCHIVE_BYTES);
     }
 
-    if (0 < entryCount) {} else {
-      return new ArchiveSourceIndexResult.Error(12);
+    if (columnsValid(pathStarts, pathLengths, dataStarts, dataLengths) == false) {
+      return new ArchiveSourceIndexResult.Error(base);
     }
 
-    if (entryCount < ENTRY_COUNT_LIMIT) {} else {
-      return new ArchiveSourceIndexResult.Error(12);
+    if (archiveMagicValid(source, base) == false) {
+      return new ArchiveSourceIndexResult.Error(base);
+    }
+
+    long manifestLength = readUnsigned(source, base + 8, 4);
+    long entryCount = readUnsigned(source, base + 12, 4);
+    if (manifestLength == 0) {
+      return new ArchiveSourceIndexResult.Error(base + 8);
+    }
+
+    if (MAX_MANIFEST_BYTES < manifestLength) {
+      return new ArchiveSourceIndexResult.Error(base + 8);
+    }
+
+    if (entryCount == 0) {
+      return new ArchiveSourceIndexResult.Error(base + 12);
+    }
+
+    if (ENTRY_COUNT_LIMIT - 1 < entryCount) {
+      return new ArchiveSourceIndexResult.Error(base + 12);
     }
 
     long payloadLength = fileLength - ARCHIVE_DIGEST_BYTES;
-    long cursor = 16 + manifestLength;
-    if (cursor < payloadLength) {} else {
-      return new ArchiveSourceIndexResult.Error(16);
+    if (payloadLength < 17 + manifestLength) {
+      return new ArchiveSourceIndexResult.Error(base + 16);
     }
 
     region indexArena = new region(/* bytes= */ ARCHIVE_INDEX_ARENA_BYTES, /* allocations= */ 4);
@@ -326,7 +362,7 @@ classical class ArchiveSources {
     region hashArena = new region(/* bytes= */ ARCHIVE_HASH_ARENA_BYTES, /* allocations= */ 1540);
     bytes digest = allocateBytes(hashArena, ARCHIVE_DIGEST_BYTES);
     ArchiveSourceIndex index = new ArchiveSourceIndex(
-      16,
+      base + 16,
       manifestLength,
       entryCount,
       payloadLength

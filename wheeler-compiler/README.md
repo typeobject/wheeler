@@ -38,13 +38,15 @@ caller-owned output buffer. It publishes the verified artifact length.
 
 The first four bytes give an unsigned little-endian archive length. Zero
 selects one strict UTF-8 source of up to 32,768 bytes after the length word.
-Otherwise the input holds the package archive followed by the rooted module
-manifest. The compiler checks the graph before it lowers the root. It accepts
-single modules, scalar constant imports and local callable dependencies with
-primitive signatures and supported structured bodies. A module can declare
-records, variants and enums alongside those functions. Fields can refer to
-local types, direct public imports and fixed scalar arrays. External imports
-and nominal function bodies remain open. Only the root can carry globals.
+A length from 1 through 16,777,216 selects the package archive followed by
+its rooted module manifest. `0xffffffff` selects a tool and one locked leaf
+library. See the [binary input layout](../docs/public/reference/bootstrap.md).
+
+The compiler accepts single modules, scalar constant imports and calls to
+dependencies with primitive signatures and supported structured bodies. A
+module can declare records, variants and enums alongside those functions.
+Fields can refer to local types, direct public imports and fixed scalar arrays.
+Nominal function bodies remain open. Only the root can carry globals.
 Dependencies can declare claims on their own functions. The linker qualifies
 their names as `module::claim` and keeps root claim names bare.
 
@@ -53,10 +55,11 @@ Generated `vendor/` trees belong to exported offline bundles, not source control
 
 ## Counted archive route
 
-`CompilerInputs.w` reads a four-byte little-endian archive length, the exact
-package archive and the canonical module manifest. The caller keeps its columns
-private until `openCompilerInputs` succeeds. The compiler entry, physical
-compiler tests and eight-module execution fixture use this path:
+`PackageFrames.w` checks the lengths and lock digests. `CompilerInputs.w`
+opens each archive and graph through `openPackageWindow`. The archive stays
+in the original input loan. The graph parser uses a temporary copy and moves
+name and digest coordinates back into the input before it releases that copy.
+The compiler entry and physical tests share these checks:
 
 1. `ArchiveSources.w` validates sorted paths, the outer identity, and every entry
    digest before publishing path and data ranges. It admits 1,024 archive entries.
@@ -64,8 +67,8 @@ compiler tests and eight-module execution fixture use this path:
    rejects cycles, and proves rooted reachability. Graph storage admits 512 local
    modules and 3,072 imports, independently of archive capacity.
 3. `ArchiveModuleSources.w` joins each module's source path and identity to an
-   exact archive range. `PackageTarget.w` binds the package's `compiler` tool
-   target to the bootstrap root before closure publication.
+   exact archive range. `PackageTarget.w` matches the profile, root and complete
+   set of selected Wheeler files for the `compiler` tool or library target.
 4. `ClosurePlan.w` checks each source header against the module name and every
    import in the manifest. It keeps the manifest walk's dependency order,
    records the import windows and classifies executable owners. `ActiveSourceSlots.w` provides
@@ -87,6 +90,14 @@ compiler tests and eight-module execution fixture use this path:
 7. The linker resolves stable callable and aggregate identities, rebases code
    and type windows, deduplicates strings, and emits a verified canonical
    container before publishing its identity.
+
+`LockedPackages.w` resolves the tool's external names in the library graph.
+A reverse pass over the library order marks transitive imports. The linker
+assigns rows only to those modules and the direct imports, leaving unrelated
+library members out of the executable. The combined graph still has room
+for 512 modules and 3,072 imports. A fresh walk from the tool root places
+library functions between local functions in header order. Each signature
+uses the digest of its own package, even when the library function comes first.
 
 Every package uses `ExecutableCompiler.w`, even a single module or a root
 that imports only constants. `CallableInputs.w` assigns function IDs in import

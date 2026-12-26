@@ -58,8 +58,9 @@ final class NativeCompilerArchiveClosureExampleTest {
     assertEquals(manifest.modules().size(), machine.global("rootGeneration"));
     assertAll(
         "physical declaration products",
-        () -> assertEquals(2_260, machine.global("symbolCount")),
-        () -> assertEquals(2_306, machine.global("callableCount")));
+        () -> assertEquals(2_270, machine.global("symbolCount")),
+        () -> assertEquals(machine.global("symbolCount"), machine.global("resolvedSymbolCount")),
+        () -> assertEquals(2_326, machine.global("callableCount")));
     assertTrue(machine.global("callableParameterCount") > 1_000);
     assertTrue(machine.global("borrowedParameterCount") > 0);
     assertTrue(machine.global("mutableParameterCount") > 0);
@@ -75,7 +76,6 @@ final class NativeCompilerArchiveClosureExampleTest {
     assertTrue(
         machine.global("firstCallableIdentityPrefix")
             != machine.global("lastCallableIdentityPrefix"));
-    assertTrue(machine.global("resolvedSymbolCount") > 800);
     assertEquals(0, machine.global("moduleIdentitiesPublished"));
     assertTrue(machine.global("maxImportedSymbols") > 0);
     assertEquals(manifest.modules().size(), machine.global("symbolGeneration"));
@@ -703,11 +703,24 @@ final class NativeCompilerArchiveClosureExampleTest {
         .filter(candidate -> candidate.name().equals(moduleName))
         .findFirst()
         .orElseThrow();
+    return digestPrefix(callableIdentity(fixture.archive(), module.identity(), name, visibility,
+        effects, resultType, parameterTypes, parameterModes));
+  }
+
+  static byte[] callableIdentity(
+      byte[] archive,
+      String sourceIdentity,
+      String name,
+      int visibility,
+      int effects,
+      String resultType,
+      List<String> parameterTypes,
+      List<Integer> parameterModes) throws Exception {
     MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
     ByteArrayOutputStream input = new ByteArrayOutputStream();
     input.writeBytes("wheeler-callable-signature-1".getBytes(StandardCharsets.US_ASCII));
-    input.writeBytes(sha256.digest(fixture.archive()));
-    input.writeBytes(HexFormat.of().parseHex(module.identity()));
+    input.writeBytes(sha256.digest(archive));
+    input.writeBytes(HexFormat.of().parseHex(sourceIdentity));
     input.write(visibility);
     input.write(effects);
     writeU16(input, name.length());
@@ -721,7 +734,7 @@ final class NativeCompilerArchiveClosureExampleTest {
       writeU16(input, type.length());
       input.writeBytes(type.getBytes(StandardCharsets.US_ASCII));
     }
-    return digestPrefix(sha256.digest(input.toByteArray()));
+    return sha256.digest(input.toByteArray());
   }
 
   private static long digestPrefix(byte[] digest) {

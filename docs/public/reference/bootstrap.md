@@ -43,13 +43,36 @@ Three different paths provide native evidence today:
   owns that backend. Native execution does not imply self-hosted compilation.
 
 The `compiler` target accepts binary input. A four-byte little-endian zero
-followed by a UTF-8 source selects single-source compilation. A positive
-length gives the package archive size in bytes. Append that archive and its
-canonical bootstrap module manifest in that order. The compiler checks the
-`compiler` tool target, source identities and graph before it emits a qualified
-root executable. All package roots use the same structured compiler, including
-roots with no imports. It accepts scalar constants and calls to local
-dependencies with primitive signatures and supported structured bodies.
+followed by a UTF-8 source selects single-source compilation. A length from
+1 through 16,777,216 gives the package archive size in bytes. Append that
+archive and its canonical bootstrap module manifest in that order.
+
+Use `0xffffffff` for a tool with one exact normal dependency on a library
+that has no dependencies. The caller reads the expected identities from the
+selected package lock. The header contains these fields in order:
+
+| Byte offset | Field |
+| --- | --- |
+| 0 | `0xffffffff` as an unsigned little-endian word |
+| 4 | Four unsigned 32-bit little-endian lengths, one for each payload below |
+| 20 | 32-byte root package manifest digest |
+| 52 | 32-byte library archive digest |
+| 84 | 32-byte library package manifest digest |
+
+Append the tool archive, tool module manifest, library archive and library
+module manifest starting at byte 116. Each archive may use up to 16 MiB.
+Each module manifest may use up to 262,144 bytes. All digests are raw SHA-256
+bytes. The tool names the library and its exact version. Each graph must
+match the package profile, target root, selected files and source imports.
+The compiler links only library modules reachable from the tool. The combined
+graph admits 512 modules and 3,072 imports. The input, output and compiler
+scratch share the VM's 32 MiB live storage limit.
+
+The compiler checks the `compiler` tool target, source identities and graph
+before it emits a qualified root executable. All package roots use the same
+structured compiler, including roots with no imports. It accepts scalar
+constants and calls to dependencies with primitive signatures and supported
+structured bodies.
 A one-arm `if` can return a scalar value after a call or loop. Both exits skip
 the complete guarded return. A local constant hides a bare import.
 `module::name` still selects the import.
@@ -61,7 +84,7 @@ from a module with no functions. Fields can name local types, public types
 from direct imports and fixed scalar arrays. A local name hides bare imports.
 Use `module::Type` to select one of two imports that export the same name.
 Equal arrays share one descriptor across modules. Nominal signatures and
-external dependencies remain open.
+locks with multiple dependencies remain open.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.

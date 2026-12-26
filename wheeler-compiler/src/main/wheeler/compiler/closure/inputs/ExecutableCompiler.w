@@ -122,8 +122,8 @@ classical class ExecutableCompiler {
     borrow mut words available,
     borrow mut words dependencies
   ) {
-    // External ranks require separate signature products. Never interpret
-    // a negative rank as a local module or a function with ID zero.
+    // The package join has already bound every external edge to a
+    // declaration window. A negative rank here would bypass that check.
     assert(plan.externalCount == 0);
     region external = new region(/* bytes= */ 66560, /* allocations= */ 4);
     words externalFirst = allocate(external, /* length= */ 64);
@@ -302,7 +302,8 @@ classical class ExecutableCompiler {
 
   private ExecutableWindow compileBodies(
     borrow byteview archive,
-    borrow byteview manifest,
+    borrow byteview packages,
+    long localModules,
     CountedClosurePlan plan,
     borrow mut words identityStarts,
     borrow mut words targets,
@@ -359,7 +360,8 @@ classical class ExecutableCompiler {
 
     CallableInputsPlan signatures = indexExecutableCallables(
       archive,
-      manifest,
+      packages,
+      localModules,
       plan,
       identityStarts,
       targets,
@@ -606,7 +608,8 @@ classical class ExecutableCompiler {
   /// Compiles all leaf-first bodies and publishes only a verified executable.
   public long compileExecutableArchive(
     borrow byteview archive,
-    borrow byteview manifest,
+    borrow byteview packages,
+    long localModules,
     CountedClosurePlan plan,
     borrow mut words identityStarts,
     borrow mut words targets,
@@ -658,7 +661,8 @@ classical class ExecutableCompiler {
     words instructionTargets = allocate(work, /* length= */ 4096);
     ExecutableWindow window = compileBodies(
       archive,
-      manifest,
+      packages,
+      localModules,
       plan,
       identityStarts,
       targets,
