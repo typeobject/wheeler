@@ -22,15 +22,30 @@ final class NativeRetainedResultFixture {
 
   static Run prepare(String result, String body, long retainedResult, int firstCallable)
       throws Exception {
-    String source = "module example.results; classical class Results { public " + result
+    String source = source(result, body);
+    VirtualMachine machine = VirtualMachine.withBinaryInput(
+        program(), input(source, retainedResult, firstCallable), 32_800);
+    while (machine.global("prepared") == 0) {
+      machine.stepWithoutRewindHistory();
+    }
+
+    assertEquals(0, machine.historySize());
+    return new Run(machine, machine.snapshot().buffers(), source);
+  }
+
+  static String source(String result, String body) {
+    return "module example.results; classical class Results { public " + result
         + " compute(long mod) { " + body + " } }";
+  }
+
+  static byte[] input(String source, long retainedResult, int firstCallable) {
     String prefix = "outside café 𝄞\n";
     String archive = prefix + source + "\noutside tail";
     int sourceStart = 64 + prefix.getBytes(StandardCharsets.UTF_8).length;
     int bodyStart = archive.indexOf('{', archive.indexOf("compute("));
     int bodyEnd = SourceRanges.matchingClose(archive, bodyStart) + 1;
     byte[] bytes = archive.getBytes(StandardCharsets.UTF_8);
-    byte[] input = ByteBuffer.allocate(64 + bytes.length).order(ByteOrder.LITTLE_ENDIAN)
+    return ByteBuffer.allocate(64 + bytes.length).order(ByteOrder.LITTLE_ENDIAN)
         .putLong(sourceStart).putLong(source.getBytes(StandardCharsets.UTF_8).length)
         .putLong(firstCallable).putLong(64 + SourceRanges.utf8Offset(archive, bodyStart))
         .putLong(SourceRanges.utf8Length(archive, bodyStart, bodyEnd - bodyStart))
@@ -38,12 +53,6 @@ final class NativeRetainedResultFixture {
         .putLong(retainedResult)
         .putLong(64 + SourceRanges.utf8Offset(archive, archive.indexOf("Results {")))
         .put(bytes).array();
-    VirtualMachine machine = VirtualMachine.withBinaryInput(program(), input, 32_800);
-    while (machine.global("prepared") == 0) {
-      machine.stepWithoutRewindHistory();
-    }
-    assertEquals(0, machine.historySize());
-    return new Run(machine, machine.snapshot().buffers(), source);
   }
 
   static synchronized Program program() throws Exception {

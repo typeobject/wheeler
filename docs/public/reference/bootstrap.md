@@ -259,6 +259,11 @@ borrows its selected source window without an additional exact-source copy.
 Late nominal rejection preserves every caller buffer, not just the artifact and
 identity. The remaining aggregate orchestrator still needs native frame extraction.
 
+The structured compiler drops the dependency name index before it allocates
+body and instruction tables. It keeps the signatures of local functions and
+called imports. Loop and call writers share the same physical frame. The
+compiler publishes relocations only after checking the complete artifact.
+
 Local target binding handles the complete qualified name. Its byte walk uses
 the sum of the qualifier bound, the `::` separator, and the identifier bound:
 `256 + 2 + 256`. Neither name component may exceed 256 bytes.

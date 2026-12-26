@@ -240,6 +240,10 @@ protects. Expansion needs measured evidence and a separate patch.
   cover duplicate identities across header ranks, a difference in the last
   byte, the last parameter row, repeated calls and late failure before any
   output changes.
+- [x] The common compiler fits the scanner and 256-local frame across binding,
+  frame planning, emission and publication. It drops the name index before
+  allocating body tables. The archive fixture compiles the final callable
+  and parameter rows with 25 MiB of host input in the 32 MiB store.
 - [x] WIP-0502 through WIP-0504 cover retained arity, storage loans, complete call
   windows, and the shared 256-local frame boundary.
 - [x] Ordinary calls evaluate signed and Boolean literals, state reads and scoped constants in argument order. A global updated by an earlier call reads its current value. A qualified constant stays visible when a local constant hides its bare name. The binary entry matches stage 0 at both signed extremes and rejects invalid later arguments before publication.
