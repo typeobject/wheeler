@@ -1,271 +1,174 @@
-//! Merges source proof names with canonical artifact strings without duplicate IDs.
+//! Merges source proof names with the sorted names in a verified artifact.
 
 module wheeler.compiler.closure.source_proof_strings;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.closure.source_classical_proofs;
 import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.encoding;
 import wheeler.core.encoding.binary;
 
 classical class SourceProofStrings {
-  /// Bounds one source-local artifact string table.
+  /// A source-local table holds at most 256 distinct names.
   public const long MAX_SOURCE_PROOF_STRINGS = 256;
-  /// Retains final IDs and original-table matches in separate columns.
+  /// The first column maps proof rows to IDs. The second stores their sorted order.
   public const long SOURCE_PROOF_STRING_ROWS = MAX_SOURCE_PROOFS * 2;
-  private const long EXISTING_STRING_ROW = MAX_SOURCE_PROOFS;
+  private const long ORDER = MAX_SOURCE_PROOFS;
   private const long WORD_BYTES = 4;
   private const long MAX_NAME_BYTES = SOURCE_PROOF_NAMES / MAX_SOURCE_PROOFS;
   private const long ARTIFACT_BYTES = 32768;
 
-  /// Indexes a complete canonical string section and unique source proof names.
-  /// Effects: writes private mapping columns only. Callers must not publish them on rejection.
-  public long indexSourceProofStrings(
-    borrow byteview artifact,
-    long sectionStart,
-    long sectionLength,
+  // Keep proofs in declaration order for the certificate table. Only the
+  // string writer needs their names in lexical order. Insert a row at a
+  // time so equal declarations fail even if both match an existing name.
+  private void orderProofs(
     borrow byteview names,
-    long proofCount,
+    long count,
     borrow mut words proofs,
-    borrow mut words oldStarts,
-    borrow mut words oldLengths,
-    borrow mut words oldIds,
-    borrow mut words proofIds
+    borrow mut words ids
   ) {
     assert(bufferLength(proofs) == SOURCE_PROOF_ROWS);
-    assert(bufferLength(oldStarts) == MAX_SOURCE_PROOF_STRINGS);
-    assert(bufferLength(oldLengths) == MAX_SOURCE_PROOF_STRINGS);
-    assert(bufferLength(oldIds) == MAX_SOURCE_PROOF_STRINGS);
-    assert(bufferLength(proofIds) == SOURCE_PROOF_STRING_ROWS);
-    assert(-1 < proofCount);
-    assert(proofCount < MAX_SOURCE_PROOFS + 1);
-    assert(-1 < sectionStart);
-    assert(WORD_BYTES - 1 < sectionLength);
-    assert(sectionLength < bufferLength(artifact) - sectionStart + 1);
-    long oldCount = readUnsigned(artifact, sectionStart, WORD_BYTES);
-    assert(0 < oldCount);
-    assert(oldCount < MAX_SOURCE_PROOF_STRINGS + 1);
-    long cursor = sectionStart + WORD_BYTES;
-    long end = sectionStart + sectionLength;
-    long old = 0;
-    while (old < oldCount) limit MAX_SOURCE_PROOF_STRINGS {
-      assert(WORD_BYTES - 1 < end - cursor);
-      long oldLength = readUnsigned(artifact, cursor, WORD_BYTES);
-      cursor += WORD_BYTES;
-      assert(0 < oldLength);
-      assert(oldLength < end - cursor + 1);
-      set(oldStarts, old, cursor);
-      set(oldLengths, old, oldLength);
-      if (0 < old) {
-        assert(
-          compareSourceStringRanges(
-            artifact,
-            oldStarts[old - 1],
-            oldLengths[old - 1],
-            artifact,
-            cursor,
-            oldLength
-          ) == -1
-        );
-      }
+    assert(bufferLength(ids) == SOURCE_PROOF_STRING_ROWS);
+    assert(-1 < count);
+    assert(count < MAX_SOURCE_PROOFS + 1);
 
-      cursor += oldLength;
-      old += 1;
-    }
-
-    assert(cursor == end);
-    long proof = 0;
-    long added = 0;
-    while (proof < proofCount) limit MAX_SOURCE_PROOFS {
-      long start = proofs[proof];
-      long length = proofs[SOURCE_PROOF_LENGTH_ROW + proof];
-      assert(-1 < start);
+    long row = 0;
+    while (row < count) limit MAX_SOURCE_PROOFS {
+      long start = proofs[row];
+      long length = proofs[SOURCE_PROOF_LENGTH_ROW + row];
       assert(0 < length);
       assert(length < MAX_NAME_BYTES + 1);
-      assert(length < bufferLength(names) - start + 1);
-      long earlier = 0;
-      while (earlier < proof) limit MAX_SOURCE_PROOFS {
-        assert(
-          compareSourceStringRanges(
-            names,
-            proofs[earlier],
-            proofs[SOURCE_PROOF_LENGTH_ROW + earlier],
-            names,
-            start,
-            length
-          ) != 0
+      assert(artifactRange(start, length, bufferLength(names)));
+
+      long rank = row;
+      while (0 < rank) limit MAX_SOURCE_PROOFS {
+        long previous = ids[ORDER + rank - 1];
+        long comparison = compareSourceStringRanges(
+          names,
+          proofs[previous],
+          proofs[SOURCE_PROOF_LENGTH_ROW + previous],
+          names,
+          start,
+          length
         );
-        earlier += 1;
-      }
-
-      long matched = -1;
-      old = 0;
-      while (old < oldCount) limit MAX_SOURCE_PROOF_STRINGS {
-        if (
-          compareSourceStringRanges(
-            artifact,
-            oldStarts[old],
-            oldLengths[old],
-            names,
-            start,
-            length
-          ) == 0
-        ) {
-          matched = old;
+        assert(comparison != 0);
+        if (comparison < 0) {
+          break;
         }
 
-        old += 1;
+        set(ids, ORDER + rank, previous);
+        rank -= 1;
       }
 
-      set(proofIds, EXISTING_STRING_ROW + proof, matched);
-      if (matched < 0) {
-        added += 1;
-      }
-
-      proof += 1;
+      set(ids, ORDER + rank, row);
+      row += 1;
     }
-
-    assert(added < MAX_SOURCE_PROOF_STRINGS - oldCount + 1);
-    old = 0;
-    while (old < oldCount) limit MAX_SOURCE_PROOF_STRINGS {
-      long preceding = 0;
-      proof = 0;
-      while (proof < proofCount) limit MAX_SOURCE_PROOFS {
-        if (proofIds[EXISTING_STRING_ROW + proof] < 0) {
-          if (
-            compareSourceStringRanges(
-              names,
-              proofs[proof],
-              proofs[SOURCE_PROOF_LENGTH_ROW + proof],
-              artifact,
-              oldStarts[old],
-              oldLengths[old]
-            ) < 0
-          ) {
-            preceding += 1;
-          }
-        }
-
-        proof += 1;
-      }
-
-      set(oldIds, old, old + preceding);
-      old += 1;
-    }
-
-    proof = 0;
-    while (proof < proofCount) limit MAX_SOURCE_PROOFS {
-      long existing = proofIds[EXISTING_STRING_ROW + proof];
-      long id = 0;
-      if (-1 < existing) {
-        id = oldIds[existing];
-      } else {
-        old = 0;
-        while (old < oldCount) limit MAX_SOURCE_PROOF_STRINGS {
-          if (
-            compareSourceStringRanges(
-              artifact,
-              oldStarts[old],
-              oldLengths[old],
-              names,
-              proofs[proof],
-              proofs[SOURCE_PROOF_LENGTH_ROW + proof]
-            ) < 0
-          ) {
-            id += 1;
-          }
-
-          old += 1;
-        }
-
-        long other = 0;
-        while (other < proofCount) limit MAX_SOURCE_PROOFS {
-          if (proofIds[EXISTING_STRING_ROW + other] < 0) {
-            if (
-              compareSourceStringRanges(
-                names,
-                proofs[other],
-                proofs[SOURCE_PROOF_LENGTH_ROW + other],
-                names,
-                proofs[proof],
-                proofs[SOURCE_PROOF_LENGTH_ROW + proof]
-              ) < 0
-            ) {
-              id += 1;
-            }
-          }
-
-          other += 1;
-        }
-      }
-
-      set(proofIds, proof, id);
-      proof += 1;
-    }
-
-    return oldCount + added;
   }
 
-  /// Writes the indexed union into private section storage, retaining shared string IDs once.
-  public long writeSourceProofStrings(
+  private long appendName(
+    borrow byteview source,
+    long start,
+    long length,
+    borrow mut bytes output,
+    long cursor
+  ) {
+    assert(artifactRange(cursor, WORD_BYTES + length, bufferLength(output)));
+    long first = writeUnsignedLittleEndian(output, cursor, length, WORD_BYTES);
+    long offset = 0;
+    while (offset < length) limit ARTIFACT_BYTES {
+      setByte(output, first + offset, source[start + offset]);
+      offset += 1;
+    }
+
+    return first + length;
+  }
+
+  /// Writes the union into private section storage. The verifier checked
+  /// the original string order. Each old name and each proof gets one ID.
+  public long mergeSourceProofStrings(
     borrow byteview artifact,
-    long oldCount,
-    borrow mut words oldStarts,
-    borrow mut words oldLengths,
-    borrow mut words oldIds,
+    Section strings,
     borrow byteview names,
     long proofCount,
     borrow mut words proofs,
+    borrow mut words oldIds,
     borrow mut words proofIds,
-    long mergedCount,
     borrow mut bytes output,
     long start
   ) {
-    long cursor = writeUnsignedLittleEndian(output, start, mergedCount, WORD_BYTES);
+    assert(bufferLength(oldIds) == MAX_SOURCE_PROOF_STRINGS);
+    orderProofs(names, proofCount, proofs, proofIds);
+
+    assert(artifactRange(strings.start, strings.length, bufferLength(artifact)));
+    assert(WORD_BYTES - 1 < strings.length);
+    long count = readUnsigned(artifact, strings.start, WORD_BYTES);
+    assert(0 < count);
+    assert(count < MAX_SOURCE_PROOF_STRINGS + 1);
+    long end = strings.start + strings.length;
+    long cursor = strings.start + WORD_BYTES;
+    long next = start + WORD_BYTES;
+    long rank = 0;
     long id = 0;
-    while (id < mergedCount) limit MAX_SOURCE_PROOF_STRINGS {
-      long matches = 0;
-      long old = 0;
-      while (old < oldCount) limit MAX_SOURCE_PROOF_STRINGS {
-        if (oldIds[old] == id) {
-          long oldLength = oldLengths[old];
-          cursor = writeUnsignedLittleEndian(output, cursor, oldLength, WORD_BYTES);
-          long oldByte = 0;
-          while (oldByte < oldLength) limit ARTIFACT_BYTES {
-            setByte(output, cursor, artifact[oldStarts[old] + oldByte]);
-            cursor += 1;
-            oldByte += 1;
-          }
+    long old = 0;
+    while (old < count) limit MAX_SOURCE_PROOF_STRINGS {
+      assert(artifactRange(cursor, WORD_BYTES, end));
+      long length = readUnsigned(artifact, cursor, WORD_BYTES);
+      cursor += WORD_BYTES;
+      assert(0 < length);
+      assert(artifactRange(cursor, length, end));
 
-          matches += 1;
+      // Emit all earlier proof names. A tie consumes a proof and shares
+      // the ID of the old name that we are about to write.
+      while (rank < proofCount) limit MAX_SOURCE_PROOFS {
+        long proof = proofIds[ORDER + rank];
+        long offset = proofs[proof];
+        long size = proofs[SOURCE_PROOF_LENGTH_ROW + proof];
+        long comparison = compareSourceStringRanges(
+          names,
+          offset,
+          size,
+          artifact,
+          cursor,
+          length
+        );
+        if (0 < comparison) {
+          break;
         }
 
-        old += 1;
-      }
-
-      long proof = 0;
-      while (proof < proofCount) limit MAX_SOURCE_PROOFS {
-        if (proofIds[EXISTING_STRING_ROW + proof] < 0) {
-          if (proofIds[proof] == id) {
-            long length = proofs[SOURCE_PROOF_LENGTH_ROW + proof];
-            cursor = writeUnsignedLittleEndian(output, cursor, length, WORD_BYTES);
-            long copied = 0;
-            while (copied < length) limit MAX_NAME_BYTES {
-              setByte(output, cursor, names[proofs[proof] + copied]);
-              cursor += 1;
-              copied += 1;
-            }
-
-            matches += 1;
-          }
+        set(proofIds, proof, id);
+        rank += 1;
+        if (comparison == 0) {
+          break;
         }
 
-        proof += 1;
+        next = appendName(names, offset, size, output, next);
+        id += 1;
       }
 
-      assert(matches == 1);
+      set(oldIds, old, id);
+      next = appendName(artifact, cursor, length, output, next);
+      cursor += length;
+      old += 1;
       id += 1;
     }
 
-    return cursor - start;
+    assert(cursor == end);
+    assert(id + proofCount - rank < MAX_SOURCE_PROOF_STRINGS + 1);
+    while (rank < proofCount) limit MAX_SOURCE_PROOFS {
+      long last = proofIds[ORDER + rank];
+      set(proofIds, last, id);
+      next = appendName(
+        names,
+        proofs[last],
+        proofs[SOURCE_PROOF_LENGTH_ROW + last],
+        output,
+        next
+      );
+      rank += 1;
+      id += 1;
+    }
+
+    assert(writeUnsignedLittleEndian(output, start, id, WORD_BYTES) == start + WORD_BYTES);
+    return next - start;
   }
 }

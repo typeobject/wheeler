@@ -74,6 +74,25 @@ final class NativeCompilerFunctionProductsExampleTest {
   }
 
   @Test
+  void rejectsTheLastInstructionWithoutChangingEarlierProductRows() throws Exception {
+    byte[] artifact = new BytecodeWriter().write(product());
+    int end = sectionStart(artifact, 6) + sectionLength(artifact, 6);
+    putInt(artifact, end - 4, 0);
+    var machine = VirtualMachine.withBinaryInput(decoder(), artifact, 32);
+
+    assertThrows(VmTrap.class, machine::run);
+    assertEquals(0, machine.global("published"));
+
+    // The caller allocates both columns before the decoder takes scratch.
+    // A rejected final HALT must leave even the first function untouched.
+    var buffers = machine.snapshot().buffers();
+    for (int size : new int[] {640, 24_576}) {
+      var first = buffers.stream().filter(buffer -> buffer.length() == size).findFirst().orElseThrow();
+      assertEquals(java.util.Collections.nCopies(size, 0L), first.elements());
+    }
+  }
+
+  @Test
   void rejectsDuplicateModuleFunctionProductsBeforePublication() throws Exception {
     byte[] artifact = new BytecodeWriter().write(product());
     VirtualMachine machine = VirtualMachine.withBinaryInput(decoder(false, true), artifact, 32);

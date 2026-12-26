@@ -36,6 +36,24 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsArtifactDecodingAndProofPublicationWithinTheScannerAndFrameLimits() throws Exception {
+    String closure = "compiler/closure/";
+    checkFrames(
+        "compiler/ir/encoding/ArtifactDirectory.w",
+        closure + "artifacts/CompiledFunctionNames.w",
+        closure + "artifacts/CompiledGlobalProducts.w",
+        closure + "artifacts/CompiledProofProducts.w",
+        closure + "artifacts/CompiledStringProducts.w",
+        closure + "bodies/CompiledFunctionProducts.w",
+        closure + "layouts/CompiledAggregateLayouts.w",
+        closure + "linking/LinkedContainer.w",
+        closure + "linking/LinkedManifestSection.w",
+        closure + "linking/LinkedProofSection.w",
+        closure + "products/source/proofs/ClassicalSourceProductArtifact.w",
+        closure + "products/source/proofs/SourceProofStrings.w");
+  }
+
+  @Test
   void keepsTheBootstrapCoreWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames("compiler/Core.w");
   }

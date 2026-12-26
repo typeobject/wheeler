@@ -2,13 +2,13 @@
 
 module wheeler.compiler.closure.linked_manifest_section;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.core.encoding.binary;
 
 classical class LinkedManifestSection {
   private const long MANIFEST_BYTES = 24;
   private const long MAX_FUNCTIONS = 4096;
   private const long MAX_MODULES = 512;
-  private const long MAX_SECTIONS = 64;
   private const long MAX_STRINGS = 16384;
   private const long UNSIGNED_WORD_LIMIT = 4294967296;
 
@@ -51,64 +51,15 @@ classical class LinkedManifestSection {
     assert(remaining == 0);
   }
 
-  private long manifestStart(borrow byteview artifact, long artifactLength) {
-    assert(39 < artifactLength);
-    assert(artifactLength < bufferLength(artifact) + 1);
-    assert(artifact[0] == 87);
-    assert(artifact[1] == 72);
-    assert(artifact[2] == 69);
-    assert(artifact[3] == 69);
-    assert(artifact[4] == 76);
-    assert(artifact[5] == 66);
-    assert(artifact[6] == 67);
-    assert(artifact[7] == 0);
-    assert(readUnsigned(artifact, 8, 2) == 1);
-    assert(readUnsigned(artifact, 10, 2) == 0);
-    assert(readUnsigned(artifact, 16, 8) == artifactLength);
-    long sectionCount = readUnsigned(artifact, 24, 4);
-    assert(0 < sectionCount);
-    assert(sectionCount < MAX_SECTIONS + 1);
-    assert(readUnsigned(artifact, 28, 4) == 32);
-    assert(readUnsigned(artifact, 32, 8) == 40);
-    long previousType = 0;
-    long previousEnd = 40 + sectionCount * 32;
-    assert(previousEnd < artifactLength + 1);
-    long selected = -1;
-    long section = 0;
-    while (section < sectionCount) limit MAX_SECTIONS {
-      long directory = 40 + section * 32;
-      long type = readUnsigned(artifact, directory, 4);
-      long start = readUnsigned(artifact, directory + 8, 8);
-      long length = readUnsigned(artifact, directory + 16, 8);
-      assert(previousType < type);
-      assert(readUnsigned(artifact, directory + 4, 4) == 1);
-      assert(readUnsigned(artifact, directory + 24, 4) == 8);
-      assert(readUnsigned(artifact, directory + 28, 4) == 0);
-      assert(start % 8 == 0);
-      assert(previousEnd < start + 1);
-      assert(start < artifactLength + 1);
-      assert(length < artifactLength - start + 1);
-      previousType = type;
-      previousEnd = start + length;
-      if (type == 1) {
-        assert(length == MANIFEST_BYTES);
-        selected = start;
-      }
-
-      section += 1;
-    }
-
-    assert(-1 < selected);
-    return selected;
-  }
-
   /// Copies a structurally indexed manifest into an immutable product before artifact release.
   /// Executable limits and entry semantics remain the artifact verifier's responsibility.
   public ModuleManifestProduct readCompiledModuleManifest(
     borrow byteview artifact,
     long artifactLength
   ) {
-    long start = manifestStart(artifact, artifactLength);
+    Section section = artifactSection(artifact, artifactLength, /* minimumSections= */ 1, 1);
+    assert(section.length == MANIFEST_BYTES);
+    long start = section.start;
     long entry = readUnsigned(artifact, start + 4, 4);
     if (entry == UNSIGNED_WORD_LIMIT - 1) {
       entry = -1;

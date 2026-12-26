@@ -93,6 +93,14 @@ function adds the module base. An imported call uses its resolved identity.
 The last module binds the executable entry. The serialized compiler links and
 runs a chain of 25 helpers and one `main` with byte-for-byte stage-0 evidence.
 
+`ArtifactDirectory.w` shares the format 1.0 header between the core and linked
+writers. Product readers check all directory rows before using a section. A
+bad final instruction or variant leaves earlier caller rows unchanged.
+
+A proof can share its name with a field or global. `SourceProofStrings.w`
+sorts proof indices and merges them with the forward string table. The merge
+assigns one ID per name and keeps certificate subjects in declaration order.
+
 The final string table includes only names that the linked program uses.
 Source-local artifacts name their own classes and synthetic library entries.
 Those names drop out when no final descriptor or manifest refers to them.

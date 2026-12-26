@@ -56,6 +56,18 @@ final class NativeClassicalSourceArtifactExampleTest {
   }
 
   @Test
+  void mergesInterleavedProofNamesWithoutReorderingSubjects() throws Exception {
+    check(ClassicalArtifactFixture.fixture("""
+        theorem zzz proves steps(bump, 8);
+        theorem count proves steps(bump, 11);
+        theorem A proves steps(bump, 9);
+        theorem coun proves steps(bump, 10);
+        theorem counts proves steps(bump, 12);
+        theorem zero proves steps(bump, 13);
+        """, false, ""));
+  }
+
+  @Test
   void preservesAlreadyGeneratedInverseWindowsWhenAddingClaims() throws Exception {
     var fixture = ClassicalArtifactFixture.fixture(INVERSES + STEP, true, "");
     check(ClassicalArtifactFixture.fixture(fixture.expected(), false, ""));

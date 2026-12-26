@@ -2,6 +2,7 @@
 
 module wheeler.compiler.function_verifier;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.entry_signatures;
 import wheeler.compiler.instruction_verifier;
@@ -11,33 +12,8 @@ import wheeler.compiler.type_kinds;
 import wheeler.core.encoding.binary;
 
 classical class FunctionVerifier {
-  private const long DESCRIPTOR_BYTES = 40;
   private const long MAX_RESULT_RELATION_BYTES = 40;
   private const long NO_INVERSE = 4294967295;
-
-  private record Descriptor(
-    long flags,
-    long forward,
-    long forwardBytes,
-    long inverse,
-    long inverseBytes,
-    long parameters,
-    long locals,
-    long firstType
-  ) {}
-
-  private Descriptor readDescriptor(borrow byteview artifact, long start) {
-    return new Descriptor(
-      readUnsigned(artifact, start + 8, 4),
-      readUnsigned(artifact, start + 12, 4),
-      readUnsigned(artifact, start + 16, 4),
-      readUnsigned(artifact, start + 20, 4),
-      readUnsigned(artifact, start + 24, 4),
-      readUnsigned(artifact, start + 28, 4),
-      readUnsigned(artifact, start + 32, 4),
-      readUnsigned(artifact, start + 36, 4)
-    );
-  }
 
   private boolean validType(long code, FunctionTables tables) {
     // Primitive codes occupy the contiguous interval from signed to Done.

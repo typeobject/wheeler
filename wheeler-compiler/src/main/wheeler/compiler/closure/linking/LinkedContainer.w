@@ -2,6 +2,8 @@
 
 module wheeler.compiler.closure.linked_container;
 
+import wheeler.compiler.artifact_directory;
+import wheeler.compiler.encoding;
 import wheeler.core.encoding.binary;
 
 classical class LinkedContainer {
@@ -9,30 +11,6 @@ classical class LinkedContainer {
   /// Bounds the complete aligned container, independently of backing-buffer capacity.
   public const long CANONICAL_CONTAINER_BYTE_LIMIT = 16777216;
   private const long MAX_SECTIONS = 10;
-
-  private void writeUnsigned(borrow mut bytes output, long cursor, long width, long value) {
-    assert(-1 < value);
-    long remaining = value;
-    long outputByte = 0;
-    while (outputByte < width) limit 8 {
-      setByte(output, cursor + outputByte, remaining % 256);
-      remaining = remaining / 256;
-      outputByte += 1;
-    }
-
-    assert(remaining == 0);
-  }
-
-  private long align8(long value) {
-    assert(-1 < value);
-    assert(value < CANONICAL_CONTAINER_BYTE_LIMIT + 1);
-    long remainder = value % 8;
-    if (remainder == 0) {
-      return value;
-    }
-
-    return value + 8 - remainder;
-  }
 
   private boolean allowedSectionType(long type) {
     if (0 < type) {
@@ -112,47 +90,32 @@ classical class LinkedContainer {
     borrow mut words expectedTypes,
     borrow mut words expectedLengths
   ) {
-    assert(39 < artifactLength);
-    assert(artifactLength < bufferLength(artifact) + 1);
-    assert(artifact[0] == 87);
-    assert(artifact[1] == 72);
-    assert(artifact[2] == 69);
-    assert(artifact[3] == 69);
-    assert(artifact[4] == 76);
-    assert(artifact[5] == 66);
-    assert(artifact[6] == 67);
-    assert(artifact[7] == 0);
-    assert(readUnsigned(artifact, 8, 2) == 1);
-    assert(readUnsigned(artifact, 10, 2) == 0);
-    assert(readUnsigned(artifact, 12, 4) == 0);
-    assert(readUnsigned(artifact, 16, 8) == artifactLength);
+    assert(validHeader(artifact, artifactLength));
+    assert(5 < expectedSectionCount);
+    assert(expectedSectionCount < MAX_SECTIONS + 1);
     assert(readUnsigned(artifact, 24, 4) == expectedSectionCount);
-    assert(readUnsigned(artifact, 28, 4) == 32);
-    assert(readUnsigned(artifact, 32, 8) == 40);
     assert(bufferLength(expectedTypes) == DIRECTORY_ROWS);
     assert(bufferLength(expectedLengths) == DIRECTORY_ROWS);
-    long previousEnd = 40 + expectedSectionCount * 32;
+
+    long previousEnd = HEADER_BYTES + expectedSectionCount * DIRECTORY_BYTES;
+    assert(previousEnd < artifactLength + 1);
+    assert(artifactLength < CANONICAL_CONTAINER_BYTE_LIMIT + 1);
     long section = 0;
     while (section < expectedSectionCount) limit MAX_SECTIONS {
-      long directory = 40 + section * 32;
-      long type = readUnsigned(artifact, directory, 4);
-      long start = readUnsigned(artifact, directory + 8, 8);
-      long length = readUnsigned(artifact, directory + 16, 8);
-      assert(type == expectedTypes[section]);
-      assert(readUnsigned(artifact, directory + 4, 4) == 1);
-      assert(length == expectedLengths[section]);
-      assert(readUnsigned(artifact, directory + 24, 4) == 8);
-      assert(readUnsigned(artifact, directory + 28, 4) == 0);
-      assert(start == align8(previousEnd));
-      assert(start < artifactLength + 1);
-      assert(length < artifactLength - start + 1);
+      long directory = HEADER_BYTES + section * DIRECTORY_BYTES;
+      assert(validSectionHeader(artifact, directory, expectedTypes[section]));
+      Section payload = sectionAt(artifact, section);
+      assert(payload.length == expectedLengths[section]);
+      assert(payload.start == align8(previousEnd));
+      assert(artifactRange(payload.start, payload.length, artifactLength));
+
       long padding = previousEnd;
-      while (padding < start) limit 7 {
+      while (padding < payload.start) limit 7 {
         assert(artifact[padding] == 0);
         padding += 1;
       }
 
-      previousEnd = start + length;
+      previousEnd = payload.start + payload.length;
       section += 1;
     }
 
@@ -182,7 +145,8 @@ classical class LinkedContainer {
       sectionStarts,
       sectionLengths
     );
-    long cursor = align8(40 + sectionCount * 32);
+
+    long cursor = HEADER_BYTES + sectionCount * DIRECTORY_BYTES;
     long section = 0;
     while (section < sectionCount) limit MAX_SECTIONS {
       cursor = align8(cursor);
@@ -222,33 +186,19 @@ classical class LinkedContainer {
       outputByte += 1;
     }
 
-    setByte(output, 0, 87);
-    setByte(output, 1, 72);
-    setByte(output, 2, 69);
-    setByte(output, 3, 69);
-    setByte(output, 4, 76);
-    setByte(output, 5, 66);
-    setByte(output, 6, 67);
-    setByte(output, 7, 0);
-    writeUnsigned(output, 8, 2, 1);
-    writeUnsigned(output, 10, 2, 0);
-    writeUnsigned(output, 12, 4, 0);
-    writeUnsigned(output, 16, 8, artifactLength);
-    writeUnsigned(output, 24, 4, sectionCount);
-    writeUnsigned(output, 28, 4, 32);
-    writeUnsigned(output, 32, 8, 40);
-
-    long cursor = align8(40 + sectionCount * 32);
+    long directory = writeArtifactHeader(output, artifactLength, sectionCount);
+    long cursor = directory + sectionCount * DIRECTORY_BYTES;
     long section = 0;
     while (section < sectionCount) limit MAX_SECTIONS {
       cursor = align8(cursor);
-      long directory = 40 + section * 32;
-      writeUnsigned(output, directory, 4, sectionTypes[section]);
-      writeUnsigned(output, directory + 4, 4, 1);
-      writeUnsigned(output, directory + 8, 8, cursor);
-      writeUnsigned(output, directory + 16, 8, sectionLengths[section]);
-      writeUnsigned(output, directory + 24, 4, 8);
-      writeUnsigned(output, directory + 28, 4, 0);
+      directory = writeDirectoryEntry(
+        output,
+        directory,
+        sectionTypes[section],
+        cursor,
+        sectionLengths[section]
+      );
+
       long sectionByte = 0;
       while (sectionByte < sectionLengths[section]) limit CANONICAL_CONTAINER_BYTE_LIMIT {
         setByte(output, cursor + sectionByte, sections[sectionStarts[section] + sectionByte]);

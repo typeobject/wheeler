@@ -2,6 +2,7 @@
 
 module wheeler.compiler.compiler_core;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.closure.aggregate_constructor_targets;
 import wheeler.compiler.closure.aggregate_expression_projection;
 import wheeler.compiler.closure.aggregate_expression_temporaries;
@@ -352,15 +353,7 @@ classical class CompilerCore {
     long stringsLength,
     FunctionLayout layout
   ) {
-    writeAscii(output, 0, "WHEELBC");
-    long cursor = 8;
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 1, ENCODING_WIDTH_U16);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U16);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 0, ENCODING_WIDTH_U32);
-    cursor = writeUnsignedLittleEndian(output, cursor, sections.fileLength, ENCODING_WIDTH_U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, sections.count, ENCODING_WIDTH_U32);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 32, ENCODING_WIDTH_U32);
-    cursor = writeUnsignedLittleEndian(output, cursor, /* value= */ 40, ENCODING_WIDTH_U64);
+    long cursor = writeArtifactHeader(output, sections.fileLength, sections.count);
 
     cursor = writeDirectoryEntry(output, cursor, 1, sections.manifest, 24);
     cursor = writeDirectoryEntry(output, cursor, 2, sections.strings, stringsLength);
