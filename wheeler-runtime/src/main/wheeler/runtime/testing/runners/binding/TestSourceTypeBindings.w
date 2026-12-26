@@ -3,7 +3,6 @@
 module wheeler.runtime.testing.runners.test_source_type_bindings;
 
 import wheeler.compiler.closure.source_nominal_names;
-import wheeler.compiler.compiler_token_limits;
 import wheeler.runtime.testing.runners.test_source_nominal_index;
 import wheeler.runtime.testing.runners.test_source_plan;
 import wheeler.runtime.testing.runners.test_source_type_references;
@@ -11,43 +10,6 @@ import wheeler.runtime.testing.runners.test_source_type_references;
 classical class TestSourceTypeBindings {
   private const long REFERENCE_ARENA_BYTES = MEMBER_TYPE_REFERENCE_ROWS * 8;
   private const long NAME_ARENA_BYTES = (SOURCE_TYPE_NAME_ROWS + SOURCE_TYPE_MODULE_ROWS) * 8;
-
-  // Spaces and comments may separate the parts of a qualified name. Compare
-  // the tokens in order so the spelling still matches the module header.
-  private boolean sameQualifiedModule(
-    borrow byteview input,
-    long moduleStart,
-    long moduleLength,
-    long sourceStart,
-    borrow mut words starts,
-    borrow mut words lengths,
-    long first,
-    long end
-  ) {
-    long token = first;
-    long matched = 0;
-    while (token < end) limit MAX_COMPILER_TOKENS {
-      long offset = 0;
-      while (offset < lengths[token]) limit MAX_TEST_SOURCE_BYTES {
-        if (moduleLength < matched + 1) {
-          return false;
-        }
-
-        if (
-          input[moduleStart + matched] != input[sourceStart + starts[token] + offset]
-        ) {
-          return false;
-        }
-
-        matched += 1;
-        offset += 1;
-      }
-
-      token += 1;
-    }
-
-    return matched == moduleLength;
-  }
 
   private SourceNominalSelection candidateSelection(
     borrow byteview input,

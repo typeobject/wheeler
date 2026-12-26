@@ -77,6 +77,23 @@ final class NativeCompilerLinkedAggregateSectionsExampleTest {
     assertArrayEquals(java.util.Arrays.copyOf(types, size), machine.hostOutput());
   }
 
+  @Test
+  void rejectsAFieldRelocationToTheSameModuleOrPastTheClosure() throws Exception {
+    byte[] input = artifact();
+    byte[] types = concatenatedSections(input, 3);
+    int size = types.length + sectionLength(input, 4);
+
+    // The last member belongs to the Value arm. Change its target after
+    // section three, then check that section four publishes no bytes.
+    for (long row : new long[] {0, 4096, Long.MAX_VALUE - (1L << 32)}) {
+      String change = "set(members, 49152 + aggregatePlan.memberCount - 1, " + ((1L << 32) + row) + ");";
+      var machine = VirtualMachine.withBinaryInput(program(change), input, size);
+      assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(machine));
+      assertEquals(0, machine.global("published"));
+      assertArrayEquals(java.util.Arrays.copyOf(types, size), machine.hostOutput());
+    }
+  }
+
   private static byte[] artifact() {
     String source = """
         module fixture.linked_aggregates;

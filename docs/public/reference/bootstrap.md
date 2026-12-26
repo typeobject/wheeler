@@ -57,9 +57,11 @@ The root owns the entry and globals. A dependency can declare ordinary functions
 reversible helpers and claims together. The linker qualifies each dependency
 claim and binds its subject to the final function. Root claims keep their
 source names. The compiler links record, variant and enum declarations even
-from a module with no functions. A field can name a local type or a fixed
-scalar array. Equal arrays share one descriptor across modules. Imported
-field types, nominal signatures and external dependencies remain open.
+from a module with no functions. Fields can name local types, public types
+from direct imports and fixed scalar arrays. A local name hides bare imports.
+Use `module::Type` to select one of two imports that export the same name.
+Equal arrays share one descriptor across modules. Nominal signatures and
+external dependencies remain open.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.
