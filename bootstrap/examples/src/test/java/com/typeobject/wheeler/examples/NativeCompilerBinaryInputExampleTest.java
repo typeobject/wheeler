@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.typeobject.wheeler.compiler.CompilerException;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
@@ -502,6 +503,34 @@ final class NativeCompilerBinaryInputExampleTest {
         entry void main() { outcome = 42; }
         """);
     assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void bindsImportedFieldTypesByDirectOwnerBeforeAssigningDescriptorIds() throws Exception {
+    assertCompiles(NativeCompilerProductFixtures.executableFields("""
+        public record Pair(fields.right::Choice right, fields.left::Choice left, Color color) {}
+        public variant Result { case Ok(Item item); case Bad(Pair pair); }
+        """), 42);
+  }
+
+  @Test
+  void keepsQualifiedFieldsDistinctWhenALocalTypeShadowsBothImports() throws Exception {
+    assertCompiles(NativeCompilerProductFixtures.executableFields("""
+        record Pair(Choice local, fields.root::Choice same, fields.left::Choice other) {}
+        variant Choice { case Next(Pair pair); case End(fields /* owner */ . right :: Choice tag); }
+        """), 42);
+  }
+
+  @Test
+  void rejectsAmbiguousPrivateAndTransitiveFieldTypesBeforePublication() throws Exception {
+    var compiler = serializedCompiler();
+    for (String type : List.of("Choice", "Hidden", "fields.left::Hidden", "Seed", "fields.base::Seed",
+        "fields.right::Color", "fields.root::Item", "Item[2]", "Color[]")) {
+      var fixture = NativeCompilerProductFixtures.executableFields("record Bad(" + type + " value) {}");
+      assertThrows(CompilerException.class, fixture::referenceArtifact, type);
+      byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
   }
 
   @Test

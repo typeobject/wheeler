@@ -6,6 +6,7 @@ import wheeler.compiler.closure.aggregate_descriptor_rows;
 import wheeler.compiler.closure.linked_local_types;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.encoding;
+import wheeler.compiler.type_codes;
 
 classical class LinkedAggregateSections {
   private const long AGGREGATE_ROWS = 9 * MAX_AGGREGATES;
@@ -96,6 +97,36 @@ classical class LinkedAggregateSections {
     return cursor;
   }
 
+  // A public import already names a closure row. Only local fields need
+  // the declaring module's type map. Neither form enters the byte stream
+  // until the target has a final descriptor of the right kind.
+  private long fieldType(
+    long type,
+    long row,
+    long total,
+    borrow mut words aggregates,
+    borrow mut words ids
+  ) {
+    long owner = aggregates[MAX_AGGREGATES + row];
+    assert(0 < type);
+    if (type < TYPE_SOURCE_METADATA_SCALE) {
+      return linkedTypeCode(type, owner, total, aggregates, ids);
+    }
+
+    long target = type - TYPE_SOURCE_METADATA_SCALE;
+    assert(target < row);
+    assert(aggregates[MAX_AGGREGATES + target] != owner);
+    long id = ids[target];
+    assert(-1 < id);
+    assert(id < total);
+    if (aggregates[target] == 1) {
+      return TYPE_RECORD + id;
+    }
+
+    assert(aggregates[target] == 4);
+    return TYPE_VARIANT + id;
+  }
+
   // A record and a variant arm have the same field encoding. The owner
   // pair prevents a forged range from stealing another arm's fields.
   private long fieldsAt(
@@ -124,9 +155,9 @@ classical class LinkedAggregateSections {
       assert(members[field] == row);
       assert(members[MAX_MEMBERS + field] == arm);
       long name = stringId(base, members[2 * MAX_MEMBERS + field], tables.strings, strings);
-      long type = linkedTypeCode(
+      long type = fieldType(
         members[3 * MAX_MEMBERS + field],
-        owner,
+        row,
         tables.aggregates,
         aggregates,
         ids
@@ -174,12 +205,11 @@ classical class LinkedAggregateSections {
     assert(-1 < count);
     assert(count < MAX_MEMBERS - first + 1);
 
-    long owner = aggregates[MAX_AGGREGATES + row];
     long field = first;
     while (field < first + count) limit MAX_MEMBERS {
       assert(members[field] == row);
       long type = members[3 * MAX_MEMBERS + field];
-      assert(0 < linkedTypeCode(type, owner, total, aggregates, ids));
+      assert(0 < fieldType(type, row, total, aggregates, ids));
       field += 1;
     }
   }

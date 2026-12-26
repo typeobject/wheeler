@@ -2,6 +2,8 @@
 
 module wheeler.compiler.closure.source_nominal_names;
 
+import wheeler.compiler.compiler_token_limits;
+
 classical class SourceNominalNames {
   /// A source plan can hold up to 4,096 record and variant names.
   public const long MAX_SOURCE_NOMINAL_NAMES = 4096;
@@ -9,6 +11,43 @@ classical class SourceNominalNames {
 
   /// Only a single match sets row. A negative count means the input was invalid.
   public record SourceNominalSelection(long row, long count) {}
+
+  /// Spaces and comments may separate the parts of a qualified name. Compare
+  /// the scanner tokens in order against the module name in the archive.
+  public boolean sameQualifiedModule(
+    borrow byteview input,
+    long moduleStart,
+    long moduleLength,
+    long sourceStart,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    long end
+  ) {
+    long token = first;
+    long matched = 0;
+    while (token < end) limit MAX_COMPILER_TOKENS {
+      long offset = 0;
+      while (offset < lengths[token]) limit MAX_NAME_BYTES {
+        if (moduleLength < matched + 1) {
+          return false;
+        }
+
+        if (
+          input[moduleStart + matched] != input[sourceStart + starts[token] + offset]
+        ) {
+          return false;
+        }
+
+        matched += 1;
+        offset += 1;
+      }
+
+      token += 1;
+    }
+
+    return matched == moduleLength;
+  }
 
   private boolean nameWindowValid(borrow byteview source, long start, long length, long limit) {
     if (start < 0) {

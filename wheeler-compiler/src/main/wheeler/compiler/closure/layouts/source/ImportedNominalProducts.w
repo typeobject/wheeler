@@ -2,15 +2,173 @@
 
 module wheeler.compiler.closure.imported_nominal_products;
 
+import wheeler.compiler.closure.source_nominal_names;
+
 classical class ImportedNominalProducts {
-  private const long CANDIDATE_ROWS = 8192;
-  private const long CLOSURE_AGGREGATE_ROWS = 36864;
   private const long MAX_AGGREGATES = 4096;
   private const long MAX_MODULES = 512;
+  private const long MAX_IMPORTS = 64;
   private const long MAX_STRINGS = 16384;
+  private const long MAX_NAME_BYTES = 4096;
+  private const long CLOSURE_AGGREGATE_ROWS = 9 * MAX_AGGREGATES;
+
+  /// One dependency rank and aggregate row per public declaration.
+  public const long CANDIDATE_ROWS = 2 * MAX_AGGREGATES;
+  /// No qualifier selects every direct import that exports this name.
+  public const long BARE_NOMINAL = -1;
+  /// A self qualifier searches the local declarations, including private ones.
+  public const long LOCAL_NOMINAL = -2;
 
   /// Reports one unique aggregate row or a fail-closed candidate count.
   public record ImportedNominalResolution(long aggregateRow, long candidateCount, boolean valid) {}
+
+  /// Gather only the public named prefix of each direct dependency. The
+  /// imports of that dependency never become candidates in this scope.
+  public long directNominalCandidates(
+    long first,
+    long count,
+    borrow mut words targets,
+    borrow mut words bases,
+    borrow mut words named,
+    borrow mut words exported,
+    borrow mut words candidates
+  ) {
+    long total = 0;
+    long rank = 0;
+    while (rank < count) limit MAX_IMPORTS {
+      long owner = targets[first + rank];
+      long row = bases[owner];
+      long end = row + named[owner];
+      while (row < end) limit 64 {
+        if (exported[row] == 1) {
+          assert(total < MAX_AGGREGATES);
+          set(candidates, total, rank);
+          set(candidates, MAX_AGGREGATES + total, row);
+          total += 1;
+        }
+
+        row += 1;
+      }
+
+      rank += 1;
+    }
+
+    return total;
+  }
+
+  /// The member front checked punctuation. Compare only the module tokens
+  /// before :: so comments around dots cannot change the selected owner.
+  public long nominalReferenceRank(
+    borrow byteview archive,
+    long sourceStart,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    long end,
+    long owner,
+    long firstImport,
+    long count,
+    borrow mut words targets,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths
+  ) {
+    if (first + 1 == end) {
+      return BARE_NOMINAL;
+    }
+
+    long rank = LOCAL_NOMINAL;
+    long module = owner;
+    long next = 0;
+    while (next < count + 1) limit 65 {
+      if (
+        sameQualifiedModule(
+          archive,
+          moduleStarts[module],
+          moduleLengths[module],
+          sourceStart,
+          starts,
+          lengths,
+          first,
+          end - 3
+        )
+      ) {
+        return rank;
+      }
+
+      if (next == count) {
+        break;
+      }
+
+      rank = next;
+      module = targets[firstImport + next];
+
+      next += 1;
+    }
+
+    // An unknown qualifier must never fall back to a bare lookup.
+    return -3;
+  }
+
+  private long candidateString(
+    long row,
+    long archiveBytes,
+    borrow mut words aggregates,
+    borrow mut words bases,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    if (row < 0) {
+      return -1;
+    }
+
+    if (MAX_AGGREGATES - 1 < row) {
+      return -1;
+    }
+
+    long owner = aggregates[MAX_AGGREGATES + row];
+    if (owner < 0) {
+      return -1;
+    }
+
+    if (MAX_MODULES - 1 < owner) {
+      return -1;
+    }
+
+    long base = bases[owner];
+    long local = aggregates[3 * MAX_AGGREGATES + row];
+    if (base < 0) {
+      return -1;
+    }
+
+    if (local < 0) {
+      return -1;
+    }
+
+    if (MAX_STRINGS - base - 1 < local) {
+      return -1;
+    }
+
+    long index = base + local;
+    long start = starts[index];
+    long size = lengths[index];
+    if (start < 0) {
+      return -1;
+    }
+
+    if (size < 1) {
+      return -1;
+    }
+
+    if (MAX_NAME_BYTES < size) {
+      return -1;
+    }
+
+    if (archiveBytes - start < size) {
+      return -1;
+    }
+
+    return index;
+  }
 
   private boolean exactName(
     borrow byteview source,
@@ -25,7 +183,7 @@ classical class ImportedNominalProducts {
     }
 
     long offset = 0;
-    while (offset < sourceLength) limit 4096 {
+    while (offset < sourceLength) limit MAX_NAME_BYTES {
       if (source[sourceStart + offset] != artifactArchive[artifactStart + offset]) {
         return false;
       }
@@ -36,7 +194,8 @@ classical class ImportedNominalProducts {
     return true;
   }
 
-  /// Resolves one qualified rank or all direct public aggregate candidates.
+  /// Kind zero searches the shared record and variant namespace. A caller
+  /// that already knows the constructor kind can select a single kind.
   public ImportedNominalResolution resolveImportedNominalProduct(
     borrow byteview source,
     long sourceStart,
@@ -53,9 +212,9 @@ classical class ImportedNominalProducts {
   ) {
     assert(-1 < sourceStart);
     assert(0 < sourceLength);
-    assert(sourceStart < bufferLength(source));
     assert(sourceLength < bufferLength(source) - sourceStart + 1);
-    assert(-2 < dependencyRank);
+    assert(LOCAL_NOMINAL < dependencyRank);
+    assert(dependencyRank < MAX_IMPORTS);
     assert(-1 < candidateCount);
     assert(candidateCount < MAX_AGGREGATES + 1);
     assert(bufferLength(candidateRows) == CANDIDATE_ROWS);
@@ -63,137 +222,76 @@ classical class ImportedNominalProducts {
     assert(bufferLength(moduleFirstStrings) == MAX_MODULES);
     assert(bufferLength(stringStarts) == MAX_STRINGS);
     assert(bufferLength(stringLengths) == MAX_STRINGS);
-    boolean kindValid = expectedKind == 1;
-    if (expectedKind == 2) {
-      kindValid = true;
-    }
-
-    if (expectedKind == 3) {
-      kindValid = true;
-    }
-
-    if (expectedKind == 4) {
-      kindValid = true;
-    }
-
-    assert(kindValid);
-
-    boolean valid = true;
-    long candidate = 0;
-    while (candidate < candidateCount) limit MAX_AGGREGATES {
-      long rank = candidateRows[candidate];
-      long aggregate = candidateRows[4096 + candidate];
-      if (rank < 0) {
-        valid = false;
-      }
-
-      if (63 < rank) {
-        valid = false;
-      }
-
-      if (aggregate < 0) {
-        valid = false;
-      }
-
-      if (MAX_AGGREGATES < aggregate + 1) {
-        valid = false;
-      }
-
-      if (valid) {
-        long owner = aggregateRows[4096 + aggregate];
-        long localString = aggregateRows[12288 + aggregate];
-        if (owner < 0) {
-          valid = false;
-        }
-
-        if (MAX_MODULES < owner + 1) {
-          valid = false;
-        }
-
-        if (localString < 0) {
-          valid = false;
-        }
-
-        if (valid) {
-          long closureString = moduleFirstStrings[owner] + localString;
-          if (closureString < 0) {
-            valid = false;
-          }
-
-          if (MAX_STRINGS < closureString + 1) {
-            valid = false;
-          }
-
-          if (valid) {
-            long artifactStart = stringStarts[closureString];
-            long artifactLength = stringLengths[closureString];
-            if (artifactStart < 0) {
-              valid = false;
-            }
-
-            if (artifactLength < 1) {
-              valid = false;
-            }
-
-            if (bufferLength(artifactArchive) < artifactStart) {
-              valid = false;
-            }
-
-            if (valid) {
-              if (bufferLength(artifactArchive) - artifactStart < artifactLength) {
-                valid = false;
-              }
-            }
-          }
-        }
-      }
-
-      candidate += 1;
-    }
-
-    if (valid == false) {
-      return new ImportedNominalResolution(-1, 0, false);
-    }
+    assert(-1 < expectedKind);
+    assert(expectedKind < 5);
 
     long selected = -1;
     long matches = 0;
-    candidate = 0;
+    long candidate = 0;
     while (candidate < candidateCount) limit MAX_AGGREGATES {
-      long selectedRank = candidateRows[candidate];
-      long selectedAggregate = candidateRows[4096 + candidate];
-      boolean rankMatches = dependencyRank < 0;
-      if (selectedRank == dependencyRank) {
-        rankMatches = true;
+      // Check even the rows that the qualifier will skip. A malformed
+      // final row invalidates the whole candidate table.
+      long rank = candidateRows[candidate];
+      long row = candidateRows[MAX_AGGREGATES + candidate];
+      candidate += 1;
+      if (rank < 0) {
+        return new ImportedNominalResolution(-1, 0, false);
       }
 
-      if (rankMatches) {
-        if (aggregateRows[selectedAggregate] == expectedKind) {
-          long selectedOwner = aggregateRows[4096 + selectedAggregate];
-          long selectedString = moduleFirstStrings[selectedOwner] + aggregateRows[12288
-            + selectedAggregate];
-          if (
-            exactName(
-              source,
-              sourceStart,
-              sourceLength,
-              artifactArchive,
-              stringStarts[selectedString],
-              stringLengths[selectedString]
-            )
-          ) {
-            selected = selectedAggregate;
-            matches += 1;
-          }
+      if (MAX_IMPORTS - 1 < rank) {
+        return new ImportedNominalResolution(-1, 0, false);
+      }
+
+      long name = candidateString(
+        row,
+        bufferLength(artifactArchive),
+        aggregateRows,
+        moduleFirstStrings,
+        stringStarts,
+        stringLengths
+      );
+      if (name < 0) {
+        return new ImportedNominalResolution(-1, 0, false);
+      }
+
+      if (dependencyRank != BARE_NOMINAL) {
+        if (rank != dependencyRank) {
+          continue;
         }
       }
 
-      candidate += 1;
+      long kind = aggregateRows[row];
+      if (expectedKind == 0) {
+        if (kind != 1) {
+          if (kind != 4) {
+            continue;
+          }
+        }
+      } else {
+        if (kind != expectedKind) {
+          continue;
+        }
+      }
+
+      if (
+        exactName(
+          source,
+          sourceStart,
+          sourceLength,
+          artifactArchive,
+          stringStarts[name],
+          stringLengths[name]
+        )
+      ) {
+        selected = row;
+        matches += 1;
+      }
     }
 
-    if (matches == 1) {
-      return new ImportedNominalResolution(selected, matches, true);
+    if (matches != 1) {
+      return new ImportedNominalResolution(-1, matches, false);
     }
 
-    return new ImportedNominalResolution(-1, matches, false);
+    return new ImportedNominalResolution(selected, matches, true);
   }
 }

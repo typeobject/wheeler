@@ -4,6 +4,7 @@ module wheeler.compiler.closure.executable_layouts;
 
 import wheeler.compiler.closure.aggregate_descriptor_rows;
 import wheeler.compiler.closure.counted_aggregate_layouts;
+import wheeler.compiler.closure.imported_nominal_products;
 import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.closure.source_aggregate_products;
 import wheeler.compiler.closure.source_aggregate_strings;
@@ -21,9 +22,21 @@ classical class ExecutableLayouts {
   private const long CASES = 5 * 128;
   private const long MEMBERS = 8 * LOCAL_MEMBERS;
   private const long LOCAL_BYTES = 8 * (DESCRIPTORS + CASES + MEMBERS);
+  private const long MAX_AGGREGATES = 4096;
+  private const long SCAN_BYTES = LOCAL_BYTES + 8 * 3 * MAX_COMPILER_TOKENS;
   private const long PASS_BYTES = LOCAL_BYTES + 8 * (
-    2 * LOCAL_STRINGS + MODULES + MAX_STRINGS + 4096
+    2 * LOCAL_STRINGS + 2 * MODULES + MAX_STRINGS + 2 * MAX_AGGREGATES + CANDIDATE_ROWS
   );
+
+  private record Scope(
+    long owner,
+    long named,
+    long sourceStart,
+    long firstImport,
+    long importCount,
+    long firstRow,
+    long candidates
+  ) {}
 
   /// Only descriptors and their names extend the existing executable.
   public record ExecutableLayoutPlan(long aggregates, long cases, long strings, long nameBytes) {}
@@ -81,7 +94,6 @@ classical class ExecutableLayouts {
     borrow mut words aggregates,
     borrow mut words members
   ) {
-    assert(plan.valid);
     assert(named < plan.aggregateCount + 1);
     long row = 0;
     while (row < plan.memberCount) limit LOCAL_MEMBERS {
@@ -108,31 +120,156 @@ classical class ExecutableLayouts {
     }
   }
 
-  private ProjectedSourceAggregatePlan projectModule(
+  // The local pass has already resolved every bare local name. A
+  // qualified self reference still needs that same lookup. All other
+  // references must select one public row from the direct imports.
+  private void bindFields(
+    Scope scope,
     borrow utf8 source,
-    long owner,
-    long named,
+    borrow byteview archive,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words targets,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words candidates,
+    borrow mut words aggregates,
+    borrow mut words bases,
+    borrow mut words nameStarts,
+    borrow mut words nameLengths,
+    borrow byteview names,
+    borrow mut words local,
+    long count,
+    borrow mut words members
+  ) {
+    long next = 0;
+    while (next < count) limit LOCAL_MEMBERS {
+      long field = next;
+      next += 1;
+      long form = members[1536 + field];
+      if (form < PENDING_FIELD) {
+        continue;
+      }
+
+      long end = members[1792 + field];
+      long rank = nominalReferenceRank(
+        archive,
+        scope.sourceStart,
+        starts,
+        lengths,
+        form - PENDING_FIELD,
+        end,
+        scope.owner,
+        scope.firstImport,
+        scope.importCount,
+        targets,
+        moduleStarts,
+        moduleLengths
+      );
+      long start = starts[end - 1];
+      long size = lengths[end - 1];
+      if (rank == LOCAL_NOMINAL) {
+        long row = localAggregateRow(source, start, size, scope.named, local);
+        assert(-1 < row);
+        set(members, 1536 + field, 1);
+        set(members, 1792 + field, row);
+        continue;
+      }
+
+      assert(LOCAL_NOMINAL < rank);
+      ImportedNominalResolution target = resolveImportedNominalProduct(
+        archive,
+        scope.sourceStart + start,
+        size,
+        names,
+        rank,
+        scope.candidates,
+        candidates,
+        aggregates,
+        bases,
+        nameStarts,
+        nameLengths,
+        /* expectedKind= */ 0
+      );
+      assert(target.valid);
+      assert(target.aggregateRow < scope.firstRow);
+      set(members, 1536 + field, IMPORTED_FIELD);
+      set(members, 1792 + field, target.aggregateRow);
+    }
+  }
+
+  private ProjectedSourceAggregatePlan projectModule(
+    Scope scope,
+    borrow utf8 source,
+    borrow byteview archive,
+    borrow mut words targets,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words candidates,
+    borrow mut words exported,
+    borrow mut words closure,
+    borrow mut words bases,
+    borrow mut words nameStarts,
+    borrow mut words nameLengths,
+    borrow byteview names,
     borrow mut words projected,
     borrow mut words arms,
     borrow mut words fields,
     borrow mut words starts,
     borrow mut words lengths
   ) {
-    region arena = new region(/* bytes= */ LOCAL_BYTES, /* allocations= */ 3);
+    region arena = new region(/* bytes= */ SCAN_BYTES, /* allocations= */ 6);
     words aggregates = allocate(arena, DESCRIPTORS);
     words cases = allocate(arena, CASES);
     words members = allocate(arena, MEMBERS);
-    SourceAggregateProductPlan plan = materializeSourceAggregateProducts(
+    words kinds = allocate(arena, MAX_COMPILER_TOKENS);
+    words tokenStarts = allocate(arena, MAX_COMPILER_TOKENS);
+    words tokenLengths = allocate(arena, MAX_COMPILER_TOKENS);
+    SourceAggregateProductPlan plan = stageSourceAggregateProducts(
       source,
+      /* allowImports= */ true,
+      kinds,
+      tokenStarts,
+      tokenLengths,
       aggregates,
       cases,
       members
     );
-    checkExports(plan, named, aggregates, members);
+    drop(kinds);
+    assert(plan.valid);
+    assert(plan.aggregateCount < MAX_AGGREGATES - scope.firstRow + 1);
+    bindFields(
+      scope,
+      source,
+      archive,
+      tokenStarts,
+      tokenLengths,
+      targets,
+      moduleStarts,
+      moduleLengths,
+      candidates,
+      closure,
+      bases,
+      nameStarts,
+      nameLengths,
+      names,
+      aggregates,
+      plan.memberCount,
+      members
+    );
+    drop(tokenLengths);
+    drop(tokenStarts);
+    checkExports(plan, scope.named, aggregates, members);
+
+    long row = 0;
+    while (row < scope.named) limit LOCAL_AGGREGATES {
+      set(exported, scope.firstRow + row, aggregates[448 + row]);
+      row += 1;
+    }
 
     ProjectedSourceAggregatePlan result = projectSourceAggregateLayouts(
       source,
-      owner,
+      scope.owner,
       plan.aggregateCount,
       plan.caseCount,
       plan.memberCount,
@@ -152,70 +289,64 @@ classical class ExecutableLayouts {
     return result;
   }
 
-  private SourceAggregateStringPlan appendNames(
-    borrow utf8 source,
+  // Keep bare names until all import lookups finish. Each nominal owns
+  // its own name row. Structural types never enter the string table.
+  private long qualifyNames(
     borrow byteview archive,
-    long moduleStart,
-    long moduleLength,
-    long owner,
-    long named,
-    ProjectedSourceAggregatePlan plan,
-    borrow mut words projected,
-    borrow mut words localStarts,
-    borrow mut words localLengths,
-    SourceAggregateStringPlan before,
-    borrow mut words ranks,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    long count,
+    borrow mut words aggregates,
+    borrow mut words bases,
+    SourceAggregateStringPlan strings,
     borrow mut words starts,
     borrow mut words lengths,
     borrow mut bytes names
   ) {
-    // The projection interleaves fields and cases with their parents. The
-    // last rows describe structural types. Omit their source spellings.
-    long count = plan.stringCount - (plan.aggregateCount - named);
-    SourceAggregateStringPlan copied = appendSourceAggregateStrings(
-      source,
-      owner,
-      count,
-      localStarts,
-      localLengths,
-      before.archiveBytes,
-      before.stringCount,
-      names,
-      ranks,
-      starts,
-      lengths
-    );
-
-    long cursor = copied.archiveBytes;
+    long cursor = strings.archiveBytes;
     long row = 0;
-    while (row < named) limit LOCAL_AGGREGATES {
-      long local = projected[192 + row];
-      assert(-1 < local);
-      assert(local < count);
-      long target = before.stringCount + local;
-      cursor = qualifyExecutableName(
-        archive,
-        moduleStart,
-        moduleLength,
-        target,
-        target,
-        cursor,
-        starts,
-        lengths,
-        names
-      );
+    while (row < count) limit MAX_AGGREGATES {
+      long kind = aggregates[row];
+      if (kind != 2) {
+        if (kind != 1) {
+          assert(kind == 4);
+        }
+
+        long owner = aggregates[MAX_AGGREGATES + row];
+        long local = aggregates[3 * MAX_AGGREGATES + row];
+        long target = bases[owner] + local;
+        assert(-1 < local);
+        assert(target < strings.stringCount);
+        cursor = qualifyExecutableName(
+          archive,
+          moduleStarts[owner],
+          moduleLengths[owner],
+          target,
+          target,
+          cursor,
+          starts,
+          lengths,
+          names
+        );
+      }
+
       row += 1;
     }
 
-    return new SourceAggregateStringPlan(cursor, copied.stringCount);
+    return cursor;
   }
 
-  /// The body pass owns function, proof and global names. Append an
-  /// independent string window for each module that declared a type.
-  public ExecutableLayoutPlan linkExecutableLayouts(
+  private record Layouts(CountedAggregateLayoutPlan rows, SourceAggregateStringPlan strings) {}
+
+  // Each module sees only the completed dependency prefix. Reuse the
+  // same candidate, layout and string scratch for every owner.
+  private Layouts collect(
     borrow byteview archive,
     long moduleCount,
     borrow mut words order,
+    borrow mut words targets,
+    borrow mut words firstImports,
+    borrow mut words directCounts,
     borrow mut words sourceStarts,
     borrow mut words sourceLengths,
     borrow mut words moduleStarts,
@@ -230,17 +361,17 @@ classical class ExecutableLayouts {
     borrow mut words aggregates,
     borrow mut words cases,
     borrow mut words members,
-    borrow mut words descriptors
+    borrow mut words processed,
+    borrow mut words first,
+    borrow mut words exported,
+    borrow mut words candidates,
+    borrow mut words ranks,
+    borrow mut words projected,
+    borrow mut words arms,
+    borrow mut words fields,
+    borrow mut words localStarts,
+    borrow mut words localLengths
   ) {
-    region pass = new region(/* bytes= */ PASS_BYTES, /* allocations= */ 8);
-    words processed = allocate(pass, MODULES);
-    words ranks = allocate(pass, MAX_STRINGS);
-    words projected = allocate(pass, DESCRIPTORS);
-    words arms = allocate(pass, CASES);
-    words fields = allocate(pass, MEMBERS);
-    words localStarts = allocate(pass, LOCAL_STRINGS);
-    words localLengths = allocate(pass, LOCAL_STRINGS);
-
     CountedAggregateLayoutPlan rows = new CountedAggregateLayoutPlan(0, 0, 0, 0);
     SourceAggregateStringPlan strings = new SourceAggregateStringPlan(nameBytes, stringCount);
     long rank = 0;
@@ -252,10 +383,38 @@ classical class ExecutableLayouts {
         bytes raw = allocateBytes(input, sourceLengths[owner]);
         copyArchiveSource(archive, sourceStarts[owner], raw);
         utf8 source = freezeUtf8(raw);
-        ProjectedSourceAggregatePlan local = projectModule(
-          source,
+        long total = directNominalCandidates(
+          firstImports[owner],
+          directCounts[owner],
+          targets,
+          first,
+          nominals,
+          exported,
+          candidates
+        );
+        Scope scope = new Scope(
           owner,
           named,
+          sourceStarts[owner],
+          firstImports[owner],
+          directCounts[owner],
+          rows.aggregateCount,
+          total
+        );
+        ProjectedSourceAggregatePlan local = projectModule(
+          scope,
+          source,
+          archive,
+          targets,
+          moduleStarts,
+          moduleLengths,
+          candidates,
+          exported,
+          aggregates,
+          bases,
+          starts,
+          lengths,
+          names,
           projected,
           arms,
           fields,
@@ -263,23 +422,22 @@ classical class ExecutableLayouts {
           localLengths
         );
 
+        // The projection ends with one unused spelling per array. Only
+        // the preceding named descriptors, arms and fields need strings.
+        set(first, owner, rows.aggregateCount);
         set(bases, owner, strings.stringCount);
-        strings = appendNames(
+        strings = appendSourceAggregateStrings(
           source,
-          archive,
-          moduleStarts[owner],
-          moduleLengths[owner],
           owner,
-          named,
-          local,
-          projected,
+          local.stringCount - (local.aggregateCount - named),
           localStarts,
           localLengths,
-          strings,
+          strings.archiveBytes,
+          strings.stringCount,
+          names,
           ranks,
           starts,
-          lengths,
-          names
+          lengths
         );
         drop(source);
         drop(input);
@@ -306,14 +464,102 @@ classical class ExecutableLayouts {
       rank += 1;
     }
 
+    return new Layouts(rows, strings);
+  }
+
+  /// The body pass owns function, proof and global names. Append an
+  /// independent string window for each module that declared a type.
+  public ExecutableLayoutPlan linkExecutableLayouts(
+    borrow byteview archive,
+    long moduleCount,
+    borrow mut words order,
+    borrow mut words targets,
+    borrow mut words firstImports,
+    borrow mut words directCounts,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words nominals,
+    long nameBytes,
+    long stringCount,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut bytes names,
+    borrow mut words bases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words descriptors
+  ) {
+    region pass = new region(/* bytes= */ PASS_BYTES, /* allocations= */ 11);
+    words processed = allocate(pass, MODULES);
+    words first = allocate(pass, MODULES);
+    words exported = allocate(pass, MAX_AGGREGATES);
+    words candidates = allocate(pass, CANDIDATE_ROWS);
+    words ranks = allocate(pass, MAX_STRINGS);
+    words projected = allocate(pass, DESCRIPTORS);
+    words arms = allocate(pass, CASES);
+    words fields = allocate(pass, MEMBERS);
+    words localStarts = allocate(pass, LOCAL_STRINGS);
+    words localLengths = allocate(pass, LOCAL_STRINGS);
+    Layouts result = collect(
+      archive,
+      moduleCount,
+      order,
+      targets,
+      firstImports,
+      directCounts,
+      sourceStarts,
+      sourceLengths,
+      moduleStarts,
+      moduleLengths,
+      nominals,
+      nameBytes,
+      stringCount,
+      starts,
+      lengths,
+      names,
+      bases,
+      aggregates,
+      cases,
+      members,
+      processed,
+      first,
+      exported,
+      candidates,
+      ranks,
+      projected,
+      arms,
+      fields,
+      localStarts,
+      localLengths
+    );
     drop(localLengths);
     drop(localStarts);
     drop(fields);
     drop(arms);
     drop(projected);
     drop(ranks);
+    drop(candidates);
+    drop(exported);
+    drop(first);
 
-    words published = allocate(pass, /* length= */ 4096);
+    CountedAggregateLayoutPlan rows = result.rows;
+    SourceAggregateStringPlan strings = result.strings;
+    long cursor = qualifyNames(
+      archive,
+      moduleStarts,
+      moduleLengths,
+      rows.aggregateCount,
+      aggregates,
+      bases,
+      strings,
+      starts,
+      lengths,
+      names
+    );
+    words published = allocate(pass, MAX_AGGREGATES);
     assignFinalAggregateDescriptorRows(
       rows.aggregateCount,
       aggregates,
@@ -329,7 +575,7 @@ classical class ExecutableLayouts {
       rows.aggregateCount,
       rows.caseCount,
       strings.stringCount,
-      strings.archiveBytes
+      cursor
     );
   }
 }
