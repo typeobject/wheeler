@@ -765,8 +765,8 @@ final class NativeCompilerSelfSourceExampleTest {
     assertEquals(
         "wheeler.compiler.instruction_forms::expectedOperandCount",
         decoded.functions().getFirst().name());
-    assertEquals(214, decoded.functions().getFirst().localCount());
-    assertEquals(373, decoded.functions().getFirst().forward().size());
+    assertEquals(218, decoded.functions().getFirst().localCount());
+    assertEquals(380, decoded.functions().getFirst().forward().size());
     assertEquals(
         "wheeler.compiler.instruction_forms::threeOperandStorageOpcode",
         decoded.functions().get(1).name());

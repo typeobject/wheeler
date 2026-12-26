@@ -137,7 +137,8 @@ A linked native artifact does not set the bootstrap bit. Promotion still require
 - [x] `LinkedContainer.w` emits format 1.0 headers, sorted directories, eight-byte alignment, zero padding, and bounded optional section types.
 - [x] The assembled container verifies its header, directory, extents, and padding before the caller publishes output length or identity.
 - [x] `CanonicalProductEmitter.w` emits final semantic sections, returns an immutable section plan, and publishes a verified container in a separate lifetime after callers may drop large source and product windows. Artifact storage uses the measured extent and remains private until semantic verification passes.
-- [x] The complete product-linked fixture uses that production emitter, passes `verifyArtifact` before output-length publication, and then passes the independent stage-0 reader.
+- [x] The complete product-linked fixture passes `verifyLinkedArtifact` before output-length publication and then passes the independent stage-0 reader.
+- [x] Both publishers stage the same verified artifact. The verifier checks descriptor extents before following calls, counts forward and inverse instructions, and checks each branch against its own body. Tests cover a 25th function, recursive references across 33 records, host output length, and unchanged artifact and identity buffers on rejection. The interpreter still admits at most 24 functions.
 - [x] A local-call, global, and aggregate fixture flows through counted strings, globals, layouts, functions, types, code, manifest, and container emission and matches stage 0 byte for byte.
 - [x] `CompiledProofProducts.w` rebases counted certificate names and subjects. `LinkedProofSection.w` emits canonical split arguments.
 - [x] The complete reversible result-slot and optional proof product fixture matches stage 0 byte for byte.

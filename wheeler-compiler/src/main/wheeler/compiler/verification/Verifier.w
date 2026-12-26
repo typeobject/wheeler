@@ -1,538 +1,677 @@
-//! Coordinates Wheeler-native verification of canonical bytecode.
+//! Verifies canonical Wheeler bytecode before interpretation or publication.
 
 module wheeler.compiler.verifier;
 
+import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.function_verifier;
+import wheeler.compiler.instruction_verifier;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.proof_verifier;
 import wheeler.compiler.type_codes;
 import wheeler.compiler.type_kinds;
+import wheeler.core.encoding.binary;
 
 classical class Verifier {
-  private boolean differs(long left, long right) {
-    if (left < right) {
-      return true;
-    }
+  private const long HEADER_BYTES = 40;
+  private const long DIRECTORY_BYTES = 32;
+  private const long MANIFEST_BYTES = 24;
+  private const long DEFAULT_LIMIT = 4000000;
 
-    return right < left;
+  private record Section(long start, long length) {}
+
+  private record TypeCounts(
+    long globals,
+    long records,
+    long arrays,
+    long slices,
+    long arrayTable,
+    long members
+  ) {}
+
+  private Section sectionAt(borrow byteview artifact, long index) {
+    long start = HEADER_BYTES + index * DIRECTORY_BYTES;
+    return new Section(readSigned(artifact, start + 8), readSigned(artifact, start + 16));
   }
 
-  private boolean scalarArrayTypeValid(
-    borrow byteview artifact,
-    long arrayTable,
-    long arrayCount,
-    long typeCode
-  ) {
-    if ((typeCode & TYPE_KIND_MASK) == TYPE_ARRAY) {} else {
+  private boolean validHeader(borrow byteview artifact, long length) {
+    // The magic is WHEELBC followed by a zero byte. Read the version
+    // pair together since this verifier accepts only major 1, minor 0.
+    if (readUnsigned(artifact, 0, 4) != 0x45454857) {
       return false;
     }
 
-    long arrayId = typeDescriptor(typeCode);
-    if (arrayId < arrayCount) {} else {
+    if (readUnsigned(artifact, 4, 4) != 0x0043424c) {
       return false;
     }
 
-    long elementType = readUnsigned(artifact, arrayTable + 8 + arrayId * 12, 4);
-    if (elementType == TYPE_SIGNED) {
-      return true;
+    if (readUnsigned(artifact, 8, 4) != 1) {
+      return false;
     }
 
-    if (elementType == TYPE_BOOLEAN) {
-      return true;
+    if (readUnsigned(artifact, 12, 4) != 0) {
+      return false;
     }
 
-    return elementType == TYPE_DONE;
+    if (readSigned(artifact, 16) != length) {
+      return false;
+    }
+
+    if (readUnsigned(artifact, 28, 4) != DIRECTORY_BYTES) {
+      return false;
+    }
+
+    return readSigned(artifact, 32) == HEADER_BYTES;
   }
 
-  private boolean recordArrayFieldsValid(
+  private boolean validDirectory(borrow byteview artifact, long length, long count) {
+    if (count != 6) {
+      if (count != 7) {
+        return false;
+      }
+    }
+
+    long next = HEADER_BYTES + count * DIRECTORY_BYTES;
+    long index = 0;
+    while (index < count) limit 7 {
+      long start = HEADER_BYTES + index * DIRECTORY_BYTES;
+      long kind = index + 1;
+      if (index == 6) {
+        kind = 10;
+      }
+
+      if (readUnsigned(artifact, start, 4) != kind) {
+        return false;
+      }
+
+      if (readUnsigned(artifact, start + 4, 4) != 1) {
+        return false;
+      }
+
+      if (readSigned(artifact, start + 24) != 8) {
+        return false;
+      }
+
+      // Subtract from the checked end before adding an untrusted length.
+      // Every section starts with at least one four-byte field.
+      Section section = sectionAt(artifact, index);
+      if (section.start != next) {
+        return false;
+      }
+
+      if (section.length < 4) {
+        return false;
+      }
+
+      if (length - next < section.length) {
+        return false;
+      }
+
+      next += section.length;
+      while (next % 8 != 0) limit 7 {
+        if (next == length) {
+          return false;
+        }
+
+        if (artifact[next] != 0) {
+          return false;
+        }
+
+        next += 1;
+      }
+
+      index += 1;
+    }
+
+    return next == length;
+  }
+
+  private boolean validManifest(borrow byteview artifact, Section manifest, long strings) {
+    if (manifest.length != MANIFEST_BYTES) {
+      return false;
+    }
+
+    if (strings < readUnsigned(artifact, manifest.start, 4) + 1) {
+      return false;
+    }
+
+    if (readSigned(artifact, manifest.start + 8) != DEFAULT_LIMIT) {
+      return false;
+    }
+
+    return readSigned(artifact, manifest.start + 16) == DEFAULT_LIMIT;
+  }
+
+  private boolean scalar(long code) {
+    if (code == TYPE_SIGNED) {
+      return true;
+    }
+
+    if (code == TYPE_BOOLEAN) {
+      return true;
+    }
+
+    return code == TYPE_DONE;
+  }
+
+  private boolean element(long code, long records) {
+    if ((code & TYPE_KIND_MASK) == TYPE_RECORD) {
+      return typeDescriptor(code) < records;
+    }
+
+    return scalar(code);
+  }
+
+  private boolean scalarArray(borrow byteview artifact, long table, long arrays, long code) {
+    if ((code & TYPE_KIND_MASK) != TYPE_ARRAY) {
+      return false;
+    }
+
+    long index = typeDescriptor(code);
+    if (arrays < index + 1) {
+      return false;
+    }
+
+    return scalar(readUnsigned(artifact, table + 8 + index * 12, 4));
+  }
+
+  private long skipGlobals(
     borrow byteview artifact,
-    long recordTable,
-    long recordCount,
-    long arrayTable,
-    long arrayCount
+    long start,
+    long end,
+    long count,
+    long strings
   ) {
-    long cursor = recordTable;
-    long record = 0;
-    while (record < recordCount) limit INTERPRETER_AGGREGATE_COUNT {
-      long fieldCount = readUnsigned(artifact, cursor + 8, 4);
-      long field = 0;
-      while (field < fieldCount) limit INTERPRETER_LOCAL_WIDTH {
-        long fieldType = readUnsigned(artifact, cursor + 16 + field * 8, 4);
-        if ((fieldType & TYPE_KIND_MASK) == TYPE_ARRAY) {
-          if (scalarArrayTypeValid(artifact, arrayTable, arrayCount, fieldType)) {} else {
+    if (MAX_GLOBALS < count) {
+      return -1;
+    }
+
+    long next = start + count * 16;
+    if (end < next + 4) {
+      return -1;
+    }
+
+    long cursor = start;
+    while (cursor < next) limit MAX_GLOBALS {
+      if (strings < readUnsigned(artifact, cursor, 4) + 1) {
+        return -1;
+      }
+
+      if (readUnsigned(artifact, cursor + 4, 4) != TYPE_SIGNED) {
+        return -1;
+      }
+
+      cursor += 16;
+    }
+
+    return next;
+  }
+
+  private long skipRecords(
+    borrow byteview artifact,
+    long start,
+    long end,
+    long count,
+    long strings
+  ) {
+    if (MAX_AGGREGATES < count) {
+      return -1;
+    }
+
+    long cursor = start;
+    long index = 0;
+    while (index < count) limit MAX_AGGREGATES {
+      if (end < cursor + 12) {
+        return -1;
+      }
+
+      if (readUnsigned(artifact, cursor, 4) != index) {
+        return -1;
+      }
+
+      if (strings < readUnsigned(artifact, cursor + 4, 4) + 1) {
+        return -1;
+      }
+
+      long fields = readUnsigned(artifact, cursor + 8, 4);
+      if (INTERPRETER_LOCAL_WIDTH < fields) {
+        return -1;
+      }
+
+      cursor += 12 + fields * 8;
+      index += 1;
+    }
+
+    if (end < cursor + 4) {
+      return -1;
+    }
+
+    return cursor;
+  }
+
+  private boolean validFields(
+    borrow byteview artifact,
+    long start,
+    long count,
+    long strings,
+    long records,
+    long variants,
+    long arrayTable,
+    long arrays
+  ) {
+    long field = 0;
+    while (field < count) limit INTERPRETER_LOCAL_WIDTH {
+      long cursor = start + field * 8;
+      if (strings < readUnsigned(artifact, cursor, 4) + 1) {
+        return false;
+      }
+
+      long code = readUnsigned(artifact, cursor + 4, 4);
+      if ((code & TYPE_KIND_MASK) == TYPE_VARIANT) {
+        if (variants < typeDescriptor(code) + 1) {
+          return false;
+        }
+      } else {
+        if (element(code, records) == false) {
+          if (scalarArray(artifact, arrayTable, arrays, code) == false) {
             return false;
           }
         }
-
-        field += 1;
       }
 
-      cursor += 12 + fieldCount * 8;
-      record += 1;
+      field += 1;
     }
 
     return true;
   }
 
-  private long align8(long value) {
-    long remainder = value % 8;
-    if (remainder == 0) {
-      return value;
+  private boolean validRecords(
+    borrow byteview artifact,
+    long start,
+    long count,
+    long strings,
+    long arrayTable,
+    long arrays,
+    long variants,
+    boolean linked
+  ) {
+    // The array table follows the records. Defer all field reads until
+    // we know its exact extent, including arrays named by the first record.
+    long cursor = start;
+    long index = 0;
+    while (index < count) limit MAX_AGGREGATES {
+      long fields = readUnsigned(artifact, cursor + 8, 4);
+      long visibleRecords = index;
+      long visibleVariants = 0;
+      if (linked) {
+        // Linked types use final descriptor IDs. Recursive references do
+        // not require following the referenced fields during verification.
+        visibleRecords = count;
+        visibleVariants = variants;
+      }
+
+      if (
+        validFields(
+          artifact,
+          cursor + 12,
+          fields,
+          strings,
+          visibleRecords,
+          visibleVariants,
+          arrayTable,
+          arrays
+        ) == false
+      ) {
+        return false;
+      }
+
+      cursor += 12 + fields * 8;
+      index += 1;
     }
 
-    return value + 8 - remainder;
+    return true;
   }
 
-  private long readUnsigned(borrow byteview artifact, long offset, long width) {
-    long value = 0;
-    long multiplier = 1;
-    long cursor = 0;
-    while (cursor < width) limit 8 {
-      value += artifact[offset + cursor] * multiplier;
-      cursor += 1;
-      if (cursor < width) {
-        multiplier = multiplier * 256;
-      }
+  private long sequenceEnd(
+    borrow byteview artifact,
+    long start,
+    long end,
+    long count,
+    long records,
+    long width
+  ) {
+    if (MAX_AGGREGATES < count) {
+      return -1;
     }
 
-    return value;
-  }
-
-  private long directoryField(borrow byteview artifact, long section, long field, long width) {
-    return readUnsigned(artifact, 40 + section * 32 + field, width);
-  }
-
-  private boolean magicValid(borrow byteview artifact) {
-    if (artifact[0] == 87) {
-      if (artifact[1] == 72) {
-        if (artifact[2] == 69) {
-          if (artifact[3] == 69) {
-            if (artifact[4] == 76) {
-              if (artifact[5] == 66) {
-                if (artifact[6] == 67) {
-                  return artifact[7] == 0;
-                }
-              }
-            }
-          }
-        }
-      }
+    if (end < start + count * width) {
+      return -1;
     }
 
-    return false;
-  }
-
-  private long verifyDirectory(borrow byteview artifact, long fileLength, long sectionCount) {
-    long section = 0;
-    long expectedOffset = align8(40 + sectionCount * 32);
-    while (section < sectionCount) limit 7 {
-      long sectionType = directoryField(artifact, section, 0, 4);
-      long expectedType = section + 1;
-      if (section == 6) {
-        expectedType = 10;
+    long index = 0;
+    while (index < count) limit MAX_AGGREGATES {
+      long cursor = start + index * width;
+      if (readUnsigned(artifact, cursor, 4) != index) {
+        return -1;
       }
 
-      if (differs(sectionType, expectedType)) {
-        return 0;
+      if (element(readUnsigned(artifact, cursor + 4, 4), records) == false) {
+        return -1;
       }
 
-      if (differs(directoryField(artifact, section, 4, 4), 1)) {
-        return 0;
-      }
-
-      long sectionOffset = directoryField(artifact, section, 8, 8);
-      long sectionLength = directoryField(artifact, section, 16, 8);
-      if (differs(sectionOffset, align8(expectedOffset))) {
-        return 0;
-      }
-
-      if (sectionLength < 1) {
-        return 0;
-      }
-
-      if (differs(directoryField(artifact, section, 24, 4), 8)) {
-        return 0;
-      }
-
-      if (differs(directoryField(artifact, section, 28, 4), 0)) {
-        return 0;
-      }
-
-      expectedOffset = sectionOffset + sectionLength;
-      section += 1;
-    }
-
-    if (differs(align8(expectedOffset), fileLength)) {
-      return 0;
-    }
-
-    return 1;
-  }
-
-  private long verifyPayloads(borrow byteview artifact, long sectionCount) {
-    long manifestOffset = directoryField(artifact, 0, 8, 8);
-    long stringsOffset = directoryField(artifact, 1, 8, 8);
-    long typesOffset = directoryField(artifact, 2, 8, 8);
-    long variantsOffset = directoryField(artifact, 3, 8, 8);
-    long variantsLength = directoryField(artifact, 3, 16, 8);
-    long functionsOffset = directoryField(artifact, 4, 8, 8);
-    long functionsLength = directoryField(artifact, 4, 16, 8);
-    long codeOffset = directoryField(artifact, 5, 8, 8);
-    long codeLength = directoryField(artifact, 5, 16, 8);
-    long globalCount = readUnsigned(artifact, typesOffset, 4);
-    long stringCount = readUnsigned(artifact, stringsOffset, 4);
-    long functionCount = readUnsigned(artifact, functionsOffset, 4);
-    long entryFunction = readUnsigned(artifact, manifestOffset + 4, 4);
-    if (INTERPRETER_GLOBAL_COUNT < globalCount) {
-      return 0;
-    }
-
-    if (differs(directoryField(artifact, 0, 16, 8), 24)) {
-      return 0;
-    }
-
-    long typesLength = directoryField(artifact, 2, 16, 8);
-    long global = 0;
-    while (global < globalCount) limit INTERPRETER_GLOBAL_COUNT {
-      long globalDescriptor = typesOffset + 4 + global * 16;
-      if (readUnsigned(artifact, globalDescriptor, 4) < stringCount) {} else {
-        return 0;
-      }
-
-      if (differs(readUnsigned(artifact, globalDescriptor + 4, 4), TYPE_SIGNED)) {
-        return 0;
-      }
-
-      global += 1;
-    }
-
-    long typeCursor = typesOffset + 4 + globalCount * 16;
-    long recordCount = readUnsigned(artifact, typeCursor, 4);
-    if (INTERPRETER_AGGREGATE_COUNT < recordCount) {
-      return 0;
-    }
-
-    typeCursor += 4;
-    long recordTable = typeCursor;
-    long record = 0;
-    while (record < recordCount) limit INTERPRETER_AGGREGATE_COUNT {
-      if (differs(readUnsigned(artifact, typeCursor, 4), record)) {
-        return 0;
-      }
-
-      if (readUnsigned(artifact, typeCursor + 4, 4) < stringCount) {} else {
-        return 0;
-      }
-
-      long fieldCount = readUnsigned(artifact, typeCursor + 8, 4);
-      if (INTERPRETER_LOCAL_WIDTH < fieldCount) {
-        return 0;
-      }
-
-      long field = 0;
-      while (field < fieldCount) limit INTERPRETER_LOCAL_WIDTH {
-        long fieldName = readUnsigned(artifact, typeCursor + 12 + field * 8, 4);
-        if (fieldName < stringCount) {} else {
-          return 0;
-        }
-
-        long fieldType = readUnsigned(artifact, typeCursor + 16 + field * 8, 4);
-        if (fieldType == TYPE_SIGNED) {} else {
-          if (fieldType == TYPE_BOOLEAN) {} else {
-            if (fieldType == TYPE_DONE) {} else {
-              if ((fieldType & TYPE_KIND_MASK) == TYPE_RECORD) {
-                if (typeDescriptor(fieldType) < record) {} else {
-                  return 0;
-                }
-              } else {
-                if ((fieldType & TYPE_KIND_MASK) == TYPE_ARRAY) {} else {
-                  return 0;
-                }
-              }
-            }
-          }
-        }
-
-        field += 1;
-      }
-
-      typeCursor += 12 + fieldCount * 8;
-      record += 1;
-    }
-
-    long arrayTable = typeCursor;
-    long arrayCount = readUnsigned(artifact, typeCursor, 4);
-    if (INTERPRETER_AGGREGATE_COUNT < arrayCount) {
-      return 0;
-    }
-
-    typeCursor += 4;
-    long array = 0;
-    while (array < arrayCount) limit INTERPRETER_AGGREGATE_COUNT {
-      if (differs(readUnsigned(artifact, typeCursor, 4), array)) {
-        return 0;
-      }
-
-      long elementType = readUnsigned(artifact, typeCursor + 4, 4);
-      if (elementType == TYPE_SIGNED) {} else {
-        if (elementType == TYPE_BOOLEAN) {} else {
-          if (elementType == TYPE_DONE) {} else {
-            if ((elementType & TYPE_KIND_MASK) == TYPE_RECORD) {
-              if (typeDescriptor(elementType) < recordCount) {} else {
-                return 0;
-              }
-            } else {
-              return 0;
-            }
-          }
+      if (width == 12) {
+        if (INTERPRETER_AGGREGATE_FIELDS < readUnsigned(artifact, cursor + 8, 4)) {
+          return -1;
         }
       }
 
-      long elementCount = readUnsigned(artifact, typeCursor + 8, 4);
-      if (INTERPRETER_AGGREGATE_FIELDS < elementCount) {
-        return 0;
-      }
+      index += 1;
+    }
 
-      typeCursor += 12;
-      array += 1;
+    return start + count * width;
+  }
+
+  private TypeCounts readTypes(
+    borrow byteview artifact,
+    Section section,
+    long strings,
+    long variants,
+    boolean linked
+  ) {
+    TypeCounts invalid = new TypeCounts(-1, 0, 0, 0, 0, 0);
+    long end = section.start + section.length;
+    long globals = readUnsigned(artifact, section.start, 4);
+    if (linked == false) {
+      if (INTERPRETER_GLOBAL_COUNT < globals) {
+        return invalid;
+      }
+    }
+
+    long table = skipGlobals(artifact, section.start + 4, end, globals, strings);
+    if (table < 0) {
+      return invalid;
+    }
+
+    long records = readUnsigned(artifact, table, 4);
+    long arrayTable = skipRecords(artifact, table + 4, end, records, strings);
+    if (arrayTable < 0) {
+      return invalid;
+    }
+
+    long arrays = readUnsigned(artifact, arrayTable, 4);
+    long sliceTable = sequenceEnd(artifact, arrayTable + 4, end, arrays, records, 12);
+    if (sliceTable < 0) {
+      return invalid;
+    }
+
+    if (end < sliceTable + 4) {
+      return invalid;
     }
 
     if (
-      recordArrayFieldsValid(artifact, recordTable, recordCount, arrayTable, arrayCount)
-    ) {} else {
-      return 0;
-    }
-
-    long sliceCount = readUnsigned(artifact, typeCursor, 4);
-    if (INTERPRETER_AGGREGATE_COUNT < sliceCount) {
-      return 0;
-    }
-
-    typeCursor += 4;
-    long slice = 0;
-    while (slice < sliceCount) limit INTERPRETER_AGGREGATE_COUNT {
-      if (differs(readUnsigned(artifact, typeCursor, 4), slice)) {
-        return 0;
-      }
-
-      long sliceElement = readUnsigned(artifact, typeCursor + 4, 4);
-      if (sliceElement == TYPE_SIGNED) {} else {
-        if (sliceElement == TYPE_BOOLEAN) {} else {
-          if (sliceElement == TYPE_DONE) {} else {
-            if ((sliceElement & TYPE_KIND_MASK) == TYPE_RECORD) {
-              if (typeDescriptor(sliceElement) < recordCount) {} else {
-                return 0;
-              }
-            } else {
-              return 0;
-            }
-          }
-        }
-      }
-
-      typeCursor += 8;
-      slice += 1;
-    }
-
-    if (differs(typeCursor, typesOffset + typesLength)) {
-      return 0;
-    }
-
-    long variantCount = readUnsigned(artifact, variantsOffset, 4);
-    if (INTERPRETER_AGGREGATE_COUNT < variantCount) {
-      return 0;
-    }
-
-    long variantCursor = variantsOffset + 4;
-    long variant = 0;
-    while (variant < variantCount) limit INTERPRETER_AGGREGATE_COUNT {
-      if (differs(readUnsigned(artifact, variantCursor, 4), variant)) {
-        return 0;
-      }
-
-      if (readUnsigned(artifact, variantCursor + 4, 4) < stringCount) {} else {
-        return 0;
-      }
-
-      long caseCount = readUnsigned(artifact, variantCursor + 8, 4);
-      if (INTERPRETER_AGGREGATE_COUNT < caseCount) {
-        return 0;
-      }
-
-      variantCursor += 12;
-      long variantCase = 0;
-      while (variantCase < caseCount) limit INTERPRETER_AGGREGATE_COUNT {
-        if (readUnsigned(artifact, variantCursor, 4) < stringCount) {} else {
-          return 0;
-        }
-
-        long payloadCount = readUnsigned(artifact, variantCursor + 4, 4);
-        if (INTERPRETER_LOCAL_WIDTH < payloadCount) {
-          return 0;
-        }
-
-        variantCursor += 8;
-        long payload = 0;
-        while (payload < payloadCount) limit INTERPRETER_LOCAL_WIDTH {
-          if (readUnsigned(artifact, variantCursor, 4) < stringCount) {} else {
-            return 0;
-          }
-
-          long payloadType = readUnsigned(artifact, variantCursor + 4, 4);
-          if (payloadType == TYPE_SIGNED) {} else {
-            if (payloadType == TYPE_BOOLEAN) {} else {
-              if (payloadType == TYPE_DONE) {} else {
-                if ((payloadType & TYPE_KIND_MASK) == TYPE_RECORD) {
-                  if (typeDescriptor(payloadType) < recordCount) {} else {
-                    return 0;
-                  }
-                } else {
-                  if ((payloadType & TYPE_KIND_MASK) == TYPE_VARIANT) {
-                    if (typeDescriptor(payloadType) < variant) {} else {
-                      return 0;
-                    }
-                  } else {
-                    if (
-                      scalarArrayTypeValid(artifact, arrayTable, arrayCount, payloadType)
-                    ) {} else {
-                      return 0;
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          variantCursor += 8;
-          payload += 1;
-        }
-
-        variantCase += 1;
-      }
-
-      variant += 1;
-    }
-
-    if (differs(variantCursor, variantsOffset + variantsLength)) {
-      return 0;
-    }
-
-    if (
-      verifyFunctions(
+      validRecords(
         artifact,
-        functionsOffset,
-        functionsLength,
-        codeOffset,
-        codeLength,
-        typesOffset,
-        variantsOffset,
-        globalCount,
-        recordCount,
-        variantCount,
-        arrayCount,
-        sliceCount,
-        functionCount,
-        entryFunction,
-        stringCount
-      ) == 0
+        table + 4,
+        records,
+        strings,
+        arrayTable,
+        arrays,
+        variants,
+        linked
+      ) == false
     ) {
-      return 0;
+      return invalid;
     }
 
-    long programName = readUnsigned(artifact, manifestOffset, 4);
-    if (programName < stringCount) {} else {
-      return 0;
+    long slices = readUnsigned(artifact, sliceTable, 4);
+    if (sequenceEnd(artifact, sliceTable + 4, end, slices, records, 8) != end) {
+      return invalid;
     }
 
-    if (differs(readUnsigned(artifact, manifestOffset + 8, 4), 4000000)) {
-      return 0;
+    if (MAX_AGGREGATES < records + arrays + slices + variants) {
+      return invalid;
     }
 
-    if (differs(readUnsigned(artifact, manifestOffset + 12, 4), 0)) {
-      return 0;
+    if (linked == false) {
+      if (INTERPRETER_AGGREGATE_COUNT < records) {
+        return invalid;
+      }
+
+      if (INTERPRETER_AGGREGATE_COUNT < arrays) {
+        return invalid;
+      }
+
+      if (INTERPRETER_AGGREGATE_COUNT < slices) {
+        return invalid;
+      }
     }
 
-    if (differs(readUnsigned(artifact, manifestOffset + 16, 8), 4000000)) {
-      return 0;
-    }
-
-    long proofOffset = 0;
-    long proofLength = 0;
-    if (sectionCount == 7) {
-      proofOffset = directoryField(artifact, 6, 8, 8);
-      proofLength = directoryField(artifact, 6, 16, 8);
-    }
-
-    if (
-      verifyProofs(
-        artifact,
-        sectionCount,
-        proofOffset,
-        proofLength,
-        functionsOffset,
-        codeOffset,
-        functionCount,
-        stringCount,
-        readUnsigned(artifact, manifestOffset + 16, 8)
-      ) == 0
-    ) {
-      return 0;
-    }
-
-    return 1;
+    long fields = (arrayTable - table - 4 - records * 12) / 8;
+    return new TypeCounts(
+      globals,
+      records,
+      arrays,
+      slices,
+      arrayTable,
+      fields + arrays + slices
+    );
   }
 
-  /// Verifies `artifact` under the bounded bootstrap profile.
+  private long caseEnd(
+    borrow byteview artifact,
+    long start,
+    long end,
+    long count,
+    long index,
+    long strings,
+    TypeCounts types
+  ) {
+    long cursor = start;
+    long tag = 0;
+    while (tag < count) limit MAX_CASES {
+      if (end < cursor + 8) {
+        return -1;
+      }
+
+      if (strings < readUnsigned(artifact, cursor, 4) + 1) {
+        return -1;
+      }
+
+      long fields = readUnsigned(artifact, cursor + 4, 4);
+      if (INTERPRETER_LOCAL_WIDTH < fields) {
+        return -1;
+      }
+
+      cursor += 8;
+      if (end < cursor + fields * 8) {
+        return -1;
+      }
+
+      if (
+        validFields(
+          artifact,
+          cursor,
+          fields,
+          strings,
+          types.records,
+          index,
+          types.arrayTable,
+          types.arrays
+        ) == false
+      ) {
+        return -1;
+      }
+
+      cursor += fields * 8;
+      tag += 1;
+    }
+
+    return cursor;
+  }
+
+  private long readVariants(
+    borrow byteview artifact,
+    Section section,
+    long strings,
+    TypeCounts types,
+    boolean linked
+  ) {
+    long count = readUnsigned(artifact, section.start, 4);
+    if (linked == false) {
+      if (INTERPRETER_AGGREGATE_COUNT < count) {
+        return -1;
+      }
+    }
+
+    long cursor = section.start + 4;
+    long end = section.start + section.length;
+    long index = 0;
+    long totalCases = 0;
+    while (index < count) limit MAX_AGGREGATES {
+      if (end < cursor + 12) {
+        return -1;
+      }
+
+      if (readUnsigned(artifact, cursor, 4) != index) {
+        return -1;
+      }
+
+      if (strings < readUnsigned(artifact, cursor + 4, 4) + 1) {
+        return -1;
+      }
+
+      long cases = readUnsigned(artifact, cursor + 8, 4);
+      totalCases += cases;
+      if (MAX_CASES < totalCases) {
+        return -1;
+      }
+
+      long visible = count;
+      if (linked == false) {
+        if (INTERPRETER_AGGREGATE_COUNT < cases) {
+          return -1;
+        }
+
+        visible = index;
+      }
+
+      cursor = caseEnd(artifact, cursor + 12, end, cases, visible, strings, types);
+      if (cursor < 0) {
+        return -1;
+      }
+
+      index += 1;
+    }
+
+    if (cursor != end) {
+      return -1;
+    }
+
+    long fields = (section.length - 4 - count * 12 - totalCases * 8) / 8;
+    if (MAX_MEMBERS < types.members + fields) {
+      return -1;
+    }
+
+    return count;
+  }
+
+  private long verifyPayloads(borrow byteview artifact, long count, boolean linked) {
+    Section manifest = sectionAt(artifact, 0);
+    Section names = sectionAt(artifact, 1);
+    long strings = readUnsigned(artifact, names.start, 4);
+    if (validManifest(artifact, manifest, strings) == false) {
+      return 0;
+    }
+
+    Section functions = sectionAt(artifact, 4);
+    long size = readUnsigned(artifact, functions.start, 4);
+    if (linked == false) {
+      if (INTERPRETER_FUNCTION_COUNT < size) {
+        return 0;
+      }
+    }
+
+    Section types = sectionAt(artifact, 2);
+    Section variants = sectionAt(artifact, 3);
+    long variantCount = readUnsigned(artifact, variants.start, 4);
+    TypeCounts rows = readTypes(artifact, types, strings, variantCount, linked);
+    if (rows.globals < 0) {
+      return 0;
+    }
+
+    long cases = readVariants(artifact, variants, strings, rows, linked);
+    if (cases < 0) {
+      return 0;
+    }
+
+    Section code = sectionAt(artifact, 5);
+    long entry = readUnsigned(artifact, manifest.start + 4, 4);
+    FunctionTables tables = new FunctionTables(
+      functions.start,
+      types.start,
+      variants.start,
+      rows.arrayTable,
+      code.start,
+      code.length,
+      rows.globals,
+      rows.records,
+      cases,
+      rows.arrays,
+      rows.slices,
+      size,
+      entry,
+      strings,
+      linked
+    );
+    if (verifyFunctions(artifact, tables, functions.length) == 0) {
+      return 0;
+    }
+
+    Section proofs = new Section(0, 0);
+    if (count == 7) {
+      proofs = sectionAt(artifact, 6);
+    }
+
+    return verifyProofs(
+      artifact,
+      count,
+      proofs.start,
+      proofs.length,
+      functions.start,
+      code.start,
+      size,
+      strings,
+      DEFAULT_LIMIT
+    );
+  }
+
+  private long verify(borrow byteview artifact, long length, boolean linked) {
+    if (length < 320) {
+      return 0;
+    }
+
+    if (bufferLength(artifact) < length) {
+      return 0;
+    }
+
+    if (validHeader(artifact, length) == false) {
+      return 0;
+    }
+
+    long count = readUnsigned(artifact, 24, 4);
+    if (validDirectory(artifact, length, count) == false) {
+      return 0;
+    }
+
+    return verifyPayloads(artifact, count, linked);
+  }
+
+  /// Checks an artifact that must fit the interpreter's function table.
   public long verifyArtifact(borrow byteview artifact, long fileLength) {
-    if (fileLength < 320) {
-      return 0;
-    }
+    return verify(artifact, fileLength, /* linked= */ false);
+  }
 
-    if (bufferLength(artifact) < fileLength) {
-      return 0;
-    }
-
-    if (magicValid(artifact)) {} else {
-      return 0;
-    }
-
-    if (differs(readUnsigned(artifact, 8, 2), 1)) {
-      return 0;
-    }
-
-    if (differs(readUnsigned(artifact, 10, 2), 0)) {
-      return 0;
-    }
-
-    if (differs(readUnsigned(artifact, 12, 4), 0)) {
-      return 0;
-    }
-
-    if (differs(readUnsigned(artifact, 16, 8), fileLength)) {
-      return 0;
-    }
-
-    long sectionCount = readUnsigned(artifact, 24, 4);
-    if (sectionCount < 6) {
-      return 0;
-    }
-
-    if (7 < sectionCount) {
-      return 0;
-    }
-
-    if (differs(readUnsigned(artifact, 28, 4), 32)) {
-      return 0;
-    }
-
-    if (differs(readUnsigned(artifact, 32, 8), 40)) {
-      return 0;
-    }
-
-    if (verifyDirectory(artifact, fileLength, sectionCount) == 1) {
-      return verifyPayloads(artifact, sectionCount);
-    }
-
-    return 0;
+  /// Checks linked bytes in place. No function is installed in the interpreter.
+  public long verifyLinkedArtifact(borrow byteview artifact, long fileLength) {
+    return verify(artifact, fileLength, /* linked= */ true);
   }
 }

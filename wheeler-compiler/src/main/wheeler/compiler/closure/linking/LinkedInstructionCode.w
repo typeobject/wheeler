@@ -2,6 +2,7 @@
 
 module wheeler.compiler.closure.linked_instruction_code;
 
+import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.opcodes;
 import wheeler.core.encoding.binary;
 
@@ -10,10 +11,7 @@ classical class LinkedInstructionCode {
   private const long CLOSURE_INSTRUCTION_ROWS = 917504;
   private const long MAX_ARTIFACT_BYTES = 16777216;
   private const long MAX_ARTIFACTS = 512;
-  private const long MAX_CLOSURE_FUNCTIONS = 4096;
-  private const long MAX_CLOSURE_INSTRUCTIONS = 131072;
   private const long MAX_IMPORTED_RELOCATIONS = 65536;
-  private const long MAX_LINKED_CODE_BYTES = 4194304;
   private const long MAX_MODULES = 512;
   private const long RELOCATION_ROWS = 131072;
 

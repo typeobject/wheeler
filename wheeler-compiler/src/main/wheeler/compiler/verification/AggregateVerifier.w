@@ -1,698 +1,279 @@
-//! Verifies bounded record and finite-variant instruction operands.
+//! Checks aggregate construction and projection against final descriptor IDs.
+
 module wheeler.compiler.aggregate_verifier;
 
+import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.storage_opcodes;
+import wheeler.compiler.storage_verifier;
 import wheeler.compiler.type_codes;
 import wheeler.compiler.type_kinds;
 import wheeler.core.encoding.binary;
 
 classical class AggregateVerifier {
-  private boolean differs(long left, long right) {
-    if (left < right) {
-      return true;
-    }
+  private record Frame(long count, long types) {}
 
-    return right < left;
+  private long local(borrow byteview artifact, Frame frame, long operand) {
+    return operandType(artifact, frame.types, frame.count, operand);
   }
 
-  private long localType(borrow byteview artifact, long activeTypes, long local) {
-    return readUnsigned(artifact, activeTypes + local * 4, 4);
-  }
-
-  private long recordDescriptor(
-    borrow byteview artifact,
-    long typesOffset,
-    long globalCount,
-    long recordCount,
-    long recordId
-  ) {
-    long cursor = typesOffset + 8 + globalCount * 16;
-    long record = 0;
-    while (record < recordCount) limit INTERPRETER_AGGREGATE_COUNT {
-      if (differs(readUnsigned(artifact, cursor, 4), record)) {
-        return -1;
-      }
-
-      if (record == recordId) {
-        return cursor;
-      }
-
-      long fieldCount = readUnsigned(artifact, cursor + 8, 4);
-      cursor += 12 + fieldCount * 8;
-      record += 1;
-    }
-
-    return -1;
-  }
-
-  private long recordFieldType(borrow byteview artifact, long descriptor, long field) {
-    return readUnsigned(artifact, descriptor + 16 + field * 8, 4);
-  }
-
-  private long variantDescriptor(
-    borrow byteview artifact,
-    long variantsOffset,
-    long variantCount,
-    long variantId
-  ) {
-    long cursor = variantsOffset + 4;
-    long variant = 0;
-    while (variant < variantCount) limit INTERPRETER_AGGREGATE_COUNT {
-      if (variant == variantId) {
-        return cursor;
-      }
-
-      long caseCount = readUnsigned(artifact, cursor + 8, 4);
-      cursor += 12;
-      long variantCase = 0;
-      while (variantCase < caseCount) limit INTERPRETER_AGGREGATE_COUNT {
-        long fieldCount = readUnsigned(artifact, cursor + 4, 4);
-        cursor += 8 + fieldCount * 8;
-        variantCase += 1;
-      }
-
-      variant += 1;
-    }
-
-    return -1;
-  }
-
-  private long variantCaseDescriptor(borrow byteview artifact, long descriptor, long tag) {
-    long caseCount = readUnsigned(artifact, descriptor + 8, 4);
-    if (tag < caseCount) {} else {
-      return -1;
-    }
-
-    long cursor = descriptor + 12;
-    long variantCase = 0;
-    while (variantCase < tag) limit INTERPRETER_AGGREGATE_COUNT {
-      long fieldCount = readUnsigned(artifact, cursor + 4, 4);
-      cursor += 8 + fieldCount * 8;
-      variantCase += 1;
+  // Only checked local types select descriptors. A constructor's immediate
+  // must match its destination type before we use the ID for any lookup.
+  private long recordAt(borrow byteview artifact, long start, long index) {
+    long cursor = start;
+    long row = 0;
+    while (row < index) limit MAX_AGGREGATES {
+      cursor += 12 + readUnsigned(artifact, cursor + 8, 4) * 8;
+      row += 1;
     }
 
     return cursor;
   }
 
-  private long variantFieldType(borrow byteview artifact, long caseDescriptor, long field) {
-    return readUnsigned(artifact, caseDescriptor + 12 + field * 8, 4);
-  }
-
-  private long recordOperandsValid(
-    borrow byteview artifact,
-    long cursor,
-    long opcode,
-    long typesOffset,
-    long globalCount,
-    long recordCount,
-    long localCount,
-    long activeTypes
-  ) {
-    long destination = readUnsigned(artifact, cursor + 8, 8);
-    if (opcode == OPCODE_RECORD_NEW) {
-      long typeId = readUnsigned(artifact, cursor + 16, 8);
-      long fieldBase = readUnsigned(artifact, cursor + 24, 8);
-      long fieldCount = readUnsigned(artifact, cursor + 32, 8);
-      long descriptor = recordDescriptor(
-        artifact,
-        typesOffset,
-        globalCount,
-        recordCount,
-        typeId
-      );
-      if (descriptor < 0) {
-        return 0;
-      }
-
-      if (differs(readUnsigned(artifact, descriptor + 8, 4), fieldCount)) {
-        return 0;
-      }
-
-      if (localCount < fieldBase + fieldCount) {
-        return 0;
-      }
-
-      if (destination < localCount) {
-        if (
-          differs(localType(artifact, activeTypes, destination), TYPE_RECORD + typeId)
-        ) {
-          return 0;
-        }
-      } else {
-        return 0;
-      }
-
-      long field = 0;
-      while (field < fieldCount) limit INTERPRETER_LOCAL_WIDTH {
-        if (
-          differs(
-            localType(artifact, activeTypes, fieldBase + field),
-            recordFieldType(artifact, descriptor, field)
-          )
-        ) {
-          return 0;
-        }
-
-        field += 1;
-      }
-
-      return 1;
+  private long skipCases(borrow byteview artifact, long start, long count) {
+    long cursor = start;
+    long row = 0;
+    while (row < count) limit MAX_CASES {
+      cursor += 8 + readUnsigned(artifact, cursor + 4, 4) * 8;
+      row += 1;
     }
 
-    long getSource = readUnsigned(artifact, cursor + 16, 8);
-    long getField = readUnsigned(artifact, cursor + 24, 8);
-    if (destination < localCount) {
-      if (getSource < localCount) {
-        long getSourceType = localType(artifact, activeTypes, getSource);
-        if ((getSourceType & TYPE_KIND_MASK) == TYPE_RECORD) {
-          long getDescriptor = recordDescriptor(
-            artifact,
-            typesOffset,
-            globalCount,
-            recordCount,
-            typeDescriptor(getSourceType)
-          );
-          if (0 < getDescriptor) {
-            if (getField < readUnsigned(artifact, getDescriptor + 8, 4)) {
-              if (
-                differs(
-                  localType(artifact, activeTypes, destination),
-                  recordFieldType(artifact, getDescriptor, getField)
-                )
-              ) {} else {
-                return 1;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return 0;
+    return cursor;
   }
 
-  private long variantOperandsValid(
+  private long caseAt(borrow byteview artifact, long start, long index, long tag) {
+    if (tag < 0) {
+      return -1;
+    }
+
+    long cursor = start;
+    long row = 0;
+    while (row < index) limit MAX_AGGREGATES {
+      cursor = skipCases(artifact, cursor + 12, readUnsigned(artifact, cursor + 8, 4));
+      row += 1;
+    }
+
+    if (tag < readUnsigned(artifact, cursor + 8, 4)) {
+      return skipCases(artifact, cursor + 12, tag);
+    }
+
+    return -1;
+  }
+
+  private boolean constructor(
     borrow byteview artifact,
+    Frame frame,
+    long operand,
+    long count,
+    long firstType,
+    long stride
+  ) {
+    long base = indexOperand(artifact, operand);
+    if (base < 0) {
+      return false;
+    }
+
+    if (frame.count < base + count) {
+      return false;
+    }
+
+    if (indexOperand(artifact, operand + 8) != count) {
+      return false;
+    }
+
+    // Record and case fields have a name and a type. Every array element
+    // names the same type, so the array descriptor uses a zero stride.
+    long field = 0;
+    while (field < count) limit INTERPRETER_LOCAL_WIDTH {
+      long expected = readUnsigned(artifact, firstType + field * stride, 4);
+      if (readUnsigned(artifact, frame.types + (base + field) * 4, 4) != expected) {
+        return false;
+      }
+
+      field += 1;
+    }
+
+    return true;
+  }
+
+  private boolean namedFields(
+    borrow byteview artifact,
+    Frame frame,
     long cursor,
     long opcode,
-    long variantsOffset,
-    long variantCount,
-    long localCount,
-    long activeTypes
+    long records,
+    long variants,
+    long destination
   ) {
-    long destination = readUnsigned(artifact, cursor + 8, 8);
+    boolean building = opcode == OPCODE_RECORD_NEW;
     if (opcode == OPCODE_VARIANT_NEW) {
-      long typeId = readUnsigned(artifact, cursor + 16, 8);
-      long tag = readUnsigned(artifact, cursor + 24, 8);
-      long fieldBase = readUnsigned(artifact, cursor + 32, 8);
-      long fieldCount = readUnsigned(artifact, cursor + 40, 8);
-      long descriptor = variantDescriptor(artifact, variantsOffset, variantCount, typeId);
-      if (descriptor < 0) {
-        return 0;
-      }
-
-      long variantCase = variantCaseDescriptor(artifact, descriptor, tag);
-      if (variantCase < 0) {
-        return 0;
-      }
-
-      if (differs(readUnsigned(artifact, variantCase + 4, 4), fieldCount)) {
-        return 0;
-      }
-
-      if (localCount < fieldBase + fieldCount) {
-        return 0;
-      }
-
-      if (destination < localCount) {
-        if (
-          differs(localType(artifact, activeTypes, destination), TYPE_VARIANT + typeId)
-        ) {
-          return 0;
-        }
-      } else {
-        return 0;
-      }
-
-      long field = 0;
-      while (field < fieldCount) limit INTERPRETER_LOCAL_WIDTH {
-        if (
-          differs(
-            localType(artifact, activeTypes, fieldBase + field),
-            variantFieldType(artifact, variantCase, field)
-          )
-        ) {
-          return 0;
-        }
-
-        field += 1;
-      }
-
-      return 1;
+      building = true;
     }
 
-    long getSource = readUnsigned(artifact, cursor + 16, 8);
-    if (destination < localCount) {
-      if (getSource < localCount) {
-        long getSourceType = localType(artifact, activeTypes, getSource);
-        if ((getSourceType & TYPE_KIND_MASK) == TYPE_VARIANT) {
-          long getDescriptor = variantDescriptor(
-            artifact,
-            variantsOffset,
-            variantCount,
-            typeDescriptor(getSourceType)
-          );
-          long getTag = readUnsigned(artifact, cursor + 24, 8);
-          long getCase = variantCaseDescriptor(artifact, getDescriptor, getTag);
-          if (opcode == OPCODE_VARIANT_TAG_EQ) {
-            if (localType(artifact, activeTypes, destination) == TYPE_BOOLEAN) {
-              if (0 < getCase) {
-                return 1;
-              }
-            }
-
-            return 0;
-          }
-
-          long getField = readUnsigned(artifact, cursor + 32, 8);
-          if (0 < getCase) {
-            if (getField < readUnsigned(artifact, getCase + 4, 4)) {
-              if (
-                differs(
-                  localType(artifact, activeTypes, destination),
-                  variantFieldType(artifact, getCase, getField)
-                )
-              ) {} else {
-                return 1;
-              }
-            }
-          }
-        }
+    long owner = destination;
+    if (building) {
+      if (indexOperand(artifact, cursor + 16) != typeDescriptor(owner)) {
+        return false;
       }
+    } else {
+      owner = local(artifact, frame, cursor + 16);
     }
 
-    return 0;
+    // Both layouts end their header with a field count followed by pairs
+    // of name and type. A variant puts the case tag before the field window.
+    long operand = cursor + 24;
+    long fields = 0;
+    if (opcode < OPCODE_VARIANT_NEW) {
+      if ((owner & TYPE_KIND_MASK) != TYPE_RECORD) {
+        return false;
+      }
+
+      fields = recordAt(artifact, records, typeDescriptor(owner)) + 8;
+    } else {
+      if ((owner & TYPE_KIND_MASK) != TYPE_VARIANT) {
+        return false;
+      }
+
+      long tag = indexOperand(artifact, operand);
+      long selected = caseAt(artifact, variants, typeDescriptor(owner), tag);
+      if (selected < 0) {
+        return false;
+      }
+
+      if (opcode == OPCODE_VARIANT_TAG_EQ) {
+        return destination == TYPE_BOOLEAN;
+      }
+
+      fields = selected + 4;
+      operand += 8;
+    }
+
+    long count = readUnsigned(artifact, fields, 4);
+    if (building) {
+      return constructor(artifact, frame, operand, count, fields + 8, 8);
+    }
+
+    long field = indexOperand(artifact, operand);
+    if (field < 0) {
+      return false;
+    }
+
+    if (field < count) {
+      return destination == readUnsigned(artifact, fields + 8 + field * 8, 4);
+    }
+
+    return false;
   }
 
-  private long arrayDescriptor(
+  private boolean sliceSource(
     borrow byteview artifact,
-    long typesOffset,
-    long globalCount,
-    long recordCount,
-    long arrayCount,
-    long arrayId
+    Frame frame,
+    long cursor,
+    long firstArray,
+    long expected
   ) {
-    long cursor = typesOffset + 8 + globalCount * 16;
-    long record = 0;
-    while (record < recordCount) limit INTERPRETER_AGGREGATE_COUNT {
-      long fieldCount = readUnsigned(artifact, cursor + 8, 4);
-      cursor += 12 + fieldCount * 8;
-      record += 1;
+    long source = local(artifact, frame, cursor + 24);
+    if ((source & TYPE_KIND_MASK) != TYPE_ARRAY) {
+      return false;
     }
 
-    cursor += 4;
-    if (arrayId < arrayCount) {
-      long descriptor = cursor + arrayId * 12;
-      if (readUnsigned(artifact, descriptor, 4) == arrayId) {
-        return descriptor;
-      }
+    if (local(artifact, frame, cursor + 32) != TYPE_SIGNED) {
+      return false;
     }
 
-    return -1;
+    if (local(artifact, frame, cursor + 40) != TYPE_SIGNED) {
+      return false;
+    }
+
+    return readUnsigned(artifact, firstArray + typeDescriptor(source) * 12 + 4, 4) == expected;
   }
 
-  private long arrayOperandsValid(
+  private boolean sequence(
     borrow byteview artifact,
+    Frame frame,
     long cursor,
     long opcode,
-    long typesOffset,
-    long globalCount,
-    long recordCount,
-    long arrayCount,
-    long localCount,
-    long activeTypes
+    long arrayTable,
+    long arrays,
+    long destination
   ) {
-    long destination = readUnsigned(artifact, cursor + 8, 8);
+    long firstArray = arrayTable + 4;
+    long firstSlice = firstArray + arrays * 12 + 4;
     if (opcode == OPCODE_ARRAY_NEW) {
-      long typeId = readUnsigned(artifact, cursor + 16, 8);
-      long elementBase = readUnsigned(artifact, cursor + 24, 8);
-      long elementCount = readUnsigned(artifact, cursor + 32, 8);
-      long descriptor = arrayDescriptor(
-        artifact,
-        typesOffset,
-        globalCount,
-        recordCount,
-        arrayCount,
-        typeId
-      );
-      if (descriptor < 0) {
-        return 0;
+      if ((destination & TYPE_KIND_MASK) != TYPE_ARRAY) {
+        return false;
       }
 
-      if (differs(readUnsigned(artifact, descriptor + 8, 4), elementCount)) {
-        return 0;
+      long array = typeDescriptor(destination);
+      if (indexOperand(artifact, cursor + 16) != array) {
+        return false;
       }
 
-      if (localCount < elementBase + elementCount) {
-        return 0;
-      }
-
-      if (destination < localCount) {
-        if (localType(artifact, activeTypes, destination) == TYPE_ARRAY + typeId) {} else {
-          return 0;
-        }
-      } else {
-        return 0;
-      }
-
-      long element = 0;
-      while (element < elementCount) limit INTERPRETER_AGGREGATE_FIELDS {
-        if (
-          localType(artifact, activeTypes, elementBase + element) == readUnsigned(
-            artifact,
-            descriptor + 4,
-            4
-          )
-        ) {} else {
-          return 0;
-        }
-
-        element += 1;
-      }
-
-      return 1;
+      long descriptor = firstArray + array * 12;
+      long count = readUnsigned(artifact, descriptor + 8, 4);
+      return constructor(artifact, frame, cursor + 24, count, descriptor + 4, 0);
     }
 
-    long source = readUnsigned(artifact, cursor + 16, 8);
-    long indexLocal = readUnsigned(artifact, cursor + 24, 8);
-    if (destination < localCount) {
-      if (source < localCount) {
-        if (indexLocal < localCount) {
-          long sourceType = localType(artifact, activeTypes, source);
-          if ((sourceType & TYPE_KIND_MASK) == TYPE_ARRAY) {
-            long getDescriptor = arrayDescriptor(
-              artifact,
-              typesOffset,
-              globalCount,
-              recordCount,
-              arrayCount,
-              typeDescriptor(sourceType)
-            );
-            if (0 < getDescriptor) {
-              if (localType(artifact, activeTypes, indexLocal) == TYPE_SIGNED) {
-                if (
-                  localType(artifact, activeTypes, destination) == readUnsigned(
-                    artifact,
-                    getDescriptor + 4,
-                    4
-                  )
-                ) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    return 0;
-  }
-
-  private long sliceDescriptor(
-    borrow byteview artifact,
-    long typesOffset,
-    long globalCount,
-    long recordCount,
-    long arrayCount,
-    long sliceCount,
-    long sliceId
-  ) {
-    long cursor = typesOffset + 8 + globalCount * 16;
-    long record = 0;
-    while (record < recordCount) limit INTERPRETER_AGGREGATE_COUNT {
-      long fieldCount = readUnsigned(artifact, cursor + 8, 4);
-      cursor += 12 + fieldCount * 8;
-      record += 1;
-    }
-
-    cursor += 4 + arrayCount * 12 + 4;
-    if (sliceId < sliceCount) {
-      long descriptor = cursor + sliceId * 8;
-      if (readUnsigned(artifact, descriptor, 4) == sliceId) {
-        return descriptor;
-      }
-    }
-
-    return -1;
-  }
-
-  private long sliceOperandsValid(
-    borrow byteview artifact,
-    long cursor,
-    long opcode,
-    long typesOffset,
-    long globalCount,
-    long recordCount,
-    long arrayCount,
-    long sliceCount,
-    long localCount,
-    long activeTypes
-  ) {
-    long destination = readUnsigned(artifact, cursor + 8, 8);
     if (opcode == OPCODE_SLICE_NEW) {
-      long typeId = readUnsigned(artifact, cursor + 16, 8);
-      long sourceArray = readUnsigned(artifact, cursor + 24, 8);
-      long startLocal = readUnsigned(artifact, cursor + 32, 8);
-      long lengthLocal = readUnsigned(artifact, cursor + 40, 8);
-      if (destination < localCount) {
-        if (sourceArray < localCount) {
-          if (startLocal < localCount) {
-            if (lengthLocal < localCount) {
-              long sourceType = localType(artifact, activeTypes, sourceArray);
-              if ((sourceType & TYPE_KIND_MASK) == TYPE_ARRAY) {
-                long arrayInfo = arrayDescriptor(
-                  artifact,
-                  typesOffset,
-                  globalCount,
-                  recordCount,
-                  arrayCount,
-                  typeDescriptor(sourceType)
-                );
-                long sliceInfo = sliceDescriptor(
-                  artifact,
-                  typesOffset,
-                  globalCount,
-                  recordCount,
-                  arrayCount,
-                  sliceCount,
-                  typeId
-                );
-                if (0 < arrayInfo) {
-                  if (0 < sliceInfo) {
-                    if (
-                      localType(artifact, activeTypes, destination) == TYPE_SLICE + typeId
-                    ) {
-                      if (localType(artifact, activeTypes, startLocal) == TYPE_SIGNED) {
-                        if (
-                          localType(artifact, activeTypes, lengthLocal) == TYPE_SIGNED
-                        ) {
-                          if (
-                            readUnsigned(artifact, arrayInfo + 4, 4) == readUnsigned(
-                              artifact,
-                              sliceInfo + 4,
-                              4
-                            )
-                          ) {
-                            return 1;
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+      if ((destination & TYPE_KIND_MASK) != TYPE_SLICE) {
+        return false;
       }
 
-      return 0;
-    }
-
-    long sourceSlice = readUnsigned(artifact, cursor + 16, 8);
-    long indexLocal = readUnsigned(artifact, cursor + 24, 8);
-    if (destination < localCount) {
-      if (sourceSlice < localCount) {
-        if (indexLocal < localCount) {
-          long getSourceType = localType(artifact, activeTypes, sourceSlice);
-          if ((getSourceType & TYPE_KIND_MASK) == TYPE_SLICE) {
-            long getInfo = sliceDescriptor(
-              artifact,
-              typesOffset,
-              globalCount,
-              recordCount,
-              arrayCount,
-              sliceCount,
-              typeDescriptor(getSourceType)
-            );
-            if (0 < getInfo) {
-              if (localType(artifact, activeTypes, indexLocal) == TYPE_SIGNED) {
-                if (
-                  localType(artifact, activeTypes, destination) == readUnsigned(
-                    artifact,
-                    getInfo + 4,
-                    4
-                  )
-                ) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
+      long slice = typeDescriptor(destination);
+      if (indexOperand(artifact, cursor + 16) != slice) {
+        return false;
       }
+
+      long element = readUnsigned(artifact, firstSlice + slice * 8 + 4, 4);
+      return sliceSource(artifact, frame, cursor, firstArray, element);
     }
 
-    return 0;
-  }
-
-  /// Checks aggregate instruction operands against verified type metadata.
-  public long aggregateOperandsValid(
-    borrow byteview artifact,
-    long cursor,
-    long opcode,
-    long typesOffset,
-    long variantsOffset,
-    long globalCount,
-    long recordCount,
-    long variantCount,
-    long arrayCount,
-    long sliceCount,
-    long localCount,
-    long activeTypes
-  ) {
-    if (opcode == OPCODE_RECORD_NEW) {
-      return recordOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        typesOffset,
-        globalCount,
-        recordCount,
-        localCount,
-        activeTypes
-      );
+    if (local(artifact, frame, cursor + 24) != TYPE_SIGNED) {
+      return false;
     }
 
-    if (opcode == OPCODE_RECORD_GET) {
-      return recordOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        typesOffset,
-        globalCount,
-        recordCount,
-        localCount,
-        activeTypes
-      );
-    }
-
-    if (opcode == OPCODE_VARIANT_NEW) {
-      return variantOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        variantsOffset,
-        variantCount,
-        localCount,
-        activeTypes
-      );
-    }
-
-    if (opcode == OPCODE_VARIANT_TAG_EQ) {
-      return variantOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        variantsOffset,
-        variantCount,
-        localCount,
-        activeTypes
-      );
-    }
-
-    if (opcode == OPCODE_VARIANT_GET) {
-      return variantOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        variantsOffset,
-        variantCount,
-        localCount,
-        activeTypes
-      );
-    }
-
-    if (opcode == OPCODE_ARRAY_NEW) {
-      return arrayOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        typesOffset,
-        globalCount,
-        recordCount,
-        arrayCount,
-        localCount,
-        activeTypes
-      );
-    }
-
+    long owner = local(artifact, frame, cursor + 16);
     if (opcode == OPCODE_ARRAY_GET) {
-      return arrayOperandsValid(
+      if ((owner & TYPE_KIND_MASK) != TYPE_ARRAY) {
+        return false;
+      }
+
+      return destination == readUnsigned(
         artifact,
-        cursor,
-        opcode,
-        typesOffset,
-        globalCount,
-        recordCount,
-        arrayCount,
-        localCount,
-        activeTypes
+        firstArray + typeDescriptor(owner) * 12 + 4,
+        4
       );
     }
 
-    if (opcode == OPCODE_SLICE_NEW) {
-      return sliceOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        typesOffset,
-        globalCount,
-        recordCount,
-        arrayCount,
-        sliceCount,
-        localCount,
-        activeTypes
-      );
+    if ((owner & TYPE_KIND_MASK) != TYPE_SLICE) {
+      return false;
     }
 
-    if (opcode == OPCODE_SLICE_GET) {
-      return sliceOperandsValid(
-        artifact,
-        cursor,
-        opcode,
-        typesOffset,
-        globalCount,
-        recordCount,
-        arrayCount,
-        sliceCount,
-        localCount,
-        activeTypes
-      );
+    return destination == readUnsigned(artifact, firstSlice + typeDescriptor(owner) * 8 + 4, 4);
+  }
+
+  /// The instruction reader has already checked the opcode and its arity.
+  public boolean aggregateOperandsValid(
+    borrow byteview artifact,
+    long cursor,
+    long opcode,
+    long records,
+    long variants,
+    long arrayTable,
+    long arrays,
+    long count,
+    long types
+  ) {
+    Frame frame = new Frame(count, types);
+    long destination = local(artifact, frame, cursor + 8);
+    if (destination == 0) {
+      return false;
     }
 
-    return -1;
+    if (opcode < OPCODE_ARRAY_NEW) {
+      return namedFields(artifact, frame, cursor, opcode, records, variants, destination);
+    }
+
+    return sequence(artifact, frame, cursor, opcode, arrayTable, arrays, destination);
   }
 }

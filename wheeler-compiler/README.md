@@ -83,6 +83,14 @@ compiler tests and eight-module execution fixture use this path:
    and type windows, deduplicates strings, and emits a verified canonical
    container before publishing its identity.
 
+`verifyArtifact` checks programs for the Wheeler interpreter. Its function
+array holds 24 entries. `verifyLinkedArtifact` reads descriptors directly
+from the final byte stream and checks the linker's counted windows. Both
+paths check all descriptor extents before following calls and enforce the
+same 256-local frame. The linked entry may set its host output length.
+Both the plain and identity publishers verify private bytes before changing
+any caller byte.
+
 A source window remains bounded at 32,768 bytes and 4,096 scanner tokens.
 `StructuredSourceTargets.w` owns imported-target buffer checks so the structured
 orchestrator stays inside that token arena. Archive entry, graph, token, type,
