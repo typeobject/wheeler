@@ -140,6 +140,91 @@ classical class Sha256 {
     return result;
   }
 
+  // The first sixteen words already include any padding. Fill the rest
+  // in place so each block reuses the caller's single schedule buffer.
+  private void expandSchedule(borrow mut words schedule) {
+    long wordIndex = 16;
+    while (wordIndex < 64) limit 48 {
+      long sigmaOneValue = schedule[wordIndex - 2];
+      long sigmaOneRight17 = rotateRight32(sigmaOneValue, 17);
+      long sigmaOneRight19 = rotateRight32(sigmaOneValue, 19);
+      long sigmaOne = sigmaOneRight17 ^ sigmaOneRight19 ^ sigmaOneValue / 1024;
+
+      long sigmaZeroValue = schedule[wordIndex - 15];
+      long sigmaZeroRight7 = rotateRight32(sigmaZeroValue, 7);
+      long sigmaZeroRight18 = rotateRight32(sigmaZeroValue, 18);
+      long sigmaZero = sigmaZeroRight7 ^ sigmaZeroRight18 ^ sigmaZeroValue / 8;
+
+      long expanded = sigmaOne + schedule[wordIndex - 7];
+      expanded += sigmaZero;
+      expanded += schedule[wordIndex - 16];
+      set(schedule, wordIndex, expanded % 4294967296);
+      wordIndex += 1;
+    }
+  }
+
+  // Only the eight chaining words cross the block boundary. Keep the
+  // round temporaries out of the frame that reads the input range.
+  private void compressBlock(
+    borrow mut words hash,
+    borrow mut words schedule,
+    borrow mut words constants
+  ) {
+    long a = hash[0];
+    long b = hash[1];
+    long c = hash[2];
+    long d = hash[3];
+    long e = hash[4];
+    long f = hash[5];
+    long g = hash[6];
+    long h = hash[7];
+
+    long round = 0;
+    while (round < 64) limit 64 {
+      long eRight6 = rotateRight32(e, 6);
+      long eRight11 = rotateRight32(e, 11);
+      long eRight25 = rotateRight32(e, 25);
+      long eSigma = eRight6 ^ eRight11 ^ eRight25;
+      long selected = e & f;
+      long complement = 4294967295 - e;
+      long rejected = complement & g;
+      long choice = selected ^ rejected;
+      long temporary1 = h + eSigma + choice;
+      temporary1 += constants[round];
+      temporary1 += schedule[round];
+      temporary1 = temporary1 % 4294967296;
+
+      long aRight2 = rotateRight32(a, 2);
+      long aRight13 = rotateRight32(a, 13);
+      long aRight22 = rotateRight32(a, 22);
+      long aSigma = aRight2 ^ aRight13 ^ aRight22;
+      long ab = a & b;
+      long ac = a & c;
+      long bc = b & c;
+      long majorityValue = ab ^ ac ^ bc;
+      long temporary2 = (aSigma + majorityValue) % 4294967296;
+
+      h = g;
+      g = f;
+      f = e;
+      e = (d + temporary1) % 4294967296;
+      d = c;
+      c = b;
+      b = a;
+      a = (temporary1 + temporary2) % 4294967296;
+      round += 1;
+    }
+
+    set(hash, 0, (hash[0] + a) % 4294967296);
+    set(hash, 1, (hash[1] + b) % 4294967296);
+    set(hash, 2, (hash[2] + c) % 4294967296);
+    set(hash, 3, (hash[3] + d) % 4294967296);
+    set(hash, 4, (hash[4] + e) % 4294967296);
+    set(hash, 5, (hash[5] + f) % 4294967296);
+    set(hash, 6, (hash[6] + g) % 4294967296);
+    set(hash, 7, (hash[7] + h) % 4294967296);
+  }
+
   /// Computes SHA-256 over one complete caller-owned byte buffer.
   public void hashSha256(borrow byteview input, borrow mut bytes digest, borrow mut region arena) {
     hashSha256Range(input, 0, bufferLength(input), digest, arena);
@@ -209,72 +294,8 @@ classical class Sha256 {
         wordIndex += 1;
       }
 
-      while (wordIndex < 64) limit 48 {
-        long sigmaOneValue = schedule[wordIndex - 2];
-        long sigmaOneRight17 = rotateRight32(sigmaOneValue, 17);
-        long sigmaOneRight19 = rotateRight32(sigmaOneValue, 19);
-        long sigmaOne = sigmaOneRight17 ^ sigmaOneRight19 ^ sigmaOneValue / 1024;
-        long sigmaZeroValue = schedule[wordIndex - 15];
-        long sigmaZeroRight7 = rotateRight32(sigmaZeroValue, 7);
-        long sigmaZeroRight18 = rotateRight32(sigmaZeroValue, 18);
-        long sigmaZero = sigmaZeroRight7 ^ sigmaZeroRight18 ^ sigmaZeroValue / 8;
-        long expanded = sigmaOne + schedule[wordIndex - 7];
-        expanded += sigmaZero;
-        expanded += schedule[wordIndex - 16];
-        set(schedule, wordIndex, expanded % 4294967296);
-        wordIndex += 1;
-      }
-
-      long a = hash[0];
-      long b = hash[1];
-      long c = hash[2];
-      long d = hash[3];
-      long e = hash[4];
-      long f = hash[5];
-      long g = hash[6];
-      long h = hash[7];
-      long round = 0;
-      while (round < 64) limit 64 {
-        long eRight6 = rotateRight32(e, 6);
-        long eRight11 = rotateRight32(e, 11);
-        long eRight25 = rotateRight32(e, 25);
-        long eSigma = eRight6 ^ eRight11 ^ eRight25;
-        long selected = e & f;
-        long complement = 4294967295 - e;
-        long rejected = complement & g;
-        long choice = selected ^ rejected;
-        long temporary1 = h + eSigma + choice;
-        temporary1 += constants[round];
-        temporary1 += schedule[round];
-        temporary1 = temporary1 % 4294967296;
-        long aRight2 = rotateRight32(a, 2);
-        long aRight13 = rotateRight32(a, 13);
-        long aRight22 = rotateRight32(a, 22);
-        long aSigma = aRight2 ^ aRight13 ^ aRight22;
-        long ab = a & b;
-        long ac = a & c;
-        long bc = b & c;
-        long majorityValue = ab ^ ac ^ bc;
-        long temporary2 = (aSigma + majorityValue) % 4294967296;
-        h = g;
-        g = f;
-        f = e;
-        e = (d + temporary1) % 4294967296;
-        d = c;
-        c = b;
-        b = a;
-        a = (temporary1 + temporary2) % 4294967296;
-        round += 1;
-      }
-
-      set(hash, 0, (hash[0] + a) % 4294967296);
-      set(hash, 1, (hash[1] + b) % 4294967296);
-      set(hash, 2, (hash[2] + c) % 4294967296);
-      set(hash, 3, (hash[3] + d) % 4294967296);
-      set(hash, 4, (hash[4] + e) % 4294967296);
-      set(hash, 5, (hash[5] + f) % 4294967296);
-      set(hash, 6, (hash[6] + g) % 4294967296);
-      set(hash, 7, (hash[7] + h) % 4294967296);
+      expandSchedule(schedule);
+      compressBlock(hash, schedule, constants);
       blockStart += 64;
     }
 
