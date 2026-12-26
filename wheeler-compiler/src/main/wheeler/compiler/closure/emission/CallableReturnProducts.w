@@ -4,6 +4,7 @@ module wheeler.compiler.closure.callable_return_products;
 
 import wheeler.compiler.closure.loop_body_values;
 import wheeler.compiler.closure.source_call_layout_products;
+import wheeler.compiler.encoding_widths;
 
 classical class CallableReturnProducts {
   private const long CALLABLE_LIMIT = 64;
@@ -15,12 +16,201 @@ classical class CallableReturnProducts {
   private const long LOOP_DEPTH_ROW = 2048;
   private const long LOOP_INSTRUCTION_COUNT_ROW = 256;
   private const long LOOP_LENGTH_ROW = 512;
+  private const long MAX_CODE_BYTES = 262144;
+  private const long MAX_INSTRUCTIONS = 32768;
   private const long STATEMENT_COUNT_LIMIT = 4096;
 
   /// Reports atomic implicit-return coordinate publication.
   public record CallableReturnPlan(long returnCount, boolean valid) {}
 
-  /// Publishes required bits and callable-local instruction and code starts.
+  // Each owner accumulates its prefix in the two eventual output columns.
+  // Reject a detached owner or excessive contribution before adding either
+  // width. A later owner cannot repair a malformed product.
+  private boolean addWindow(
+    long owner,
+    long count,
+    long instructions,
+    long length,
+    borrow mut words staged
+  ) {
+    if (owner < 0) {
+      return false;
+    }
+
+    if (count - 1 < owner) {
+      return false;
+    }
+
+    if (instructions < 1) {
+      return false;
+    }
+
+    if (length < 1) {
+      return false;
+    }
+
+    long start = staged[64 + owner];
+    long offset = staged[128 + owner];
+    if (MAX_INSTRUCTIONS - 1 - start < instructions) {
+      return false;
+    }
+
+    if (MAX_CODE_BYTES - offset < length) {
+      return false;
+    }
+
+    set(staged, 64 + owner, start + instructions);
+    set(staged, 128 + owner, offset + length);
+    return true;
+  }
+
+  private boolean addDirects(
+    long count,
+    long statementCount,
+    borrow mut words statements,
+    long directCount,
+    borrow mut words rows,
+    borrow mut words staged
+  ) {
+    long row = 0;
+    while (row < directCount) limit DIRECT_LIMIT {
+      long statement = rows[row];
+      if (statement < 0) {
+        return false;
+      }
+
+      if (statementCount - 1 < statement) {
+        return false;
+      }
+
+      long instructions = rows[DIRECT_INSTRUCTION_COUNT_ROW + row];
+      long length = rows[DIRECT_LENGTH_ROW + row];
+      if (
+        addWindow(statements[statement], count, instructions, length, staged) == false
+      ) {
+        return false;
+      }
+
+      row += 1;
+    }
+
+    return true;
+  }
+
+  // The outer loop window already counts its nested calls and loops.
+  // Only calls in the owner's root block need their own contribution.
+  private boolean addCalls(
+    long count,
+    long statementCount,
+    borrow mut words statements,
+    long callCount,
+    borrow mut words calls,
+    borrow mut words callStatements,
+    borrow mut words arities,
+    borrow mut words staged
+  ) {
+    long call = 0;
+    while (call < callCount) limit CALL_COUNT_LIMIT {
+      long statement = callStatements[call];
+      if (statement < 0) {
+        return false;
+      }
+
+      if (statementCount - 1 < statement) {
+        return false;
+      }
+
+      long owner = statements[statement];
+      if (owner < 0) {
+        return false;
+      }
+
+      if (count - 1 < owner) {
+        return false;
+      }
+
+      long kind = calls[256 + call];
+      long arity = arities[call];
+      if (validSourceCallShape(kind, arity) == false) {
+        return false;
+      }
+
+      long root = loopBodyRootBlockForOwner(owner, statementCount, statements);
+      if (statements[4096 + statement] == root) {
+        long instructions = sourceCallInstructionCount(kind, arity);
+        long length = sourceCallLength(kind, arity);
+        if (addWindow(owner, count, instructions, length, staged) == false) {
+          return false;
+        }
+      }
+
+      call += 1;
+    }
+
+    return true;
+  }
+
+  private boolean addLoops(
+    long count,
+    long loopCount,
+    borrow mut words loops,
+    borrow mut words windows,
+    borrow mut words staged
+  ) {
+    long loop = 0;
+    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
+      if (loops[LOOP_DEPTH_ROW + loop] == 1) {
+        long instructions = windows[LOOP_INSTRUCTION_COUNT_ROW + loop];
+        long length = windows[LOOP_LENGTH_ROW + loop];
+        if (addWindow(loops[loop], count, instructions, length, staged) == false) {
+          return false;
+        }
+      }
+
+      loop += 1;
+    }
+
+    return true;
+  }
+
+  // A void body needs room for one final header. A value body has its
+  // own return instruction and publishes no implicit return coordinates.
+  private long finish(
+    long count,
+    borrow mut words results,
+    borrow mut words staged,
+    borrow mut words returns
+  ) {
+    long required = 0;
+    long owner = 0;
+    while (owner < count) limit CALLABLE_LIMIT {
+      if (results[owner] == 0) {
+        if (MAX_CODE_BYTES - ENCODING_INSTRUCTION_HEADER_BYTES < staged[128 + owner]) {
+          return -1;
+        }
+
+        set(staged, owner, 1);
+        required += 1;
+      } else {
+        set(staged, 64 + owner, -1);
+        set(staged, 128 + owner, -1);
+      }
+
+      owner += 1;
+    }
+
+    owner = 0;
+    while (owner < count) limit CALLABLE_LIMIT {
+      set(returns, owner, staged[owner]);
+      set(returns, 64 + owner, staged[64 + owner]);
+      set(returns, 128 + owner, staged[128 + owner]);
+      owner += 1;
+    }
+
+    return required;
+  }
+
+  /// Publish required bits and callable-local instruction and code starts.
   public CallableReturnPlan materializeCallableReturnProducts(
     long callableCount,
     borrow mut words functionResultTypes,
@@ -59,134 +249,42 @@ classical class CallableReturnProducts {
 
     region staging = new region(/* bytes= */ 1536, /* allocations= */ 1);
     words staged = allocate(staging, /* length= */ 192);
-    boolean valid = true;
-    long returnCount = 0;
-    long callable = 0;
-    while (callable < callableCount) limit CALLABLE_LIMIT {
-      long instructionStart = 0;
-      long codeStart = 0;
-      long direct = 0;
-      while (direct < directCount) limit DIRECT_LIMIT {
-        long statement = directRows[direct];
-        if (statement < 0) {
-          valid = false;
-        } else {
-          if (statementCount - 1 < statement) {
-            valid = false;
-          } else {
-            if (statementRows[statement] == callable) {
-              long directInstructions = directRows[DIRECT_INSTRUCTION_COUNT_ROW + direct];
-              long directLength = directRows[DIRECT_LENGTH_ROW + direct];
-              if (directInstructions < 1) {
-                valid = false;
-              }
-
-              if (directLength < 1) {
-                valid = false;
-              }
-
-              instructionStart += directInstructions;
-              codeStart += directLength;
-            }
-          }
-        }
-
-        direct += 1;
-      }
-
-      long call = 0;
-      while (call < callCount) limit CALL_COUNT_LIMIT {
-        long callStatement = callStatements[call];
-        if (callStatement < 0) {
-          valid = false;
-        } else {
-          if (statementCount - 1 < callStatement) {
-            valid = false;
-          } else {
-            if (statementRows[callStatement] == callable) {
-              if (
-                statementRows[4096 + callStatement] == loopBodyRootBlockForOwner(
-                  callable,
-                  statementCount,
-                  statementRows
-                )
-              ) {
-                instructionStart += sourceCallInstructionCount(
-                  callRows[256 + call],
-                  callArgumentCounts[call]
-                );
-                codeStart += sourceCallLength(callRows[256 + call], callArgumentCounts[call]);
-              }
-            }
-          }
-        }
-
-        call += 1;
-      }
-
-      long loop = 0;
-      while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-        if (loopRows[LOOP_DEPTH_ROW + loop] == 1) {
-          if (loopRows[loop] == callable) {
-            long loopInstructions = loopWindowRows[LOOP_INSTRUCTION_COUNT_ROW + loop];
-            long loopLength = loopWindowRows[LOOP_LENGTH_ROW + loop];
-            if (loopInstructions < 1) {
-              valid = false;
-            }
-
-            if (loopLength < 1) {
-              valid = false;
-            }
-
-            instructionStart += loopInstructions;
-            codeStart += loopLength;
-          }
-        }
-
-        loop += 1;
-      }
-
-      if (32767 < instructionStart) {
-        valid = false;
-      }
-
-      if (262144 < codeStart) {
-        valid = false;
-      }
-
-      if (functionResultTypes[callable] == 0) {
-        set(staged, callable, 1);
-        set(staged, 64 + callable, instructionStart);
-        set(staged, 128 + callable, codeStart);
-        returnCount += 1;
-      } else {
-        set(staged, callable, 0);
-        set(staged, 64 + callable, -1);
-        set(staged, 128 + callable, -1);
-      }
-
-      callable += 1;
+    boolean valid = addDirects(
+      callableCount,
+      statementCount,
+      statementRows,
+      directCount,
+      directRows,
+      staged
+    );
+    if (valid) {
+      valid = addCalls(
+        callableCount,
+        statementCount,
+        statementRows,
+        callCount,
+        callRows,
+        callStatements,
+        callArgumentCounts,
+        staged
+      );
     }
 
     if (valid) {
-      long column = 0;
-      while (column < 3) limit 3 {
-        long row = 0;
-        while (row < callableCount) limit CALLABLE_LIMIT {
-          set(returnRows, column * CALLABLE_LIMIT + row, staged[column * CALLABLE_LIMIT + row]);
-          row += 1;
-        }
+      valid = addLoops(callableCount, loopCount, loopRows, loopWindowRows, staged);
+    }
 
-        column += 1;
-      }
+    long count = -1;
+    if (valid) {
+      count = finish(callableCount, functionResultTypes, staged, returnRows);
     }
 
     drop(staged);
     drop(staging);
-    if (valid == false) {
+    if (count < 0) {
       return new CallableReturnPlan(0, false);
     }
 
-    return new CallableReturnPlan(returnCount, true);
+    return new CallableReturnPlan(count, true);
   }
 }

@@ -72,7 +72,39 @@ final class NativeCompilerSourceCallInstructionProductsExampleTest {
     }
   }
 
+  @Test
+  void rejectsInvalidAndOverflowingPrefixesBeforePublication() throws Exception {
+    for (String change : new String[] {
+        "set(loopWindows, 256, 9223372036854775807);",
+        "set(loopWindows, 256, -1);", "set(loopWindows, 256, 0);",
+        "set(directs, 8192, 0);",
+        "set(directs, 0, 4);", "set(statements, 12291, 150);",
+        "set(statements, 12291, 32768);", "set(callStatements, 0, 4);"
+    }) {
+      var machine = new VirtualMachine(program(false, 0, change), new byte[0]);
+      machine.run();
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(77, machine.global("lateInstruction"), change);
+      assertEquals(88, machine.global("lateCodeStart"), change);
+    }
+  }
+
+  @Test
+  void fitsTheLastInstructionOnlyWhenTheWholeCallFits() throws Exception {
+    for (int extra = 0; extra < 2; extra++) {
+      String change = "set(loopWindows, 256, " + (32763 + extra) + ");";
+      var machine = new VirtualMachine(program(false, 0, change), new byte[0]);
+      machine.run();
+      assertEquals(1 - extra, machine.global("valid"));
+      assertEquals(extra == 0 ? 32767 : 77, machine.global("lateInstruction"));
+    }
+  }
+
   private static Program program(boolean nested, int arity) throws Exception {
+    return program(nested, arity, "");
+  }
+
+  private static Program program(boolean nested, int arity, String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.source_call_instruction_products"));
@@ -134,6 +166,7 @@ final class NativeCompilerSourceCallInstructionProductsExampleTest {
             set(loopWindows, 256, 5);
             set(instructionStarts, 0, 77);
             set(callWindows, 0, 88);
+            %s
             SourceCallInstructionPlan plan = materializeSourceCallInstructionProducts(
               /* callCount= */ 2,
               calls,
@@ -185,7 +218,7 @@ final class NativeCompilerSourceCallInstructionProductsExampleTest {
             drop(rows);
           }
         }
-        """.replace("NESTED_BLOCK", nested ? "1" : "0")
+        """.formatted(change).replace("NESTED_BLOCK", nested ? "1" : "0")
             .replace("ARITY", Integer.toString(arity)));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.source_call_instruction_products");

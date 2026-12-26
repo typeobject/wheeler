@@ -14,9 +14,10 @@ import wheeler.compiler.closure.structured_frames;
 
 classical class StructuredEmission {
 
-  // First build the transfers that loop emission will copy. Once the loop
-  // windows are known, repeat the same walk to finalize relocation offsets.
+  // The first pass builds transfers for loop emission. No loop windows
+  // exist yet. Include them only when computing the final relocations.
   private long writeCalls(
+    long loopCount,
     StructuredModule unit,
     BoundSource bound,
     StructuredFramePlan frames,
@@ -55,7 +56,7 @@ classical class StructuredEmission {
       statements,
       frames.products,
       directRows,
-      bound.loops,
+      loopCount,
       resolvedLoops,
       loopWindowRows,
       callInstructions,
@@ -312,6 +313,7 @@ classical class StructuredEmission {
     bytes callCode = allocateBytes(arena, 262144);
 
     long preliminaryTypes = writeCalls(
+      /* loopCount= */ 0,
       unit,
       bound,
       frames,
@@ -366,6 +368,7 @@ classical class StructuredEmission {
     );
 
     long callTypesUsed = writeCalls(
+      bound.loops,
       unit,
       bound,
       frames,

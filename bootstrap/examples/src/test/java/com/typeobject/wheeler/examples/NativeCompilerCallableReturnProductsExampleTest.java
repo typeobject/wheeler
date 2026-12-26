@@ -38,7 +38,45 @@ final class NativeCompilerCallableReturnProductsExampleTest {
     assertEquals(73, machine.global("codeStart"));
   }
 
+  @Test
+  void checksTheCompletePrefixBeforeAddingTheReturn() throws Exception {
+    for (String change : new String[] {
+        "set(windows, 258, 9223372036854775807);",
+        "set(windows, 514, 9223372036854775807);",
+        "set(windows, 514, 262104);", "set(windows, 258, 32764);",
+        "set(callArgumentCounts, 0, 65);", "set(calls, 256, -1);",
+        "set(statements, 1, 2);", "set(loops, 2, 2);"
+    }) {
+      var machine = new VirtualMachine(program(change), new byte[0]);
+      machine.run();
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(0, machine.global("returnCount"), change);
+      assertEquals(71, machine.global("required"), change);
+      assertEquals(72, machine.global("instructionStart"), change);
+      assertEquals(73, machine.global("codeStart"), change);
+    }
+  }
+
+  @Test
+  void placesTheReturnInTheLastCompleteCodeWindowAndRewinds() throws Exception {
+    var machine = new VirtualMachine(program("set(windows, 514, 262096);"), new byte[0]);
+    var before = machine.snapshot();
+    machine.run();
+    assertEquals(1, machine.global("valid"));
+    assertEquals(262136, machine.global("codeStart"));
+
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(before, machine.snapshot());
+  }
+
   private static Program program(boolean malformed) throws Exception {
+    return program(malformed ? "set(directs, 0, 3);" : "");
+  }
+
+  private static Program program(String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_return_products"));
@@ -72,7 +110,7 @@ final class NativeCompilerCallableReturnProductsExampleTest {
             set(statements, 0, 1);
             set(statements, 1, 0);
             set(statements, 2, 0);
-            set(directs, 0, MALFORMED_STATEMENT);
+            set(directs, 0, 0);
             set(directs, 8192, 2);
             set(directs, 16384, 16);
             set(directs, 1, 1);
@@ -95,6 +133,7 @@ final class NativeCompilerCallableReturnProductsExampleTest {
             set(returns, 0, 71);
             set(returns, 64, 72);
             set(returns, 128, 73);
+            %s
             CallableReturnPlan plan = materializeCallableReturnProducts(
               /* callableCount= */ 2,
               resultTypes,
@@ -131,7 +170,7 @@ final class NativeCompilerCallableReturnProductsExampleTest {
             drop(products);
           }
         }
-        """.replace("MALFORMED_STATEMENT", malformed ? "3" : "0"));
+        """.formatted(change));
     return new WheelerCompiler().compileModuleFiles(sources, "example.callable_return_products");
   }
 }
