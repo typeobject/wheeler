@@ -29,7 +29,7 @@ final class NativeCompilerPhysicalLoopBodyExampleTest {
   @Test
   void rejectsMissingAndOutOfFrameSlotsBeforePublishingEitherTable() throws Exception {
     Program program = program();
-    for (int change = 1; change <= 9; change++) {
+    for (int change = 1; change <= 10; change++) {
       var machine = run(program, change);
       assertEquals(0, machine.global("valid"), "change " + change);
       assertEquals(77, machine.global("bodyBase"));
@@ -133,6 +133,10 @@ final class NativeCompilerPhysicalLoopBodyExampleTest {
             if (change == 7) { set(bodies, 16385, 0x200000102); }
             if (change == 8) { set(guards, 0, -1); }
             if (change == 9) { set(values, 4, 0); }
+            if (change == 10) {
+              set(guards, 4096, 4);
+              set(guards, 12288, 2);
+            }
 
             PhysicalLoopBodyPlan plan = materializePhysicalLoopBodyProducts(
               4, statements, 6, values, positions, starts, 3, bodies, 1, guards

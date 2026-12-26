@@ -42,6 +42,21 @@ final class NativeCompilerRetainedAritySourceProductExampleTest {
   }
 
   @Test
+  void readsTheResultOfAWideLoopCallBeforeTheNextUpdate() throws Exception {
+    // The result occupies the last slot of the call. Reserving the call
+    // again from that slot would put the next statement past local 255.
+    assertLocal(64, "long", """
+        long index = 0;
+        while (index < 1) limit 1 {
+          long result = CALL;
+          assert(result < p0);
+          index += 1;
+        }
+        return p0;
+        """);
+  }
+
+  @Test
   void comparesImportedBodiesStubsAndRelocationsThroughTheLastArgument() throws Exception {
     for (int arity : new int[] {9, 55, 64}) {
       for (String target : List.of("remote", "dep.alpha::remote")) {

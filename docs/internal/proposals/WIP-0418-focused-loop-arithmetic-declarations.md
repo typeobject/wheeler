@@ -36,9 +36,7 @@ forms must reject rather than fall back silently.
 - `BODY_LONG_MUL_LITERAL_BASE = 35328`.
 - `BODY_LONG_ADD_LOCAL_BASE = 35584`.
 
-`ArithmeticLoopDeclarations.w` owns source recognition and logical operands. It accepts only `RESULT_RELATION_BINARY` with `LOCAL_MUL`, or `RESULT_RELATION_BINARY_SOURCES` with `LOCAL_ADD`. A multiplication with a local right operand and an addition with a literal right operand are recognized as unsupported forms and fail closed. They cannot fall through to copy lowering.
-
-`DirectLoopBodyProducts.w` delegates arithmetic recognition to that focused owner. WIP-0427 also requires the token after a scalar local or literal fallback to be the statement semicolon. Operators outside the focused owner therefore fail instead of entering copy or constant lowering.
+`DirectLoopBodyProducts.w` parses the initializer through the statement semicolon. `LoopScalarRelations.w` checks both operands and selects `LOCAL_MUL` for a local times a literal or `LOCAL_ADD` for two locals. A multiplication with a local right operand and an addition with a literal right operand fail before copy lowering. The same end check covers the WIP-0427 local and literal forms.
 
 `LoopArithmeticInstructionEncoding.w` owns measurement and bytes. Each declaration emits:
 

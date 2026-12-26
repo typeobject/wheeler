@@ -164,7 +164,7 @@ classical class LoopLocalTypeProducts {
 
     long kind = guards[NESTED_KIND_ROW + guard];
     long count = 3;
-    if (kind == 3) {
+    if (kind == CONDITION_BOOLEAN) {
       count = 1;
     }
 
@@ -175,7 +175,7 @@ classical class LoopLocalTypeProducts {
 
     if (count == 3) {
       long operand = TYPE_SIGNED;
-      if (kind == 4) {
+      if (kind == CONDITION_BOOLEAN_LITERAL) {
         operand = TYPE_BOOLEAN;
       }
 

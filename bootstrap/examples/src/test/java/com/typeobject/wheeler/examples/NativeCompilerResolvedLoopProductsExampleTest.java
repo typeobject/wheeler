@@ -97,6 +97,29 @@ final class NativeCompilerResolvedLoopProductsExampleTest {
   }
 
   @Test
+  void checksTheWholeConditionBeforePublishingEitherLoop() throws Exception {
+    for (Mutation mutation : new Mutation[] {
+        Mutation.WIDE_OPERAND, Mutation.INDIRECT_OPERAND, Mutation.CROSSED_CONDITION,
+        Mutation.WRONG_ORDER, Mutation.BAD_FRAME, Mutation.FUTURE_DEFINITION
+    }) {
+      VirtualMachine machine = new VirtualMachine(
+          program(SOURCE, mutation), SOURCE.getBytes(StandardCharsets.UTF_8), 1);
+      machine.run();
+      assertUnpublished(machine);
+    }
+  }
+
+  @Test
+  void acceptsTheLastLocalAndTheLargestNamedLimit() throws Exception {
+    VirtualMachine machine = new VirtualMachine(
+        program(SOURCE, Mutation.EXACT), SOURCE.getBytes(StandardCharsets.UTF_8), 1);
+    machine.run();
+    assertEquals(1, machine.global("valid"));
+    assertEquals(255, machine.global("secondRightOperand"));
+    assertEquals(16_777_216, machine.global("secondLimit"));
+  }
+
+  @Test
   void rejectsInvalidNamedLimitProductsWithoutPublishingRows() throws Exception {
     for (Mutation mutation : new Mutation[] {
         Mutation.MISSING_LIMIT,
@@ -142,7 +165,11 @@ final class NativeCompilerResolvedLoopProductsExampleTest {
       default -> 16;
     };
     int symbolType = mutation == Mutation.WRONG_LIMIT_TYPE ? 2 : 1;
-    int symbolValue = mutation == Mutation.EXCESSIVE_LIMIT ? 16_777_217 : 3;
+    int symbolValue = switch (mutation) {
+      case EXACT -> 16_777_216;
+      case EXCESSIVE_LIMIT -> 16_777_217;
+      default -> 3;
+    };
     int symbolResolved = mutation == Mutation.UNRESOLVED_LIMIT ? 0 : 1;
     int symbolCount = switch (mutation) {
       case MISSING_LIMIT -> 0;
@@ -155,6 +182,19 @@ final class NativeCompilerResolvedLoopProductsExampleTest {
             + "set(values, 3072, values[3073]);\n"
             + "set(values, 4096, values[4097]);"
         : "";
+
+    // Corrupt the second header after the structural pass. The first
+    // condition and all sentinel cells must survive late rejection.
+    String headerMutation = switch (mutation) {
+      case WIDE_OPERAND -> "set(sourceConditions, 513, 9223372036854775807);";
+      case INDIRECT_OPERAND -> "set(sourceConditions, 1025, 7);";
+      case CROSSED_CONDITION -> "set(sourceLoops, 769, 0);";
+      case WRONG_ORDER -> "set(sourceConditions, 1281, 0);";
+      case BAD_FRAME -> "set(values, 3073, 256);";
+      case EXACT -> "set(values, 3073, 255);";
+      case FUTURE_DEFINITION -> "set(values, 4097, 12);";
+      default -> "";
+    };
 
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
@@ -285,6 +325,7 @@ final class NativeCompilerResolvedLoopProductsExampleTest {
               sourceLoops
             );
             assert(loopPlan.valid);
+            %s
             ResolvedLoopProductPlan resolvedPlan = materializeResolvedLoopProducts(
               input,
               symbolNames,
@@ -372,6 +413,7 @@ final class NativeCompilerResolvedLoopProductsExampleTest {
             mutation == Mutation.DUPLICATE_WRONG_TYPE ? 2 : 1,
             mutation == Mutation.DUPLICATE_UNRESOLVED ? 0 : 1,
             valueMutation,
+            headerMutation,
             symbolCount));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.resolved_loop_products");
@@ -379,6 +421,13 @@ final class NativeCompilerResolvedLoopProductsExampleTest {
 
   private enum Mutation {
     NONE,
+    EXACT,
+    WIDE_OPERAND,
+    INDIRECT_OPERAND,
+    CROSSED_CONDITION,
+    WRONG_ORDER,
+    BAD_FRAME,
+    FUTURE_DEFINITION,
     DUPLICATE_VALUE,
     MISSING_LIMIT,
     WRONG_LIMIT_TYPE,

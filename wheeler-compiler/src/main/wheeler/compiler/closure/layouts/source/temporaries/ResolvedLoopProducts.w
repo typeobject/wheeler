@@ -1,51 +1,27 @@
-//! Resolves structural loop conditions to source-independent local products.
+//! Binds each loop header to its callable frame and module constants.
 
 module wheeler.compiler.closure.resolved_loop_products;
 
+import wheeler.compiler.closure.loop_body_layouts;
+import wheeler.compiler.closure.loop_body_values;
+import wheeler.compiler.closure.loop_scalar_relations;
+import wheeler.compiler.closure.source_loop_products;
+import wheeler.compiler.closure.source_statement_products;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
+import wheeler.compiler.module_linker;
 import wheeler.compiler.source_identifier_ranges;
 import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
-import wheeler.lexer.scanner;
 
 classical class ResolvedLoopProducts {
-  private const long CONDITION_COUNT_LIMIT = 256;
-  private const long CONDITION_ROWS = 1536;
-  private const long CONDITION_LEFT_KIND_ROW = 256;
-  private const long CONDITION_LEFT_OPERAND_ROW = 512;
-  private const long CONDITION_RIGHT_KIND_ROW = 768;
-  private const long CONDITION_RIGHT_OPERAND_ROW = 1024;
-  private const long CONDITION_TYPE_ROW = 1280;
-  private const long DOCUMENTATION_TOKEN_KIND = 5;
-  private const long LINE_COMMENT_TOKEN_KIND = 4;
-  private const long LOOP_COUNT_LIMIT = 256;
-  private const long LOOP_ROWS = 2304;
-  private const long LOOP_CONDITION_ROW = 768;
-  private const long LOOP_LIMIT_START_ROW = 1024;
-  private const long LOOP_LIMIT_LENGTH_ROW = 1280;
-  private const long LOOP_RESOLVED_LIMIT_ROW = 1024;
-  private const long LOOP_FIRST_BODY_STATEMENT_ROW = 1536;
-  private const long LOOP_BODY_STATEMENT_COUNT_ROW = 1792;
-  private const long LOOP_DEPTH_ROW = 2048;
-  private const long LOOP_PARENT_BLOCK_ROW = 256;
-  private const long LOOP_STATEMENT_ORDINAL_ROW = 512;
-  private const long OPERAND_LITERAL = 0;
-  private const long OPERAND_LOCAL = 1;
-  private const long RESOLUTION_ARENA_BYTES = 155648;
-  private const long SOURCE_CONDITION_LEFT_START_ROW = 256;
-  private const long SOURCE_CONDITION_LEFT_LENGTH_ROW = 512;
-  private const long SOURCE_CONDITION_RIGHT_START_ROW = 768;
-  private const long SOURCE_CONDITION_RIGHT_LENGTH_ROW = 1024;
-  private const long VALUE_COUNT_LIMIT = 1024;
-  private const long SYMBOL_COUNT_LIMIT = 16384;
-  private const long VALUE_DEFINITION_ORDINAL_ROW = 4096;
-  private const long VALUE_LOCAL_ROW = 3072;
-  private const long VALUE_NAME_LENGTH_ROW = 2048;
-  private const long VALUE_NAME_START_ROW = 1024;
-  private const long VALUE_ROWS = 7168;
+  private const long LOOPS = 256;
+  private const long CONDITIONS = 6 * LOOPS;
+  private const long HEADERS = 9 * LOOPS;
+  private const long SYMBOLS = 16384;
+  private const long STAGING_BYTES = 8 * (3 * MAX_COMPILER_TOKENS + LOOPS + CONDITIONS + HEADERS);
 
-  /// Reports one completely resolved structural loop product.
+  /// On failure neither table changes. A scan failure has no loop index.
   public record ResolvedLoopProductPlan(
     long conditionCount,
     long loopCount,
@@ -53,271 +29,395 @@ classical class ResolvedLoopProducts {
     boolean valid
   ) {}
 
-  private record ResolvedOperand(long kind, long operand, boolean valid) {}
+  private record Inputs(long moduleOwner, long loops, long values, long symbols) {}
 
-  private record ResolvedLimit(long value, boolean valid) {}
-
-  private boolean sameRange(
-    borrow utf8 source,
-    long leftStart,
-    long leftLength,
-    long rightStart,
-    long rightLength
+  private void requireInputs(
+    Inputs inputs,
+    borrow mut words conditions,
+    borrow mut words loops,
+    borrow mut words values,
+    borrow mut words owners,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words types,
+    borrow mut words constants,
+    borrow mut words resolved,
+    borrow mut words conditionRows,
+    borrow mut words loopRows
   ) {
-    if (leftLength != rightLength) {
-      return false;
-    }
-
-    long offset = 0;
-    while (offset < leftLength) limit 256 {
-      if (
-        utf8Scalar(source, leftStart + offset) != utf8Scalar(source, rightStart + offset)
-      ) {
-        return false;
-      }
-
-      offset += 1;
-    }
-
-    return true;
+    assert(-1 < inputs.moduleOwner);
+    assert(inputs.moduleOwner < 512);
+    assert(-1 < inputs.loops);
+    assert(inputs.loops < LOOPS + 1);
+    assert(bufferLength(conditions) == CONDITIONS);
+    assert(bufferLength(loops) == HEADERS);
+    assert(-1 < inputs.values);
+    assert(inputs.values < LOOP_VALUE_COUNT_LIMIT + 1);
+    assert(bufferLength(values) == LOOP_VALUE_ROWS);
+    assert(-1 < inputs.symbols);
+    assert(inputs.symbols < SYMBOLS + 1);
+    assert(bufferLength(owners) == SYMBOLS);
+    assert(bufferLength(starts) == SYMBOLS);
+    assert(bufferLength(lengths) == SYMBOLS);
+    assert(bufferLength(types) == SYMBOLS);
+    assert(bufferLength(constants) == SYMBOLS);
+    assert(bufferLength(resolved) == SYMBOLS);
+    assert(bufferLength(conditionRows) == CONDITIONS);
+    assert(bufferLength(loopRows) == HEADERS);
   }
 
-  private long tokenAtRange(
-    long start,
-    long length,
-    long tokenCount,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths
+  // The token identifies the limit in the source. Constant names can
+  // live in a different archive, so compare the two byte windows here.
+  private long limitValue(
+    Inputs inputs,
+    long row,
+    borrow mut words loops,
+    borrow utf8 source,
+    long tokens,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow byteview names,
+    borrow mut words owners,
+    borrow mut words offsets,
+    borrow mut words sizes,
+    borrow mut words types,
+    borrow mut words constants,
+    borrow mut words resolved
   ) {
-    long selected = -1;
-    long matches = 0;
-    long token = 0;
-    while (token < tokenCount) limit MAX_COMPILER_TOKENS {
-      if (tokenStarts[token] == start) {
-        long end = tokenStarts[token] + tokenLengths[token];
-        if (end == start + length) {
-          selected = token;
-          matches += 1;
-        }
-      }
-
-      token += 1;
-    }
-
-    if (matches != 1) {
+    long start = loops[4 * LOOPS + row];
+    long length = loops[5 * LOOPS + row];
+    long token = tokenAtStart(start, tokens, starts);
+    if (token < 0) {
       return -1;
     }
 
-    return selected;
-  }
-
-  private ResolvedLimit resolveLimit(
-    borrow utf8 source,
-    long start,
-    long length,
-    borrow byteview symbolNames,
-    long moduleOwner,
-    long tokenCount,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long symbolCount,
-    borrow mut words symbolOwners,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words symbolTypes,
-    borrow mut words symbolValues,
-    borrow mut words symbolResolved
-  ) {
-    long token = tokenAtRange(start, length, tokenCount, tokenStarts, tokenLengths);
-    if (token < 0) {
-      return new ResolvedLimit(0, false);
+    if (lengths[token] != length) {
+      return -1;
     }
 
-    if (tokenKinds[token] != 1) {
-      if (signedNumberWidth(source, tokenKinds, tokenStarts, token) != 1) {
-        return new ResolvedLimit(0, false);
+    if (kinds[token] == 2) {
+      if (signedNumberValid(source, starts, lengths, token) == false) {
+        return -1;
       }
 
-      if (signedNumberValid(source, tokenStarts, tokenLengths, token) == false) {
-        return new ResolvedLimit(0, false);
-      }
+      return parsedSignedNumber(source, starts, lengths, token);
+    }
 
-      long literal = parsedSignedNumber(source, tokenStarts, tokenLengths, token);
-      if (literal < 1) {
-        return new ResolvedLimit(0, false);
-      }
-
-      if (16777216 < literal) {
-        return new ResolvedLimit(0, false);
-      }
-
-      return new ResolvedLimit(literal, true);
+    if (kinds[token] != 1) {
+      return -1;
     }
 
     long selected = -1;
-    long matches = 0;
-    boolean valid = true;
     long symbol = 0;
-    while (symbol < symbolCount) limit SYMBOL_COUNT_LIMIT {
-      if (symbolOwners[symbol] == moduleOwner) {
+    while (symbol < inputs.symbols) limit SYMBOLS {
+      if (owners[symbol] == inputs.moduleOwner) {
         if (
           matchesSourceIdentifier(
             source,
             start,
             length,
-            symbolNames,
-            symbolStarts[symbol],
-            symbolLengths[symbol]
+            names,
+            offsets[symbol],
+            sizes[symbol]
           )
         ) {
-          selected = symbolValues[symbol];
-          matches += 1;
-          if (symbolTypes[symbol] != TYPE_SIGNED) {
-            valid = false;
+          if (-1 < selected) {
+            return -1;
           }
 
-          if (symbolResolved[symbol] != 1) {
-            valid = false;
+          if (types[symbol] != TYPE_SIGNED) {
+            return -1;
           }
+
+          if (resolved[symbol] != 1) {
+            return -1;
+          }
+
+          selected = symbol;
         }
       }
 
       symbol += 1;
     }
 
-    if (valid == false) {
-      return new ResolvedLimit(0, false);
+    if (selected < 0) {
+      return -1;
     }
 
-    if (matches != 1) {
-      return new ResolvedLimit(0, false);
-    }
-
-    if (selected < 1) {
-      return new ResolvedLimit(0, false);
-    }
-
-    if (16777216 < selected) {
-      return new ResolvedLimit(0, false);
-    }
-
-    return new ResolvedLimit(selected, true);
+    return constants[selected];
   }
 
-  private boolean signedValue(
+  // Use the structural parser's operand boundary. In particular a
+  // minus sign by itself or a name with trailing bytes is never a value.
+  private LoopScalar operand(
+    LoopScope scope,
+    long first,
+    borrow mut words conditions,
     borrow utf8 source,
-    long nameStart,
-    long nameLength,
-    long tokenCount,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words values
   ) {
-    long nameToken = tokenAtRange(nameStart, nameLength, tokenCount, tokenStarts, tokenLengths);
-    if (nameToken < 1) {
+    LoopScalar invalid = new LoopScalar(-1, 0, 0);
+    long start = conditions[first];
+    long size = conditions[first + LOOPS];
+    long token = tokenAtStart(start, scope.tokens, starts);
+    long end = loopOperandEnd(source, kinds, starts, lengths, token, scope.tokens);
+    if (end < 0) {
+      return invalid;
+    }
+
+    if (starts[end] + lengths[end] - start != size) {
+      return invalid;
+    }
+
+    if (kinds[token] == 1) {
+      return loopScalarAt(scope, token, source, values, starts, lengths);
+    }
+
+    long literal = parsedSignedNumber(source, starts, lengths, token);
+    return new LoopScalar(TOKEN_LONG, LOOP_LITERAL, literal);
+  }
+
+  private boolean bindCondition(
+    LoopScope scope,
+    long row,
+    borrow mut words conditions,
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words values,
+    borrow mut words output
+  ) {
+    LoopScalar left = operand(
+      scope,
+      LOOPS + row,
+      conditions,
+      source,
+      kinds,
+      starts,
+      lengths,
+      values
+    );
+    if (left.type != TOKEN_LONG) {
       return false;
     }
 
-    return sourceTokenCode(source, tokenStarts, tokenLengths, nameToken - 1) == TOKEN_LONG;
-  }
-
-  private ResolvedOperand resolveOperand(
-    borrow utf8 source,
-    long start,
-    long length,
-    long owner,
-    long statementOrdinal,
-    long tokenCount,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long valueCount,
-    borrow mut words valueRows
-  ) {
-    long token = 0;
-    long tokenMatches = 0;
-    long selectedToken = -1;
-    while (token < tokenCount) limit MAX_COMPILER_TOKENS {
-      if (tokenStarts[token] == start) {
-        long endToken = token;
-        long end = tokenStarts[token] + tokenLengths[token];
-        while (end < start + length) limit 2 {
-          endToken += 1;
-          end = tokenStarts[endToken] + tokenLengths[endToken];
-        }
-
-        if (end == start + length) {
-          selectedToken = token;
-          tokenMatches += 1;
-        }
-      }
-
-      token += 1;
-    }
-
-    if (tokenMatches != 1) {
-      return new ResolvedOperand(0, 0, false);
-    }
-
-    if (tokenKinds[selectedToken] == 1) {
-      long selectedValue = -1;
-      long valueMatches = 0;
-      long value = 0;
-      while (value < valueCount) limit VALUE_COUNT_LIMIT {
-        if (valueRows[value] == owner) {
-          long definitionOrdinal = valueRows[VALUE_DEFINITION_ORDINAL_ROW + value];
-          if (definitionOrdinal < statementOrdinal + 1) {
-            long nameStart = valueRows[VALUE_NAME_START_ROW + value];
-            long nameLength = valueRows[VALUE_NAME_LENGTH_ROW + value];
-            if (sameRange(source, start, length, nameStart, nameLength)) {
-              if (
-                signedValue(
-                  source,
-                  nameStart,
-                  nameLength,
-                  tokenCount,
-                  tokenStarts,
-                  tokenLengths
-                )
-              ) {
-                selectedValue = value;
-                valueMatches += 1;
-              }
-            }
-          }
-        }
-
-        value += 1;
-      }
-
-      if (valueMatches != 1) {
-        return new ResolvedOperand(0, 0, false);
-      }
-
-      return new ResolvedOperand(
-        OPERAND_LOCAL,
-        valueRows[VALUE_LOCAL_ROW + selectedValue],
-        true
-      );
-    }
-
-    long width = signedNumberWidth(source, tokenKinds, tokenStarts, selectedToken);
-    if (width < 1) {
-      return new ResolvedOperand(0, 0, false);
-    }
-
-    if (signedNumberValid(source, tokenStarts, tokenLengths, selectedToken) == false) {
-      return new ResolvedOperand(0, 0, false);
-    }
-
-    return new ResolvedOperand(
-      OPERAND_LITERAL,
-      parsedSignedNumber(source, tokenStarts, tokenLengths, selectedToken),
-      true
+    LoopScalar right = operand(
+      scope,
+      3 * LOOPS + row,
+      conditions,
+      source,
+      kinds,
+      starts,
+      lengths,
+      values
     );
+    if (right.type != TOKEN_LONG) {
+      return false;
+    }
+
+    // The reversed header has the single form `0 < local`. Preserve
+    // the original ordering even if the local happens to be slot zero.
+    long reversed = 0;
+    if (left.kind == LOOP_LITERAL) {
+      if (left.value != 0) {
+        return false;
+      }
+
+      if (right.kind != LOOP_LOCAL) {
+        return false;
+      }
+
+      reversed = 1;
+    }
+
+    if (conditions[5 * LOOPS + row] != reversed) {
+      return false;
+    }
+
+    set(output, row, scope.owner);
+    set(output, LOOPS + row, left.kind);
+    set(output, 2 * LOOPS + row, left.value);
+    set(output, 3 * LOOPS + row, right.kind);
+    set(output, 4 * LOOPS + row, right.value);
+    set(output, 5 * LOOPS + row, TYPE_SIGNED);
+    return true;
   }
 
-  /// Resolves signed loop operands and republishes source-independent loop rows atomically.
+  private boolean fits(long value, long capacity) {
+    if (value < 0) {
+      return false;
+    }
+
+    return value < capacity;
+  }
+
+  // The source and destination share the layout except for the two
+  // cells that held the limit's spelling. The second cell stays zero.
+  private long stageHeader(
+    long row,
+    long count,
+    borrow mut words conditions,
+    borrow mut words loops,
+    borrow mut words used,
+    borrow mut words output
+  ) {
+    long owner = loops[row];
+    long parent = loops[LOOPS + row];
+    long ordinal = loops[2 * LOOPS + row];
+    long condition = loops[3 * LOOPS + row];
+    if (fits(owner, 64) == false) {
+      return -1;
+    }
+
+    if (fits(parent, 1024) == false) {
+      return -1;
+    }
+
+    if (fits(ordinal, 4096) == false) {
+      return -1;
+    }
+
+    if (fits(condition, count) == false) {
+      return -1;
+    }
+
+    if (used[condition] != 0) {
+      return -1;
+    }
+
+    if (conditions[condition] != owner) {
+      return -1;
+    }
+
+    long first = loops[6 * LOOPS + row];
+    long size = loops[7 * LOOPS + row];
+    long depth = loops[8 * LOOPS + row];
+    if (fits(first, 4096) == false) {
+      return -1;
+    }
+
+    if (fits(size, 65) == false) {
+      return -1;
+    }
+
+    if (4096 - first < size) {
+      return -1;
+    }
+
+    if (depth < 1) {
+      return -1;
+    }
+
+    if (4 < depth) {
+      return -1;
+    }
+
+    set(used, condition, 1);
+    set(output, row, owner);
+    set(output, LOOPS + row, parent);
+    set(output, 2 * LOOPS + row, ordinal);
+    set(output, 3 * LOOPS + row, condition);
+    set(output, 6 * LOOPS + row, first);
+    set(output, 7 * LOOPS + row, size);
+    set(output, 8 * LOOPS + row, depth);
+    return condition;
+  }
+
+  private ResolvedLoopProductPlan collect(
+    Inputs inputs,
+    borrow utf8 source,
+    borrow byteview names,
+    borrow mut words conditions,
+    borrow mut words loops,
+    borrow mut words values,
+    borrow mut words owners,
+    borrow mut words offsets,
+    borrow mut words sizes,
+    borrow mut words types,
+    borrow mut words constants,
+    borrow mut words resolved,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words used,
+    borrow mut words conditionRows,
+    borrow mut words loopRows
+  ) {
+    long tokens = scanSemanticTokens(source, kinds, starts, lengths);
+    if (tokens < 0) {
+      return new ResolvedLoopProductPlan(0, 0, -1, false);
+    }
+
+    // Each of N loops claims a different condition in the N-row
+    // prefix. A successful walk therefore covers every condition once.
+    long row = 0;
+    while (row < inputs.loops) limit LOOPS {
+      long condition = stageHeader(row, inputs.loops, conditions, loops, used, loopRows);
+      if (condition < 0) {
+        return new ResolvedLoopProductPlan(0, 0, row, false);
+      }
+
+      long bound = limitValue(
+        inputs,
+        row,
+        loops,
+        source,
+        tokens,
+        kinds,
+        starts,
+        lengths,
+        names,
+        owners,
+        offsets,
+        sizes,
+        types,
+        constants,
+        resolved
+      );
+      if (bound < 1) {
+        return new ResolvedLoopProductPlan(0, 0, row, false);
+      }
+
+      if (MAX_LOOP_LIMIT < bound) {
+        return new ResolvedLoopProductPlan(0, 0, row, false);
+      }
+
+      set(loopRows, 4 * LOOPS + row, bound);
+      LoopScope scope = new LoopScope(
+        loops[row],
+        loops[2 * LOOPS + row],
+        inputs.values,
+        tokens
+      );
+      if (
+        bindCondition(
+          scope,
+          condition,
+          conditions,
+          source,
+          kinds,
+          starts,
+          lengths,
+          values,
+          conditionRows
+        ) == false
+      ) {
+        return new ResolvedLoopProductPlan(0, 0, row, false);
+      }
+
+      row += 1;
+    }
+
+    return new ResolvedLoopProductPlan(row, row, -1, true);
+  }
+
+  /// Publish the two source-independent tables together. A bad limit
+  /// or operand leaves even the first condition in caller storage intact.
   public ResolvedLoopProductPlan materializeResolvedLoopProducts(
     borrow utf8 source,
     borrow byteview symbolNames,
@@ -337,306 +437,61 @@ classical class ResolvedLoopProducts {
     borrow mut words resolvedConditionRows,
     borrow mut words resolvedLoopRows
   ) {
-    assert(-1 < moduleOwner);
-    assert(moduleOwner < 512);
-    assert(-1 < loopCount);
-    assert(loopCount < LOOP_COUNT_LIMIT + 1);
-    assert(bufferLength(sourceConditionRows) == CONDITION_ROWS);
-    assert(bufferLength(sourceLoopRows) == LOOP_ROWS);
-    assert(-1 < valueCount);
-    assert(valueCount < VALUE_COUNT_LIMIT + 1);
-    assert(bufferLength(valueRows) == VALUE_ROWS);
-    assert(-1 < symbolCount);
-    assert(symbolCount < SYMBOL_COUNT_LIMIT + 1);
-    assert(bufferLength(symbolOwners) == SYMBOL_COUNT_LIMIT);
-    assert(bufferLength(symbolStarts) == SYMBOL_COUNT_LIMIT);
-    assert(bufferLength(symbolLengths) == SYMBOL_COUNT_LIMIT);
-    assert(bufferLength(symbolTypes) == SYMBOL_COUNT_LIMIT);
-    assert(bufferLength(symbolValues) == SYMBOL_COUNT_LIMIT);
-    assert(bufferLength(symbolResolved) == SYMBOL_COUNT_LIMIT);
-    assert(bufferLength(resolvedConditionRows) == CONDITION_ROWS);
-    assert(bufferLength(resolvedLoopRows) == LOOP_ROWS);
+    Inputs inputs = new Inputs(moduleOwner, loopCount, valueCount, symbolCount);
+    requireInputs(
+      inputs,
+      sourceConditionRows,
+      sourceLoopRows,
+      valueRows,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      resolvedConditionRows,
+      resolvedLoopRows
+    );
 
-    region staging = new region(/* bytes= */ RESOLUTION_ARENA_BYTES, /* allocations= */ 6);
-    words tokenKinds = allocate(staging, MAX_COMPILER_TOKENS);
-    words tokenStarts = allocate(staging, MAX_COMPILER_TOKENS);
-    words tokenLengths = allocate(staging, MAX_COMPILER_TOKENS);
-    words conditionUses = allocate(staging, CONDITION_COUNT_LIMIT);
-    words stagedConditions = allocate(staging, CONDITION_ROWS);
-    words stagedLoops = allocate(staging, LOOP_ROWS);
-    boolean valid = true;
-    long tokenCount = 0;
-    ScanResult scanned = scan(source, tokenKinds, tokenStarts, tokenLengths);
-    match (scanned) {
-      case ScanResult.Error(ScanDiagnostic diagnostic) {
-        valid = false;
-        tokenCount = diagnostic.offset - diagnostic.offset;
-      }
-      case ScanResult.Value(long scannedCount) {
-        tokenCount = scannedCount;
-      }
+    region scratch = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 6);
+    words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
+    words starts = allocate(scratch, MAX_COMPILER_TOKENS);
+    words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
+    words used = allocate(scratch, LOOPS);
+    words conditions = allocate(scratch, CONDITIONS);
+    words loops = allocate(scratch, HEADERS);
+    ResolvedLoopProductPlan plan = collect(
+      inputs,
+      source,
+      symbolNames,
+      sourceConditionRows,
+      sourceLoopRows,
+      valueRows,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths,
+      symbolTypes,
+      symbolValues,
+      symbolResolved,
+      kinds,
+      starts,
+      lengths,
+      used,
+      conditions,
+      loops
+    );
+    if (plan.valid) {
+      publishStatementRows(conditions, resolvedConditionRows, LOOPS, loopCount);
+      publishStatementRows(loops, resolvedLoopRows, LOOPS, loopCount);
     }
 
-    long readToken = 0;
-    long semanticCount = 0;
-    while (readToken < tokenCount) limit MAX_COMPILER_TOKENS {
-      long kind = tokenKinds[readToken];
-      if (kind != LINE_COMMENT_TOKEN_KIND) {
-        if (kind != DOCUMENTATION_TOKEN_KIND) {
-          set(tokenKinds, semanticCount, kind);
-          set(tokenStarts, semanticCount, tokenStarts[readToken]);
-          set(tokenLengths, semanticCount, tokenLengths[readToken]);
-          semanticCount += 1;
-        }
-      }
-
-      readToken += 1;
-    }
-
-    long failureLoop = -1;
-    long loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      long owner = sourceLoopRows[loop];
-      long parentBlock = sourceLoopRows[LOOP_PARENT_BLOCK_ROW + loop];
-      long statementOrdinal = sourceLoopRows[LOOP_STATEMENT_ORDINAL_ROW + loop];
-      long condition = sourceLoopRows[LOOP_CONDITION_ROW + loop];
-      long limitStart = sourceLoopRows[LOOP_LIMIT_START_ROW + loop];
-      long limitLength = sourceLoopRows[LOOP_LIMIT_LENGTH_ROW + loop];
-      long firstBodyStatement = sourceLoopRows[LOOP_FIRST_BODY_STATEMENT_ROW + loop];
-      long bodyStatementCount = sourceLoopRows[LOOP_BODY_STATEMENT_COUNT_ROW + loop];
-      long depth = sourceLoopRows[LOOP_DEPTH_ROW + loop];
-      boolean loopValid = true;
-      if (owner < 0) {
-        loopValid = false;
-      }
-
-      if (63 < owner) {
-        loopValid = false;
-      }
-
-      if (parentBlock < 0) {
-        loopValid = false;
-      }
-
-      if (1023 < parentBlock) {
-        loopValid = false;
-      }
-
-      if (statementOrdinal < 0) {
-        loopValid = false;
-      }
-
-      if (condition < 0) {
-        loopValid = false;
-      } else {
-        if (loopCount - 1 < condition) {
-          loopValid = false;
-        } else {
-          if (conditionUses[condition] != 0) {
-            loopValid = false;
-          } else {
-            set(conditionUses, condition, 1);
-          }
-        }
-      }
-
-      if (limitStart < 0) {
-        loopValid = false;
-      }
-
-      if (limitLength < 1) {
-        loopValid = false;
-      }
-
-      if (firstBodyStatement < 0) {
-        loopValid = false;
-      }
-
-      if (4095 < firstBodyStatement) {
-        loopValid = false;
-      }
-
-      if (bodyStatementCount < 0) {
-        loopValid = false;
-      }
-
-      if (64 < bodyStatementCount) {
-        loopValid = false;
-      }
-
-      if (4096 - firstBodyStatement < bodyStatementCount) {
-        loopValid = false;
-      }
-
-      if (depth < 1) {
-        loopValid = false;
-      }
-
-      if (4 < depth) {
-        loopValid = false;
-      }
-
-      if (loopValid) {
-        if (sourceConditionRows[condition] != owner) {
-          loopValid = false;
-        }
-      }
-
-      ResolvedLimit limit = new ResolvedLimit(0, false);
-      ResolvedOperand left = new ResolvedOperand(0, 0, false);
-      ResolvedOperand right = new ResolvedOperand(0, 0, false);
-      if (loopValid) {
-        limit = resolveLimit(
-          source,
-          limitStart,
-          limitLength,
-          symbolNames,
-          moduleOwner,
-          semanticCount,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          symbolCount,
-          symbolOwners,
-          symbolStarts,
-          symbolLengths,
-          symbolTypes,
-          symbolValues,
-          symbolResolved
-        );
-        if (limit.valid == false) {
-          loopValid = false;
-        }
-      }
-
-      if (loopValid) {
-        left = resolveOperand(
-          source,
-          sourceConditionRows[SOURCE_CONDITION_LEFT_START_ROW + condition],
-          sourceConditionRows[SOURCE_CONDITION_LEFT_LENGTH_ROW + condition],
-          owner,
-          statementOrdinal,
-          semanticCount,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          valueCount,
-          valueRows
-        );
-        right = resolveOperand(
-          source,
-          sourceConditionRows[SOURCE_CONDITION_RIGHT_START_ROW + condition],
-          sourceConditionRows[SOURCE_CONDITION_RIGHT_LENGTH_ROW + condition],
-          owner,
-          statementOrdinal,
-          semanticCount,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          valueCount,
-          valueRows
-        );
-        if (left.valid == false) {
-          loopValid = false;
-        }
-
-        if (right.valid == false) {
-          loopValid = false;
-        }
-
-        if (left.kind == OPERAND_LITERAL) {
-          if (left.operand != 0) {
-            loopValid = false;
-          }
-
-          if (right.kind != OPERAND_LOCAL) {
-            loopValid = false;
-          }
-        } else {
-          if (left.kind != OPERAND_LOCAL) {
-            loopValid = false;
-          }
-        }
-      }
-
-      if (loopValid) {
-        set(stagedConditions, condition, owner);
-        set(stagedConditions, CONDITION_LEFT_KIND_ROW + condition, left.kind);
-        set(stagedConditions, CONDITION_LEFT_OPERAND_ROW + condition, left.operand);
-        set(stagedConditions, CONDITION_RIGHT_KIND_ROW + condition, right.kind);
-        set(stagedConditions, CONDITION_RIGHT_OPERAND_ROW + condition, right.operand);
-        set(stagedConditions, CONDITION_TYPE_ROW + condition, TYPE_SIGNED);
-        set(stagedLoops, loop, owner);
-        set(stagedLoops, LOOP_PARENT_BLOCK_ROW + loop, parentBlock);
-        set(stagedLoops, LOOP_STATEMENT_ORDINAL_ROW + loop, statementOrdinal);
-        set(stagedLoops, LOOP_CONDITION_ROW + loop, condition);
-        set(stagedLoops, LOOP_RESOLVED_LIMIT_ROW + loop, limit.value);
-        set(stagedLoops, LOOP_FIRST_BODY_STATEMENT_ROW + loop, firstBodyStatement);
-        set(stagedLoops, LOOP_BODY_STATEMENT_COUNT_ROW + loop, bodyStatementCount);
-        set(stagedLoops, LOOP_DEPTH_ROW + loop, depth);
-      } else {
-        if (failureLoop < 0) {
-          failureLoop = loop;
-        }
-
-        valid = false;
-      }
-
-      loop += 1;
-    }
-
-    long checkedCondition = 0;
-    while (checkedCondition < loopCount) limit CONDITION_COUNT_LIMIT {
-      if (conditionUses[checkedCondition] != 1) {
-        valid = false;
-      }
-
-      checkedCondition += 1;
-    }
-
-    if (valid) {
-      long column = 0;
-      while (column < 6) limit 6 {
-        long conditionRow = 0;
-        while (conditionRow < loopCount) limit LOOP_COUNT_LIMIT {
-          set(
-            resolvedConditionRows,
-            column * LOOP_COUNT_LIMIT + conditionRow,
-            stagedConditions[column * LOOP_COUNT_LIMIT + conditionRow]
-          );
-          conditionRow += 1;
-        }
-
-        column += 1;
-      }
-
-      column = 0;
-      while (column < 9) limit 9 {
-        long loopRow = 0;
-        while (loopRow < loopCount) limit LOOP_COUNT_LIMIT {
-          set(
-            resolvedLoopRows,
-            column * LOOP_COUNT_LIMIT + loopRow,
-            stagedLoops[column * LOOP_COUNT_LIMIT + loopRow]
-          );
-          loopRow += 1;
-        }
-
-        column += 1;
-      }
-    }
-
-    drop(stagedLoops);
-    drop(stagedConditions);
-    drop(conditionUses);
-    drop(tokenLengths);
-    drop(tokenStarts);
-    drop(tokenKinds);
-    drop(staging);
-    if (valid == false) {
-      return new ResolvedLoopProductPlan(0, 0, failureLoop, false);
-    }
-
-    return new ResolvedLoopProductPlan(loopCount, loopCount, -1, true);
+    drop(loops);
+    drop(conditions);
+    drop(used);
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+    drop(scratch);
+    return plan;
   }
 }

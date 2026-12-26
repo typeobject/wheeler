@@ -170,6 +170,18 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void bindsLoopStatementsWithinTheScannerAndFrameLimits() throws Exception {
+    String source = "compiler/closure/layouts/source/";
+    checkFrames(
+        source + "temporaries/LoopBodyValues.w",
+        source + "temporaries/ResolvedLoopBodyProducts.w",
+        source + "temporaries/ResolvedLoopProducts.w",
+        source + "loops/LoopNestedConditions.w",
+        "compiler/closure/products/source/DirectLoopBodyProducts.w",
+        "compiler/closure/products/source/loops/LoopScalarRelations.w");
+  }
+
+  @Test
   void keepsStructuredLoopWritersWithinTheScannerAndFrameLimits() throws Exception {
     String loops = "compiler/closure/layouts/source/loops/";
     checkFrames(

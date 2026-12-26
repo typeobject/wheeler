@@ -16,7 +16,8 @@ classical class SourceLoopProducts {
   private const long BLOCKS = 1024;
   private const long CALLABLES = 64;
   private const long LOOPS = 256;
-  private const long MAX_LOOP_LIMIT = 16777216;
+  /// Literal and named loop limits share the same upper bound.
+  public const long MAX_LOOP_LIMIT = 16777216;
   private const long STATEMENTS = 4096;
   private const long PER_BLOCK = 64;
   private const long CONDITIONS = 6 * LOOPS;
@@ -37,9 +38,9 @@ classical class SourceLoopProducts {
     return new SourceLoopProductPlan(0, 0, 0, false);
   }
 
-  // Each operand ends before the opening brace. A negative literal
-  // occupies two tokens, including any gap between the sign and digits.
-  private long operandEnd(
+  /// An operand ends before the caller's first unread token. A negative
+  /// literal spans both tokens, including the gap between sign and digits.
+  public long loopOperandEnd(
     borrow utf8 source,
     borrow mut words kinds,
     borrow mut words starts,
@@ -47,12 +48,22 @@ classical class SourceLoopProducts {
     long token,
     long open
   ) {
-    if (open < token + 1) {
+    if (token < 0) {
+      return -1;
+    }
+
+    if (open - 1 < token) {
       return -1;
     }
 
     if (kinds[token] == 1) {
       return token;
+    }
+
+    if (kinds[token] != 2) {
+      if (open - 2 < token) {
+        return -1;
+      }
     }
 
     long width = signedNumberWidth(source, kinds, starts, token);
@@ -103,7 +114,7 @@ classical class SourceLoopProducts {
     }
 
     long left = token + 2;
-    long leftEnd = operandEnd(source, kinds, starts, lengths, left, open);
+    long leftEnd = loopOperandEnd(source, kinds, starts, lengths, left, open);
     if (leftEnd < 0) {
       return invalid();
     }
@@ -115,7 +126,7 @@ classical class SourceLoopProducts {
     }
 
     long right = leftEnd + 2;
-    long rightEnd = operandEnd(source, kinds, starts, lengths, right, open);
+    long rightEnd = loopOperandEnd(source, kinds, starts, lengths, right, open);
     if (rightEnd < 0) {
       return invalid();
     }
@@ -135,7 +146,7 @@ classical class SourceLoopProducts {
     }
 
     long bound = rightEnd + 3;
-    if (operandEnd(source, kinds, starts, lengths, bound, open) != open - 1) {
+    if (loopOperandEnd(source, kinds, starts, lengths, bound, open) != open - 1) {
       return invalid();
     }
 

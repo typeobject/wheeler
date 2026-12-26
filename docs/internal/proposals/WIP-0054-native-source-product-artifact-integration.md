@@ -245,6 +245,9 @@ protects. Expansion needs measured evidence and a separate patch.
   calls and loops. Code placement and frame planning share the statement
   order. The serialized compiler matches stage 0 for taken and skipped guards
   after a loop. Each composition function fits the 256-local frame.
+- [x] The binary entry matches stage 0 for a loop with a negative initializer,
+  equality declaration, assertion, nested guard and update. Each resolver
+  checks the complete operand before it can publish a body row.
 - [x] Root assignments evaluate the right side into fresh temporaries before
   updating a parameter or an earlier local. Frame updates reuse the destination
   slot. The package entry matches stage 0 for signed and Boolean updates.

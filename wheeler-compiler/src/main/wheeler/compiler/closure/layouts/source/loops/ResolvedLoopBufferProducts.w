@@ -13,8 +13,6 @@ classical class ResolvedLoopBufferProducts {
   /// Reports one resolved direct buffer operation.
   public record ResolvedLoopBufferProduct(long opcode, long operand, boolean valid) {}
 
-  private record Window(long owner, long ordinal, long token, long tokens, long values) {}
-
   private ResolvedLoopBufferProduct invalid() {
     return new ResolvedLoopBufferProduct(0, 0, false);
   }
@@ -22,12 +20,12 @@ classical class ResolvedLoopBufferProducts {
   // The last operand can be a local, a read or a read with a summed
   // index. Check every separator before looking up any operand name.
   private long closing(
-    Window window,
+    LoopScope window,
+    long token,
     borrow utf8 source,
     borrow mut words kinds,
     borrow mut words starts
   ) {
-    long token = window.token;
     if (token < 0) {
       return -1;
     }
@@ -79,6 +77,10 @@ classical class ResolvedLoopBufferProducts {
       return -1;
     }
 
+    if (close + 2 != window.tokens) {
+      return -1;
+    }
+
     if (
       punctuationAt(source, kinds, starts, close + 1, PUNCTUATION_SEMICOLON) == false
     ) {
@@ -88,36 +90,9 @@ classical class ResolvedLoopBufferProducts {
     return close;
   }
 
-  private long localAt(
-    Window window,
-    long token,
-    borrow utf8 source,
-    borrow mut words values,
-    borrow mut words starts,
-    borrow mut words lengths
-  ) {
-    LoopBodyValue value = resolveLoopBodyValue(
-      source,
-      starts[token],
-      lengths[token],
-      window.owner,
-      window.ordinal,
-      window.values,
-      values
-    );
-    if (value.valid == false) {
-      return -1;
-    }
-
-    if (255 < value.local) {
-      return -1;
-    }
-
-    return value.local;
-  }
-
-  private LoopBufferOperand pair(
-    Window window,
+  /// Reads, writes and both halves of a copy bind the same owner and index pair.
+  public LoopBufferOperand loopBufferPair(
+    LoopScope window,
     long buffer,
     long index,
     borrow utf8 source,
@@ -125,8 +100,8 @@ classical class ResolvedLoopBufferProducts {
     borrow mut words starts,
     borrow mut words lengths
   ) {
-    long target = localAt(window, buffer, source, values, starts, lengths);
-    long slot = localAt(window, index, source, values, starts, lengths);
+    long target = loopLocalAt(window, buffer, source, values, starts, lengths);
+    long slot = loopLocalAt(window, index, source, values, starts, lengths);
     return resolveLoopBufferReadOperand(
       source,
       window.owner,
@@ -141,14 +116,14 @@ classical class ResolvedLoopBufferProducts {
   }
 
   private long signedAt(
-    Window window,
+    LoopScope window,
     long token,
     borrow utf8 source,
     borrow mut words values,
     borrow mut words starts,
     borrow mut words lengths
   ) {
-    long local = localAt(window, token, source, values, starts, lengths);
+    long local = loopLocalAt(window, token, source, values, starts, lengths);
     if (local < 0) {
       return -1;
     }
@@ -201,24 +176,20 @@ classical class ResolvedLoopBufferProducts {
 
   /// Resolve the destination before extending its pair with the value.
   public ResolvedLoopBufferProduct resolveLoopBufferProduct(
-    borrow utf8 source,
-    long owner,
-    long ordinal,
+    LoopScope window,
     long token,
-    long valueCount,
+    borrow utf8 source,
     borrow mut words values,
-    long tokenCount,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths
   ) {
-    Window window = new Window(owner, ordinal, token, tokenCount, valueCount);
-    long close = closing(window, source, kinds, starts);
+    long close = closing(window, token, source, kinds, starts);
     if (close < 0) {
       return invalid();
     }
 
-    LoopBufferOperand write = pair(
+    LoopBufferOperand write = loopBufferPair(
       window,
       token + 2,
       token + 4,
@@ -258,7 +229,7 @@ classical class ResolvedLoopBufferProducts {
       return new ResolvedLoopBufferProduct(opcode, write.operand * 256 + value, true);
     }
 
-    LoopBufferOperand read = pair(
+    LoopBufferOperand read = loopBufferPair(
       window,
       token + 6,
       close - 2,

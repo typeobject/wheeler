@@ -113,11 +113,11 @@ final class NativeDirectAssertionProductsExampleTest {
       drops.append("drop(").append(name).append(");\n");
     });
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.closure.direct_assertion_products"));
+    sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.module_linker"));
     sources.put("Driver.w", """
         module example.assertion_windows;
         import wheeler.compiler.closure.direct_assertion_products;
-        import wheeler.compiler.closure.loop_body_values;
-        import wheeler.lexer.scanner;
+        import wheeler.compiler.module_linker;
         classical class Driver {
           const long WORDS = %d;
           const long WORD_BYTES = %d;
@@ -143,14 +143,11 @@ final class NativeDirectAssertionProductsExampleTest {
             while (cell < TYPE_ROWS) limit TYPE_ROWS { set(types, cell, %d); cell += 1; }
             long byte = 0;
             while (byte < CODE_BYTES) limit CODE_BYTES { setByte(code, byte, %d); byte += 1; }
-            long count = 0;
-            ScanResult scanned = scan(input, kinds, starts, lengths);
-            match (scanned) {
-              case ScanResult.Error(ScanDiagnostic diagnostic) { assert(false); }
-              case ScanResult.Value(long scannedCount) { count = scannedCount; }
-            }
-            count = compactLoopBodyTokens(count, kinds, starts, lengths);
+
+            long count = scanSemanticTokens(input, kinds, starts, lengths);
+            assert(0 < count);
             prepared = 1;
+
             DirectAssertionProduct result = writeDirectAssertion(input, names, constants, names, names,
               /* globalCount= */ 1, /* globalProductStart= */ 0, globals,
               /* token= */ 0, count, kinds, starts, lengths, /* moduleOwner= */ 0,
