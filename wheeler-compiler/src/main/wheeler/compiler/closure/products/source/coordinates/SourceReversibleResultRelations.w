@@ -6,6 +6,7 @@ import wheeler.compiler.closure.reversible_token_coordinates;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.opcodes;
+import wheeler.compiler.product_constant_lookup;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
 import wheeler.lexer.scanner;
@@ -84,6 +85,55 @@ classical class SourceReversibleResultRelations {
     return -1;
   }
 
+  /// Returns the global store or arithmetic opcode. The lexer keeps the
+  /// punctuation in separate tokens. An update needs two adjacent bytes.
+  public long sourceStoreOperation(
+    borrow utf8 source,
+    long token,
+    long count,
+    borrow mut words kinds,
+    borrow mut words starts
+  ) {
+    if (token < 0) {
+      return -1;
+    }
+
+    if (count - 4 < token) {
+      return -1;
+    }
+
+    if (kinds[token] != 1) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_ASSIGN)) {
+      return OPCODE_LOCAL_STORE_GLOBAL;
+    }
+
+    if (count - 5 < token) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, token + 2, PUNCTUATION_ASSIGN) == false) {
+      return -1;
+    }
+
+    if (starts[token + 1] + 1 != starts[token + 2]) {
+      return -1;
+    }
+
+    long scalar = utf8Scalar(source, starts[token + 1]);
+    if (scalar != PUNCTUATION_PLUS) {
+      if (scalar != PUNCTUATION_MINUS) {
+        if (scalar != PUNCTUATION_CARET) {
+          return -1;
+        }
+      }
+    }
+
+    return resultOperation(scalar);
+  }
+
   /// Parses syntax without resolving names or inventing frame locations for global operands.
   public SourceReversibleResultRelation sourceScalarRelation(
     borrow utf8 source,
@@ -151,6 +201,59 @@ classical class SourceReversibleResultRelations {
       );
     }
 
+    if (leftLiteral == false) {
+      long symbol = qualifiedConstantSymbol(
+        source,
+        tokenStarts,
+        tokenLengths,
+        leftToken,
+        tokenCount
+      );
+      if (-1 < symbol) {
+        if (symbol + 1 < tokenCount) {
+          if (punctuationAt(source, tokenKinds, tokenStarts, symbol + 1, terminator)) {
+            return new SourceReversibleResultRelation(
+              RESULT_RELATION_CONSTANT,
+              leftToken,
+              0,
+              symbol,
+              0,
+              symbol + 1,
+              true
+            );
+          }
+        }
+
+        return invalidRelation();
+      }
+    }
+
+    return binaryRelation(
+      source,
+      leftToken,
+      tokenCount,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      terminator,
+      operationToken,
+      leftLiteral,
+      immediate
+    );
+  }
+
+  private SourceReversibleResultRelation binaryRelation(
+    borrow utf8 source,
+    long leftToken,
+    long tokenCount,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    long terminator,
+    long operationToken,
+    boolean leftLiteral,
+    long immediate
+  ) {
     if (tokenCount - operationToken < 3) {
       return invalidRelation();
     }
@@ -212,6 +315,10 @@ classical class SourceReversibleResultRelations {
       if (leftLiteral) {
         kind = RESULT_RELATION_LEFT_LITERAL;
       }
+    }
+
+    if (tokenCount < endToken + 1) {
+      return invalidRelation();
     }
 
     if (

@@ -188,7 +188,7 @@ classical class StructuredStatementEncoding {
     // comparison guards leave the same layout from that point onward.
     cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, guard, target);
     cursor = writeBinary(output, cursor, load, guard + 1, value);
-    cursor = writeScalarStore(output, cursor, guard + 1, operation);
+    cursor = writeScalarStore(output, cursor, /* global= */ 0, guard + 1, operation);
     return writeUnary(output, cursor, OPCODE_JUMP, target);
   }
 

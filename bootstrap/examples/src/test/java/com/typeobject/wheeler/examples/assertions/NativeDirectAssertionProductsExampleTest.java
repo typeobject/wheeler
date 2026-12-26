@@ -104,6 +104,7 @@ final class NativeDirectAssertionProductsExampleTest {
     for (String column : List.of("owners", "symbolStarts", "symbolLengths", "symbolTypes", "symbolValues", "resolved")) {
       dimensions.put(column, SYMBOLS);
     }
+    dimensions.put("constants", 1);
     dimensions.put("globals", GLOBALS * GLOBAL_COLUMNS);
     dimensions.put("types", row.typeLength());
     int words = dimensions.values().stream().mapToInt(Integer::intValue).sum();
@@ -153,7 +154,7 @@ final class NativeDirectAssertionProductsExampleTest {
             }
             count = compactLoopBodyTokens(count, kinds, starts, lengths);
             prepared = 1;
-            DirectAssertionProduct result = writeDirectAssertion(input, names, names,
+            DirectAssertionProduct result = writeDirectAssertion(input, names, constants, names, names,
               /* globalCount= */ 1, /* globalProductStart= */ 0, globals,
               /* token= */ 0, count, kinds, starts, lengths, /* moduleOwner= */ 0,
               /* owner= */ 0, /* ordinal= */ 0, /* statementCount= */ 0,

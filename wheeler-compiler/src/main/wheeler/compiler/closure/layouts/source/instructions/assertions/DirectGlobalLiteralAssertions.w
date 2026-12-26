@@ -5,8 +5,8 @@ module wheeler.compiler.closure.direct_global_literal_assertions;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.source_global_schema;
-import wheeler.compiler.encoding;
 import wheeler.compiler.encoding_widths;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
 
 classical class DirectGlobalLiteralAssertions {
@@ -47,14 +47,7 @@ classical class DirectGlobalLiteralAssertions {
       return extent;
     }
 
-    long next = writeInstructionHeader(
-      output,
-      cursor,
-      OPCODE_EXPECT_EQ,
-      INSTRUCTION_FORM_BINARY
-    );
-    next = writeUnsignedLittleEndian(output, next, global, ENCODING_WIDTH_U64);
-    next = writeSignedLittleEndian(output, next, immediate, ENCODING_WIDTH_U64);
+    long next = writeBinary(output, cursor, OPCODE_EXPECT_EQ, global, immediate);
     assert(next == extent.next);
     return extent;
   }

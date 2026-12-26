@@ -2,11 +2,12 @@
 
 module wheeler.compiler.closure.direct_scalar_encoding;
 
+import wheeler.compiler.backend_scalar_encoding;
 import wheeler.compiler.closure.module_symbols;
 import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_reversible_result_relations;
-import wheeler.compiler.encoding;
 import wheeler.compiler.encoding_widths;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.source_identifier_ranges;
@@ -23,13 +24,11 @@ classical class DirectScalarEncoding {
     + INSTRUCTION_FORM_TERNARY * U64;
   private const long RETURN_BYTES = ENCODING_INSTRUCTION_HEADER_BYTES + INSTRUCTION_FORM_UNARY
     * U64;
-  private const long SOURCE_RETURN_BYTES = SOURCE_LOAD_BYTES + RETURN_BYTES;
-  private const long BINARY_RETURN_BYTES = SOURCE_LOAD_BYTES * 2 + RESULT_OPERATION_BYTES
-    + RETURN_BYTES;
-  private const long BINARY_DECLARATION_BYTES = SOURCE_LOAD_BYTES * 3 + RESULT_OPERATION_BYTES;
+  private const long BINARY_VALUE_BYTES = SOURCE_LOAD_BYTES * 2 + RESULT_OPERATION_BYTES;
+  private const long BINARY_DECLARATION_BYTES = BINARY_VALUE_BYTES + SOURCE_LOAD_BYTES;
 
-  /// Reports one exact imported constant use.
-  public record DirectReturnConstant(long value, boolean found, boolean valid) {}
+  /// Keeps the declared type even when a Boolean and a long have equal bits.
+  public record DirectReturnConstant(long value, long sourceType, boolean found, boolean valid) {}
 
   /// Reports the exact code, instruction, and local extent of one scalar relation.
   public record DirectScalarExtent(
@@ -38,14 +37,6 @@ classical class DirectScalarEncoding {
     long localCount,
     boolean valid
   ) {}
-
-  private boolean scalarLoadOpcodeValid(long opcode) {
-    if (opcode == OPCODE_LOCAL_MOVE) {
-      return true;
-    }
-
-    return opcode == OPCODE_LOCAL_LOAD_GLOBAL;
-  }
 
   private boolean scalarLoadValid(long opcode, long operand) {
     if (operand < 0) {
@@ -141,6 +132,7 @@ classical class DirectScalarEncoding {
 
     long matches = 0;
     long selected = 0;
+    long type = TOKEN_LONG;
     boolean valid = true;
     long symbol = 0;
     while (symbol < symbolCount) limit 16384 {
@@ -161,8 +153,17 @@ classical class DirectScalarEncoding {
             valid = false;
           }
 
-          if (symbolTypes[symbol] != MODULE_SYMBOL_SIGNED) {
-            valid = false;
+          if (symbolTypes[symbol] == MODULE_SYMBOL_BOOLEAN) {
+            type = TOKEN_BOOLEAN;
+            if (selected != 0) {
+              if (selected != 1) {
+                valid = false;
+              }
+            }
+          } else {
+            if (symbolTypes[symbol] != MODULE_SYMBOL_SIGNED) {
+              valid = false;
+            }
           }
         }
       }
@@ -171,14 +172,14 @@ classical class DirectScalarEncoding {
     }
 
     if (matches == 0) {
-      return new DirectReturnConstant(0, false, true);
+      return new DirectReturnConstant(0, 0, false, true);
     }
 
     if (matches != 1) {
       valid = false;
     }
 
-    return new DirectReturnConstant(selected, true, valid);
+    return new DirectReturnConstant(selected, type, true, valid);
   }
 
   /// Maps one source scalar to its canonical local type.
@@ -222,7 +223,7 @@ classical class DirectScalarEncoding {
     }
 
     if (materializedReturn(kind)) {
-      return reversibleCallableCount == 0;
+      return operation == 0;
     }
 
     if (kind == RESULT_RELATION_LEFT_LITERAL) {
@@ -319,32 +320,20 @@ classical class DirectScalarEncoding {
     long immediate
   ) {
     assert(bufferLength(output) == MAX_CODE_BYTES);
-    if (scalarLoadOpcodeValid(leftLoadOpcode) == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (scalarLoadOpcodeValid(rightLoadOpcode) == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (kind != RESULT_RELATION_BINARY_SOURCES) {
-      if (rightLoadOpcode != OPCODE_LOCAL_MOVE) {
-        return new DirectScalarExtent(0, 0, 0, false);
+    if (kind != RESULT_RELATION_BINARY) {
+      if (kind != RESULT_RELATION_BINARY_SOURCES) {
+        return rejected();
       }
+    }
+
+    if (
+      validInputs(kind, leftLoadOpcode, rightLoadOpcode, left, operation, right) == false
+    ) {
+      return rejected();
     }
 
     if (cursor < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (kind != RESULT_RELATION_BINARY) {
-      if (kind != RESULT_RELATION_BINARY_SOURCES) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-    }
-
-    if (returnOperation(operation) == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
     if (directRelationResultType(operation, leftType) != resultType) {
@@ -374,20 +363,6 @@ classical class DirectScalarEncoding {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
-    if (scalarLoadValid(leftLoadOpcode, left) == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (kind == RESULT_RELATION_BINARY_SOURCES) {
-      if (scalarLoadValid(rightLoadOpcode, right) == false) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-    } else {
-      if (kind != RESULT_RELATION_BINARY) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-    }
-
     if (MAX_CODE_BYTES - BINARY_DECLARATION_BYTES < cursor) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
@@ -398,50 +373,90 @@ classical class DirectScalarEncoding {
       4,
       true
     );
-    long next = writeInstructionHeader(output, cursor, leftLoadOpcode, INSTRUCTION_FORM_BINARY);
-    next = writeUnsignedLittleEndian(output, next, localBase, U64);
-    next = writeUnsignedLittleEndian(output, next, left, U64);
-    long rightDestination = localBase + 1;
     if (kind == RESULT_RELATION_BINARY) {
-      next = writeInstructionHeader(output, next, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-      next = writeUnsignedLittleEndian(output, next, rightDestination, U64);
-      next = writeSignedLittleEndian(output, next, immediate, U64);
-    } else {
-      next = writeInstructionHeader(output, next, rightLoadOpcode, INSTRUCTION_FORM_BINARY);
-      next = writeUnsignedLittleEndian(output, next, rightDestination, U64);
-      next = writeUnsignedLittleEndian(output, next, right, U64);
+      rightLoadOpcode = OPCODE_LOCAL_CONST;
+      right = immediate;
     }
 
-    long result = localBase + 2;
-    next = writeInstructionHeader(output, next, operation, INSTRUCTION_FORM_TERNARY);
-    next = writeUnsignedLittleEndian(output, next, result, U64);
-    next = writeUnsignedLittleEndian(output, next, localBase, U64);
-    next = writeUnsignedLittleEndian(output, next, rightDestination, U64);
-    next = writeInstructionHeader(output, next, OPCODE_LOCAL_MOVE, INSTRUCTION_FORM_BINARY);
-    next = writeUnsignedLittleEndian(output, next, localBase + 3, U64);
-    next = writeUnsignedLittleEndian(output, next, result, U64);
+    long next = writeScalarPair(
+      output,
+      cursor,
+      localBase,
+      leftLoadOpcode,
+      left,
+      rightLoadOpcode,
+      right,
+      operation
+    );
+    next = writeBinary(output, next, OPCODE_LOCAL_MOVE, localBase + 3, localBase + 2);
     assert(next == resultPlan.next);
     return resultPlan;
   }
 
-  private long writeDestination(
-    borrow mut bytes output,
-    long cursor,
-    long opcode,
-    long target,
-    long value
+  private boolean update(long opcode) {
+    if (opcode == OPCODE_LOCAL_ADD) {
+      return true;
+    }
+
+    if (opcode == OPCODE_LOCAL_SUB) {
+      return true;
+    }
+
+    return opcode == OPCODE_LOCAL_XOR;
+  }
+
+  private DirectScalarExtent rejected() {
+    return new DirectScalarExtent(0, 0, 0, false);
+  }
+
+  private boolean validInputs(
+    long kind,
+    long leftLoadOpcode,
+    long rightLoadOpcode,
+    long left,
+    long operation,
+    long right
   ) {
-    long form = INSTRUCTION_FORM_UNARY;
-    if (opcode == OPCODE_LOCAL_STORE_GLOBAL) {
-      form = INSTRUCTION_FORM_BINARY;
+    if (kind == RESULT_RELATION_LEFT_LITERAL) {
+      if (left != 0) {
+        return false;
+      }
+
+      if (leftLoadOpcode != OPCODE_LOCAL_MOVE) {
+        return false;
+      }
+    } else {
+      if (materializedReturn(kind)) {
+        if (leftLoadOpcode != OPCODE_LOCAL_MOVE) {
+          return false;
+        }
+      } else {
+        if (scalarLoadValid(leftLoadOpcode, left) == false) {
+          return false;
+        }
+      }
     }
 
-    long next = writeInstructionHeader(output, cursor, opcode, form);
-    if (opcode == OPCODE_LOCAL_STORE_GLOBAL) {
-      next = writeUnsignedLittleEndian(output, next, target, U64);
+    boolean namedRight = kind == RESULT_RELATION_BINARY_SOURCES;
+    if (kind == RESULT_RELATION_LEFT_LITERAL) {
+      namedRight = true;
     }
 
-    return writeUnsignedLittleEndian(output, next, value, U64);
+    if (namedRight) {
+      if (scalarLoadValid(rightLoadOpcode, right) == false) {
+        return false;
+      }
+    } else {
+      if (rightLoadOpcode != OPCODE_LOCAL_MOVE) {
+        return false;
+      }
+    }
+
+    if (scalarRelationValueWidth(kind) == 3) {
+      return returnOperation(operation);
+    }
+
+    return scalarRelationValueWidth(kind) == 1;
   }
 
   /// Preflights the complete scalar operand and destination window without publishing bytes.
@@ -457,118 +472,70 @@ classical class DirectScalarEncoding {
     long operation,
     long right
   ) {
-    boolean leftMaterialized = materializedReturn(kind);
-    if (kind == RESULT_RELATION_LEFT_LITERAL) {
-      if (left != 0) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-
-      leftMaterialized = true;
-    }
-
-    boolean rightSource = kind == RESULT_RELATION_BINARY_SOURCES;
-    if (kind == RESULT_RELATION_LEFT_LITERAL) {
-      rightSource = true;
-    }
-
-    if (scalarLoadOpcodeValid(leftLoadOpcode) == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (scalarLoadOpcodeValid(rightLoadOpcode) == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (leftMaterialized) {
-      if (leftLoadOpcode != OPCODE_LOCAL_MOVE) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-    }
-
-    if (rightSource == false) {
-      if (rightLoadOpcode != OPCODE_LOCAL_MOVE) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-    }
-
     if (cursor < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
     if (destination < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
-    if (MAX_FRAME_LOCALS - 1 < destination) {
-      return new DirectScalarExtent(0, 0, 0, false);
+    if (
+      validInputs(kind, leftLoadOpcode, rightLoadOpcode, left, operation, right) == false
+    ) {
+      return rejected();
     }
 
-    if (leftMaterialized == false) {
-      if (scalarLoadValid(leftLoadOpcode, left) == false) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
+    // A single operand takes one load. A binary expression takes two
+    // loads and an operation. Both leave their value in the last local.
+    long locals = scalarRelationValueWidth(kind);
+    long instructions = locals + 1;
+    long length = SOURCE_LOAD_BYTES;
+    if (locals == 3) {
+      length = BINARY_VALUE_BYTES;
     }
 
-    long destinationBytes = RETURN_BYTES;
-    if (destinationOpcode == OPCODE_LOCAL_STORE_GLOBAL) {
+    boolean store = destinationOpcode == OPCODE_LOCAL_STORE_GLOBAL;
+    if (update(destinationOpcode)) {
+      store = true;
+      locals += 1;
+      instructions += 2;
+      length += SOURCE_LOAD_BYTES + RESULT_OPERATION_BYTES;
+    }
+
+    if (store) {
       if (destinationOperand < 0) {
-        return new DirectScalarExtent(0, 0, 0, false);
+        return rejected();
       }
 
       if (MAX_SOURCE_GLOBALS - 1 < destinationOperand) {
-        return new DirectScalarExtent(0, 0, 0, false);
+        return rejected();
       }
 
-      destinationBytes = SOURCE_LOAD_BYTES;
+      length += SOURCE_LOAD_BYTES;
     } else {
       if (destinationOpcode != OPCODE_RETURN_VALUE) {
         if (destinationOpcode != OPCODE_EXPECT_TRUE) {
-          return new DirectScalarExtent(0, 0, 0, false);
+          return rejected();
         }
       }
 
       if (destinationOperand != 0) {
-        return new DirectScalarExtent(0, 0, 0, false);
+        return rejected();
       }
+
+      length += RETURN_BYTES;
     }
 
-    long length = SOURCE_RETURN_BYTES - RETURN_BYTES + destinationBytes;
-    long localCount = 1;
-    long instructionCount = 2;
-    boolean binaryRelation = kind != RESULT_RELATION_SOURCE;
-    if (materializedReturn(kind)) {
-      binaryRelation = false;
-    }
-
-    if (binaryRelation) {
-      if (returnOperation(operation) == false) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-
-      if (MAX_FRAME_LOCALS - 3 < destination) {
-        return new DirectScalarExtent(0, 0, 0, false);
-      }
-
-      if (rightSource) {
-        if (scalarLoadValid(rightLoadOpcode, right) == false) {
-          return new DirectScalarExtent(0, 0, 0, false);
-        }
-      } else {
-        if (kind != RESULT_RELATION_BINARY) {
-          return new DirectScalarExtent(0, 0, 0, false);
-        }
-      }
-
-      length = BINARY_RETURN_BYTES - RETURN_BYTES + destinationBytes;
-      localCount = 3;
-      instructionCount = 4;
+    if (MAX_FRAME_LOCALS - locals < destination) {
+      return rejected();
     }
 
     if (MAX_CODE_BYTES - length < cursor) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
-    return new DirectScalarExtent(cursor + length, instructionCount, localCount, true);
+    return new DirectScalarExtent(cursor + length, instructions, locals, true);
   }
 
   /// Writes a preflighted value in source order and its return, store, or assertion destination.
@@ -603,51 +570,49 @@ classical class DirectScalarEncoding {
       return resultPlan;
     }
 
-    boolean binaryRelation = resultPlan.localCount != 1;
-    boolean leftMaterialized = materializedReturn(kind);
-    long literalValue = left;
+    if (materializedReturn(kind)) {
+      leftLoadOpcode = OPCODE_LOCAL_CONST;
+    }
+
     if (kind == RESULT_RELATION_LEFT_LITERAL) {
-      leftMaterialized = true;
-      literalValue = immediate;
+      leftLoadOpcode = OPCODE_LOCAL_CONST;
+      left = immediate;
     }
 
-    long sourceOpcode = leftLoadOpcode;
-    if (leftMaterialized) {
-      sourceOpcode = OPCODE_LOCAL_CONST;
-    }
-
-    long next = writeInstructionHeader(output, cursor, sourceOpcode, INSTRUCTION_FORM_BINARY);
-    next = writeUnsignedLittleEndian(output, next, destination, U64);
-    if (leftMaterialized) {
-      next = writeSignedLittleEndian(output, next, literalValue, U64);
-    } else {
-      next = writeUnsignedLittleEndian(output, next, left, U64);
-    }
-
-    if (binaryRelation == false) {
-      next = writeDestination(output, next, destinationOpcode, destinationOperand, destination);
-      assert(next == resultPlan.next);
-      return resultPlan;
-    }
-
-    long rightDestination = destination + 1;
     if (kind == RESULT_RELATION_BINARY) {
-      next = writeInstructionHeader(output, next, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-      next = writeUnsignedLittleEndian(output, next, rightDestination, U64);
-      next = writeSignedLittleEndian(output, next, immediate, U64);
-    } else {
-      next = writeInstructionHeader(output, next, rightLoadOpcode, INSTRUCTION_FORM_BINARY);
-      next = writeUnsignedLittleEndian(output, next, rightDestination, U64);
-      next = writeUnsignedLittleEndian(output, next, right, U64);
+      rightLoadOpcode = OPCODE_LOCAL_CONST;
+      right = immediate;
     }
 
-    long result = destination + 2;
-    next = writeInstructionHeader(output, next, operation, INSTRUCTION_FORM_TERNARY);
-    next = writeUnsignedLittleEndian(output, next, result, U64);
-    next = writeUnsignedLittleEndian(output, next, destination, U64);
-    next = writeUnsignedLittleEndian(output, next, rightDestination, U64);
-    next = writeDestination(output, next, destinationOpcode, destinationOperand, result);
-    assert(next == resultPlan.next);
+    long value = destination;
+    if (scalarRelationValueWidth(kind) == 1) {
+      cursor = writeBinary(output, cursor, leftLoadOpcode, destination, left);
+    } else {
+      cursor = writeScalarPair(
+        output,
+        cursor,
+        destination,
+        leftLoadOpcode,
+        left,
+        rightLoadOpcode,
+        right,
+        operation
+      );
+      value += 2;
+    }
+
+    boolean unary = destinationOpcode == OPCODE_RETURN_VALUE;
+    if (destinationOpcode == OPCODE_EXPECT_TRUE) {
+      unary = true;
+    }
+
+    if (unary) {
+      cursor = writeUnary(output, cursor, destinationOpcode, value);
+    } else {
+      cursor = writeScalarStore(output, cursor, destinationOperand, value, destinationOpcode);
+    }
+
+    assert(cursor == resultPlan.next);
     return resultPlan;
   }
 }

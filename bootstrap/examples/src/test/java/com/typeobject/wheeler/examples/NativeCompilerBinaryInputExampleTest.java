@@ -25,6 +25,80 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void verifiesAFullModuleAndItsLastClaimWithoutLoadingInterpreterFrames() throws Exception {
+    StringBuilder helpers = new StringBuilder();
+    for (int id = 0; id < 63; id++) {
+      helpers.append("private long read").append(id).append("() { return 42; }\n");
+    }
+
+    var fixture = NativeCompilerProductFixtures.executableRoot("", helpers + """
+        entry void main() { outcome = read62(); }
+        theorem Last proves steps(read62, 8);
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void bindsTypedConstantsForDeclarationsAndReturns() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        private const boolean READY = true;
+        private boolean ready() { return READY; }
+        entry void main() {
+          long first = product.values::VALUE;
+          boolean ok = READY;
+          boolean read = ready();
+          assert(read == ok);
+          outcome = first;
+        }
+        """);
+    assertCompiles(fixture, 13);
+  }
+
+  @Test
+  void fillsReversibleSlotsFromLiteralsAndQualifiedProducts() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        private rev long first() { return product.values::VALUE; }
+        private rev boolean second() { return false; }
+        private rev long minimum() { return -9223372036854775808; }
+        entry void main() { outcome += product.values::VALUE; }
+        theorem First proves inverse(first);
+        theorem Second proves inverse(second);
+        theorem Minimum proves inverse(minimum);
+        """);
+    assertCompiles(fixture, 13);
+  }
+
+  @Test
+  void evaluatesUpdatesBeforeLoadingTheDeclaredGlobal() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;", """
+        state long other = 5;
+        private long value() { return product.values::VALUE; }
+        entry void main() {
+          outcome = value();
+          other += outcome + 2;
+          other -= 1;
+          other ^= 7;
+          outcome += other;
+        }
+        """);
+    assertCompiles(fixture, 33);
+  }
+
+  @Test
+  void rejectsIncompleteOrMistypedUpdatesBeforePublication() throws Exception {
+    var compiler = serializedCompiler();
+    for (String statement : List.of("outcome + = 3;", "outcome += true;", "outcome *= 2;",
+        "outcome += product.values::MISSING;", "outcome += wrong::VALUE;",
+        "outcome += product.values::VALUE extra;", "assert(product.values::VALUE);",
+        "boolean wrong = product.values::VALUE;", "long wrong = true;")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;",
+          "entry void main() { outcome = 2; " + statement + " }");
+      var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void keepsLocalNamesSeparateFromQualifiedImports() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("import product.values;",
         "private const long product = 7; private const long VALUE = 2; "

@@ -1,4 +1,4 @@
-//! Emits ordinary values and reversible result slots through their distinct instruction owners.
+//! Emits ordinary scalar returns and reversible result slots.
 
 module wheeler.compiler.closure.direct_return_instructions;
 
@@ -8,6 +8,7 @@ import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.encoding_widths;
 import wheeler.compiler.instruction_forms;
+import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.result_slot_codegen;
 
@@ -15,34 +16,132 @@ classical class DirectReturnInstructions {
   private const long MAX_FRAME_LOCALS = 256;
   private const long RESULT_INSTRUCTIONS = 2;
 
-  /// Keeps globals out of reversible slots and preflights the complete ordinary or slot extent.
+  private DirectScalarExtent rejected() {
+    return new DirectScalarExtent(0, 0, 0, false);
+  }
+
+  private boolean local(long id) {
+    if (id < 0) {
+      return false;
+    }
+
+    return id < MAX_FRAME_LOCALS;
+  }
+
+  // An inverse can reconstruct a result from a literal or a preserved
+  // parameter. A global load would read the state at the time of reversal.
+  private long fillOpcode(DirectScalarRelationProduct value) {
+    if (value.leftLoadOpcode != OPCODE_LOCAL_MOVE) {
+      return -1;
+    }
+
+    if (value.rightLoadOpcode != OPCODE_LOCAL_MOVE) {
+      return -1;
+    }
+
+    boolean constant = value.kind == RESULT_RELATION_LITERAL;
+    if (value.kind == RESULT_RELATION_CONSTANT) {
+      constant = true;
+    }
+
+    if (constant) {
+      if (value.leftType == TOKEN_BOOLEAN) {
+        if (value.left != 0) {
+          if (value.left != 1) {
+            return -1;
+          }
+        }
+      }
+
+      return OPCODE_RESULT_FILL_CONSTANT;
+    }
+
+    if (local(value.left) == false) {
+      return -1;
+    }
+
+    if (value.kind == RESULT_RELATION_SOURCE) {
+      return OPCODE_RESULT_FILL_SOURCE;
+    }
+
+    if (value.kind == RESULT_RELATION_BINARY) {
+      return OPCODE_RESULT_FILL_BINARY;
+    }
+
+    if (value.kind == RESULT_RELATION_BINARY_SOURCES) {
+      if (local(value.right)) {
+        return OPCODE_RESULT_FILL_BINARY_SOURCES;
+      }
+    }
+
+    return -1;
+  }
+
+  private long writeFill(
+    borrow mut bytes output,
+    long cursor,
+    long destination,
+    long opcode,
+    DirectScalarRelationProduct value
+  ) {
+    if (opcode == OPCODE_RESULT_FILL_CONSTANT) {
+      return writeResultSlotBody(output, cursor, destination, value.left);
+    }
+
+    if (opcode == OPCODE_RESULT_FILL_SOURCE) {
+      return writeResultSlotSourceBody(output, cursor, destination, value.left);
+    }
+
+    if (opcode == OPCODE_RESULT_FILL_BINARY) {
+      return writeResultSlotBinaryBody(
+        output,
+        cursor,
+        destination,
+        value.left,
+        value.operation,
+        value.immediate
+      );
+    }
+
+    return writeResultSlotBinarySourcesBody(
+      output,
+      cursor,
+      destination,
+      value.left,
+      value.operation,
+      value.right
+    );
+  }
+
+  /// Measure both slot instructions before writing either one. The ordinary
+  /// writer measures its own operand copies and return in the same way.
   public DirectScalarExtent writeDirectReturnInstructions(
     DirectScalarRelationProduct relation,
-    long reversibleCallableCount,
+    long effect,
     borrow mut bytes output,
     long cursor,
     long destination
   ) {
     assert(bufferLength(output) == MAX_CODE_BYTES);
-    assert(-1 < reversibleCallableCount);
-    assert(reversibleCallableCount < DIRECT_FUNCTIONS + 1);
+    assert(-1 < effect);
+    assert(effect < DIRECT_FUNCTIONS + 1);
     if (relation.valid == false) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
     if (
       directScalarTypesValid(
-        reversibleCallableCount,
+        effect,
         relation.kind,
         relation.operation,
         relation.leftType,
         relation.rightType
       ) == false
     ) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
-    if (reversibleCallableCount == 0) {
+    if (effect == 0) {
       return writeDirectScalarDestination(
         output,
         cursor,
@@ -59,98 +158,28 @@ classical class DirectReturnInstructions {
       );
     }
 
-    if (relation.leftLoadOpcode != OPCODE_LOCAL_MOVE) {
-      return new DirectScalarExtent(0, 0, 0, false);
+    if (local(destination) == false) {
+      return rejected();
     }
 
-    if (relation.rightLoadOpcode != OPCODE_LOCAL_MOVE) {
-      return new DirectScalarExtent(0, 0, 0, false);
+    long opcode = fillOpcode(relation);
+    if (opcode < 0) {
+      return rejected();
     }
 
-    if (destination < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (MAX_FRAME_LOCALS - 1 < destination) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (relation.left < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (MAX_FRAME_LOCALS - 1 < relation.left) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    long fillOpcode = OPCODE_RESULT_FILL_SOURCE;
-    if (relation.kind == RESULT_RELATION_BINARY) {
-      fillOpcode = OPCODE_RESULT_FILL_BINARY;
-    } else {
-      if (relation.kind == RESULT_RELATION_BINARY_SOURCES) {
-        if (relation.right < 0) {
-          return new DirectScalarExtent(0, 0, 0, false);
-        }
-
-        if (MAX_FRAME_LOCALS - 1 < relation.right) {
-          return new DirectScalarExtent(0, 0, 0, false);
-        }
-
-        fillOpcode = OPCODE_RESULT_FILL_BINARY_SOURCES;
-      } else {
-        if (relation.kind != RESULT_RELATION_SOURCE) {
-          return new DirectScalarExtent(0, 0, 0, false);
-        }
-      }
-    }
-
-    long operandCount = expectedOperandCount(fillOpcode) + expectedOperandCount(
-      OPCODE_RETURN_RESULT_SLOT
-    );
-    long length = RESULT_INSTRUCTIONS * ENCODING_INSTRUCTION_HEADER_BYTES + operandCount
+    long operands = expectedOperandCount(opcode) + expectedOperandCount(OPCODE_RETURN_RESULT_SLOT);
+    long length = RESULT_INSTRUCTIONS * ENCODING_INSTRUCTION_HEADER_BYTES + operands
       * ENCODING_WIDTH_U64;
     if (cursor < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
     if (MAX_CODE_BYTES - length < cursor) {
-      return new DirectScalarExtent(0, 0, 0, false);
+      return rejected();
     }
 
-    DirectScalarExtent result = new DirectScalarExtent(
-      cursor + length,
-      RESULT_INSTRUCTIONS,
-      1,
-      true
-    );
-    long next = cursor;
-    if (relation.kind == RESULT_RELATION_SOURCE) {
-      next = writeResultSlotSourceBody(output, cursor, destination, relation.left);
-    }
-
-    if (relation.kind == RESULT_RELATION_BINARY) {
-      next = writeResultSlotBinaryBody(
-        output,
-        cursor,
-        destination,
-        relation.left,
-        relation.operation,
-        relation.immediate
-      );
-    }
-
-    if (relation.kind == RESULT_RELATION_BINARY_SOURCES) {
-      next = writeResultSlotBinarySourcesBody(
-        output,
-        cursor,
-        destination,
-        relation.left,
-        relation.operation,
-        relation.right
-      );
-    }
-
-    assert(next == result.next);
-    return result;
+    long next = writeFill(output, cursor, destination, opcode, relation);
+    assert(next == cursor + length);
+    return new DirectScalarExtent(next, RESULT_INSTRUCTIONS, 1, true);
   }
 }

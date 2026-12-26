@@ -25,9 +25,93 @@ classical class DirectAssertionProducts {
     return new DirectAssertionProduct(0, 0, 0, false);
   }
 
+  private boolean predicate(DirectScalarRelationProduct value) {
+    if (value.valid == false) {
+      return false;
+    }
+
+    if (directRelationResultType(value.operation, value.leftType) != TYPE_BOOLEAN) {
+      return false;
+    }
+
+    return directScalarTypesValid(
+      0,
+      value.kind,
+      value.operation,
+      value.leftType,
+      value.rightType
+    );
+  }
+
+  // A global compared with a literal uses EXPECT_EQ and needs no locals.
+  // Other predicates must agree with the frame width reserved from syntax
+  // before the shared encoder checks and writes the complete instruction run.
+  private DirectAssertionProduct emit(
+    SourceReversibleResultRelation syntax,
+    DirectScalarRelationProduct value,
+    long global,
+    long owner,
+    borrow mut words types,
+    long first,
+    borrow mut bytes output,
+    long cursor,
+    long base
+  ) {
+    if (predicate(value) == false) {
+      return invalidAssertion();
+    }
+
+    if (-1 < global) {
+      DirectScalarExtent special = writeGlobalLiteralAssertion(
+        output,
+        cursor,
+        global,
+        syntax.immediate
+      );
+      if (special.valid == false) {
+        return invalidAssertion();
+      }
+
+      return new DirectAssertionProduct(special.next, special.instructionCount, first, true);
+    }
+
+    long width = scalarRelationValueWidth(syntax.kind);
+    if (width != scalarRelationValueWidth(value.kind)) {
+      return invalidAssertion();
+    }
+
+    if (MAX_STATEMENTS - width < first) {
+      return invalidAssertion();
+    }
+
+    DirectScalarExtent code = writeDirectScalarDestination(
+      output,
+      cursor,
+      OPCODE_EXPECT_TRUE,
+      0,
+      value.kind,
+      value.leftLoadOpcode,
+      value.rightLoadOpcode,
+      base,
+      value.left,
+      value.operation,
+      value.right,
+      value.immediate
+    );
+    if (code.valid == false) {
+      return invalidAssertion();
+    }
+
+    assert(code.localCount == width);
+    long end = appendDirectScalarTypes(value, TYPE_BOOLEAN, width, owner, base, types, first);
+    return new DirectAssertionProduct(code.next, code.instructionCount, end, true);
+  }
+
   /// Validates syntax, types, locations, and complete backing before the first caller write.
   public DirectAssertionProduct writeDirectAssertion(
     borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
     borrow byteview symbolNames,
     borrow byteview globalNames,
     long globalCount,
@@ -74,6 +158,10 @@ classical class DirectAssertionProducts {
       return invalidAssertion();
     }
 
+    if (MAX_STATEMENTS < typeCount) {
+      return invalidAssertion();
+    }
+
     if (localBase < 0) {
       return invalidAssertion();
     }
@@ -96,6 +184,8 @@ classical class DirectAssertionProducts {
 
     DirectScalarRelationProduct value = resolveDirectScalarValue(
       source,
+      constantNames,
+      constants,
       symbolNames,
       globalNames,
       globalCount,
@@ -124,26 +214,6 @@ classical class DirectAssertionProducts {
       symbolResolved,
       PUNCTUATION_CLOSE_PAREN
     );
-    if (value.valid == false) {
-      return invalidAssertion();
-    }
-
-    if (directRelationResultType(value.operation, value.leftType) != TYPE_BOOLEAN) {
-      return invalidAssertion();
-    }
-
-    if (
-      directScalarTypesValid(
-        /* reversibleCallableCount= */ 0,
-        value.kind,
-        value.operation,
-        value.leftType,
-        value.rightType
-      ) == false
-    ) {
-      return invalidAssertion();
-    }
-
     long global = globalLiteralAssertionOrdinal(
       syntax,
       source,
@@ -154,97 +224,16 @@ classical class DirectAssertionProducts {
       globalProductStart,
       globals
     );
-    if (-1 < global) {
-      DirectScalarExtent globalExtent = measureGlobalLiteralAssertion(cursor, global);
-      if (globalExtent.valid == false) {
-        return invalidAssertion();
-      }
-
-      if (MAX_STATEMENTS < typeCount) {
-        return invalidAssertion();
-      }
-
-      DirectAssertionProduct globalResult = new DirectAssertionProduct(
-        globalExtent.next,
-        globalExtent.instructionCount,
-        typeCount,
-        true
-      );
-      DirectScalarExtent globalWritten = writeGlobalLiteralAssertion(
-        output,
-        cursor,
-        global,
-        syntax.immediate
-      );
-      assert(globalWritten.valid);
-      assert(globalWritten.next == globalExtent.next);
-      return globalResult;
-    }
-
-    DirectScalarExtent extent = measureDirectScalarDestination(
-      cursor,
-      OPCODE_EXPECT_TRUE,
-      /* destinationOperand= */ 0,
-      value.kind,
-      value.leftLoadOpcode,
-      value.rightLoadOpcode,
-      localBase,
-      value.left,
-      value.operation,
-      value.right
-    );
-    if (extent.valid == false) {
-      return invalidAssertion();
-    }
-
-    if (MAX_STATEMENTS - extent.localCount < typeCount) {
-      return invalidAssertion();
-    }
-
-    if (extent.localCount != scalarRelationValueWidth(syntax.kind)) {
-      return invalidAssertion();
-    }
-
-    DirectAssertionProduct result = new DirectAssertionProduct(
-      extent.next,
-      extent.instructionCount,
-      typeCount + extent.localCount,
-      true
-    );
-    DirectScalarExtent written = writeDirectScalarDestination(
+    return emit(
+      syntax,
+      value,
+      global,
+      owner,
+      typeRows,
+      typeCount,
       output,
       cursor,
-      OPCODE_EXPECT_TRUE,
-      /* destinationOperand= */ 0,
-      value.kind,
-      value.leftLoadOpcode,
-      value.rightLoadOpcode,
-      localBase,
-      value.left,
-      value.operation,
-      value.right,
-      value.immediate
+      localBase
     );
-    assert(written.valid);
-    assert(written.next == extent.next);
-    long local = 0;
-    while (local < extent.localCount) limit SCALAR_BINARY_VALUE_LOCALS {
-      long type = TYPE_BOOLEAN;
-      if (local < extent.localCount - 1) {
-        long sourceType = value.leftType;
-        if (local == 1) {
-          sourceType = value.rightType;
-        }
-
-        type = directRelationResultType(/* operation= */ 0, sourceType);
-      }
-
-      set(typeRows, typeCount + local, owner);
-      set(typeRows, MAX_STATEMENTS + typeCount + local, localBase + local);
-      set(typeRows, MAX_STATEMENTS * 2 + typeCount + local, type);
-      local += 1;
-    }
-
-    return result;
   }
 }

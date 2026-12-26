@@ -65,17 +65,23 @@ classical class BackendScalarEncoding {
     return writeUnary(output, cursor, OPCODE_EXPECT_TRUE, base + 2);
   }
 
-  /// Writes the value to the scalar global. An update also needs a temporary
-  /// for the old value. A plain assignment skips the load and arithmetic.
-  public long writeScalarStore(borrow mut bytes output, long cursor, long value, long operation) {
-    if (operation == OPCODE_LOCAL_STORE_GLOBAL) {
-      return writeBinary(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, 0, value);
+  /// Writes an evaluated value to the declared global. An update reads
+  /// the old value after evaluating the right side, in the next temporary.
+  public long writeScalarStore(
+    borrow mut bytes output,
+    long cursor,
+    long global,
+    long value,
+    long operation
+  ) {
+    if (operation != OPCODE_LOCAL_STORE_GLOBAL) {
+      long previous = value + 1;
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_LOAD_GLOBAL, previous, global);
+      cursor = writeTernary(output, cursor, operation, previous, previous, value);
+      value = previous;
     }
 
-    long previous = value + 1;
-    cursor = writeBinary(output, cursor, OPCODE_LOCAL_LOAD_GLOBAL, previous, 0);
-    cursor = writeTernary(output, cursor, operation, previous, previous, value);
-    return writeBinary(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, 0, previous);
+    return writeBinary(output, cursor, OPCODE_LOCAL_STORE_GLOBAL, global, value);
   }
 
   /// Ordinary returns and reversible result slots use the same operation for
