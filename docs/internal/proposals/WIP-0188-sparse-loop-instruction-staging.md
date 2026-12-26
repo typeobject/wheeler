@@ -15,7 +15,7 @@
 
 Stage loop instruction inputs and republish call instruction starts through exact counts. `LoopInstructionProducts.w` formerly copied all body, condition, and call-start capacities before measuring loop code, then copied all 256 call starts back to the caller.
 
-The emitter now stages five body columns through `bodyCount`, six condition columns through `loopCount`, and call starts through `callCount`. Final call-start publication also uses `callCount`.
+The emitter stages five body columns through `bodyCount`, loop starts through `loopCount` and call starts through `callCount`. It reads the six condition columns in place. Final call-start publication also uses `callCount`.
 
 ## Loop staging
 
@@ -33,7 +33,7 @@ It measures every root loop before output mutation, computes owner-local instruc
 
 ## Atomicity
 
-All mutable body, condition, loop-start, and call-start work occurs in private staging. Failed measurement publishes no code or coordinate.
+The emitter rebases logical body coordinates and adjusts loop and call starts in private storage. Failed measurement publishes no code or coordinate.
 
 Successful emission updates root loop starts and active call starts only. Untouched rows retain caller contents.
 
@@ -47,7 +47,7 @@ No capacity changes:
 - four nested loop levels
 - 262,144 code bytes
 
-Worst-case work remains identical.
+Staging uses 170,496 bytes. One source offset per loop replaces the six copied condition columns. The two walks share the offsets.
 
 ## Evidence
 
@@ -60,7 +60,7 @@ The compiler archive contains 3,020,044 bytes with SHA-256 `63ab429805d963f327f5
 ## Acceptance
 
 - [x] Five body columns stage exactly `bodyCount` rows.
-- [x] Six condition columns stage exactly `loopCount` rows.
+- [x] Each active loop reads one validated condition row. Conditions stay immutable.
 - [x] Call starts stage and publish exactly `callCount` rows.
 - [x] Measured and emitted loop extents remain equal.
 - [x] Untouched caller rows retain prior contents.

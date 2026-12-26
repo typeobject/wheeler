@@ -127,6 +127,25 @@ final class NativeCompilerLoopCallProductsExampleTest {
   }
 
   @Test
+  void includesTheConditionalReturnChildInTheFrameCheck() throws Exception {
+    // A zero-argument condition uses one result local. Its child needs
+    // the next local for the return literal, outside the call's own width.
+    String condition = "set(calls, 256, 5); set(resultOperands, 0, 0);";
+    for (int base : new int[] {254, 255}) {
+      var program = program(condition, true, 0, base, 0);
+      var machine = new VirtualMachine(program, new byte[0], 262_144);
+      CompilerMachineRunner.runWithoutRewindHistory(machine);
+
+      assertEquals(base == 254 ? 1 : 0, machine.global("valid"));
+      if (base == 255) {
+        byte[] expected = new byte[262_144];
+        expected[0] = (byte) 0xff;
+        assertArrayEquals(expected, machine.hostOutput());
+      }
+    }
+  }
+
+  @Test
   void fillsTheFinalFrameLocalAtTheSharedArityLimit() throws Exception {
     int arity = 64;
     int width = arity * 2 + 1;

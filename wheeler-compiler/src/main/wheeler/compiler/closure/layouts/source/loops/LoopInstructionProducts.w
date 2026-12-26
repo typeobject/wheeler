@@ -4,239 +4,317 @@ module wheeler.compiler.closure.loop_instruction_products;
 
 import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.loop_buffer_operands;
+import wheeler.compiler.closure.loop_nested_block_products;
 import wheeler.compiler.closure.loop_nested_loop_products;
 import wheeler.compiler.loop_body_opcodes;
 import wheeler.compiler.resolved_statements;
 
 classical class LoopInstructionProducts {
-  private const long BLOCK_COUNT_LIMIT = 1024;
-  private const long BODY_COUNT_LIMIT = 4096;
-  private const long CALL_COUNT_LIMIT = 256;
-  private const long CONDITION_ROWS = 1536;
   private const long LOOP_BODY_STATEMENT_COUNT_ROW = 1792;
-  private const long LOOP_COUNT_LIMIT = 256;
   private const long LOOP_DEPTH_ROW = 2048;
   private const long LOOP_FIRST_BODY_STATEMENT_ROW = 1536;
   private const long LOOP_FRAME_LOCAL_COUNT = 5;
-  private const long LOOP_STATEMENT_ORDINAL_ROW = 512;
+  private const long LOOP_ORDINAL_ROW = 512;
   private const long MAX_CODE_BYTES = 262144;
-  private const long MAX_STATEMENTS = 4096;
   private const long OPERAND_LOCAL = 1;
-  private const long STAGING_BYTES = 180736;
+  // Body columns, source offsets, loop starts, call starts and owner biases.
+  private const long STAGING_BYTES = (BODY_ROWS + 256 * 3 + 64) * 8;
   private const long STATEMENT_BLOCK_ROW = 4096;
-  private const long STATEMENT_ORDINAL_ROW = 8192;
-  private const long STATEMENT_SOURCE_START_ROW = 12288;
 
   /// Reports one complete canonical loop code extent.
   public record LoopInstructionProductPlan(long instructionCount, long length, boolean valid) {}
 
-  private long rebaseBodyOpcode(long opcode, long boundary, long bias) {
-    long base = -1;
+  private boolean localOpcode(long opcode) {
     if (STATEMENT_LOCAL_LONG_COPY_BASE - 1 < opcode) {
       if (opcode < STATEMENT_LOCAL_LONG_COPY_BASE + 256) {
-        base = STATEMENT_LOCAL_LONG_COPY_BASE;
+        return true;
       }
     }
 
     if (STATEMENT_LOCAL_UPDATE_ADD_LITERAL_BASE - 1 < opcode) {
       if (opcode < STATEMENT_LOCAL_ASSIGN_BOOLEAN_LOCAL_BASE + 256) {
-        base = opcode / 256 * 256;
+        return true;
       }
     }
 
     if (BODY_ASSERT_EQ_LITERAL_BASE - 1 < opcode) {
       if (opcode < BODY_BOOLEAN_LITERAL) {
-        base = opcode / 256 * 256;
+        return true;
       }
     }
 
     if (BODY_ASSIGN_BOOLEAN_LITERAL_BASE - 1 < opcode) {
       if (opcode < BODY_ASSIGN_BOOLEAN_LOCAL_BASE + 256) {
-        base = opcode / 256 * 256;
+        return true;
       }
     }
 
     if (BODY_BOOLEAN_EQ_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_BOOLEAN_EQ_LITERAL_BASE + 256) {
-        base = BODY_BOOLEAN_EQ_LITERAL_BASE;
-      }
-    }
-
-    if (BODY_ASSERT_LITERAL_LT_BASE - 1 < opcode) {
       if (opcode < BODY_ASSERT_LOCAL_LT_BASE + 256) {
-        base = opcode / 256 * 256;
+        return true;
       }
     }
 
     if (BODY_LONG_MUL_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_LONG_MUL_LITERAL_BASE + 256) {
-        base = BODY_LONG_MUL_LITERAL_BASE;
-      }
+      return opcode < BODY_LONG_ADD_LOCAL_BASE + 256;
     }
 
-    if (BODY_LONG_ADD_LOCAL_BASE - 1 < opcode) {
-      if (opcode < BODY_LONG_ADD_LOCAL_BASE + 256) {
-        base = BODY_LONG_ADD_LOCAL_BASE;
-      }
-    }
+    return false;
+  }
 
-    if (base < 0) {
-      return opcode;
-    }
-
-    long local = opcode - base;
+  private long shifted(long local, long boundary) {
     if (local < boundary) {
-      return opcode;
+      return local;
     }
 
-    return opcode + bias;
+    return local + LOOP_FRAME_LOCAL_COUNT;
   }
 
-  private long rebaseUtf8Operand(long operand, long boundary, long bias) {
-    long text = operand / 256;
-    long index = operand % 256;
-    if (boundary < text + 1) {
-      text += bias;
+  private boolean rebaseBody(long body, long boundary, borrow mut words rows) {
+    long base = rows[BODY_LOCAL_BASE_ROW + body];
+    set(rows, BODY_LOCAL_BASE_ROW + body, base + LOOP_FRAME_LOCAL_COUNT);
+    long opcode = rows[BODY_OPCODE_ROW + body];
+    if (localOpcode(opcode)) {
+      long local = shifted(opcode % 256, boundary);
+      if (255 < local) {
+        return false;
+      }
+
+      set(rows, BODY_OPCODE_ROW + body, opcode / 256 * 256 + local);
     }
 
-    if (boundary < index + 1) {
-      index += bias;
-    }
-
-    return text * 256 + index;
-  }
-
-  private void rebaseBodyProduct(long body, long boundary, long bias, borrow mut words bodyRows) {
-    long localBase = bodyRows[BODY_LOCAL_BASE_ROW + body];
-    set(bodyRows, BODY_LOCAL_BASE_ROW + body, localBase + bias);
-    long opcode = bodyRows[BODY_OPCODE_ROW + body];
-    set(bodyRows, BODY_OPCODE_ROW + body, rebaseBodyOpcode(opcode, boundary, bias));
-    long operand = bodyRows[BODY_OPERAND_ROW + body];
-    boolean bufferOperand = opcode == BODY_WORDS_GET;
-    if (opcode == BODY_WORDS_SET) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_WORDS_COPY) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_BYTES_GET) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_BYTES_SET) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_BYTES_COPY) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_BYTEVIEW_GET) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_WORDS_GET_OFFSET) {
-      bufferOperand = true;
-    }
-
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-      bufferOperand = true;
-    }
-
-    boolean utf8Operand = opcode == BODY_UTF8_SCALAR;
+    long operand = rows[BODY_OPERAND_ROW + body];
+    boolean text = opcode == BODY_UTF8_SCALAR;
     if (opcode == BODY_UTF8_WIDTH) {
-      utf8Operand = true;
+      text = true;
     }
 
-    if (utf8Operand) {
-      set(bodyRows, BODY_OPERAND_ROW + body, rebaseUtf8Operand(operand, boundary, bias));
+    if (text) {
+      long owner = shifted(operand / 256, boundary);
+      long index = shifted(operand % 256, boundary);
+      if (255 < index) {
+        return false;
+      }
+
+      operand = owner * 256 + index;
     } else {
-      if (bufferOperand) {
-        set(
-          bodyRows,
-          BODY_OPERAND_ROW + body,
-          rebaseLoopBufferOperand(opcode, operand, boundary, bias)
-        );
+      if (rows[BODY_OPERAND_KIND_ROW + body] == OPERAND_LOCAL) {
+        operand = shifted(operand, boundary);
       } else {
-        if (bodyRows[BODY_OPERAND_KIND_ROW + body] == OPERAND_LOCAL) {
-          if (boundary < operand + 1) {
-            set(bodyRows, BODY_OPERAND_ROW + body, operand + bias);
-          }
-        }
+        // The tuple decoder leaves scalar literals alone.
+        operand = rebaseLoopBufferOperand(opcode, operand, boundary, LOOP_FRAME_LOCAL_COUNT);
       }
     }
+
+    set(rows, BODY_OPERAND_ROW + body, operand);
+    return true;
   }
 
-  private long sourceStatementForLoop(
+  private long sourceStatement(
     long loop,
-    long loopCount,
-    borrow mut words loopRows,
-    long statementCount,
-    borrow mut words statementRows
+    LoopInputs inputs,
+    borrow mut words loops,
+    borrow mut words statements
   ) {
-    assert(-1 < loop);
-    assert(loop < loopCount);
     long selected = -1;
-    long matches = 0;
     long candidate = 0;
-    while (candidate < statementCount) limit MAX_STATEMENTS {
-      if (statementRows[candidate] == loopRows[loop]) {
+    while (candidate < inputs.statements) limit 4096 {
+      if (statements[candidate] == loops[loop]) {
         if (
-          statementRows[STATEMENT_ORDINAL_ROW + candidate] == loopRows[LOOP_STATEMENT_ORDINAL_ROW
-            + loop]
+          statements[LOOP_STATEMENT_ORDINAL_ROW + candidate] == loops[LOOP_ORDINAL_ROW + loop]
         ) {
+          if (-1 < selected) {
+            return -1;
+          }
+
           selected = candidate;
-          matches += 1;
         }
       }
 
       candidate += 1;
     }
 
-    if (matches != 1) {
-      return -1;
-    }
-
     return selected;
   }
 
-  private long nextRootLoop(
-    long priorStart,
-    long loopCount,
-    borrow mut words loopRows,
-    long statementCount,
-    borrow mut words statementRows
+  private boolean validLoop(
+    long loop,
+    LoopInputs inputs,
+    borrow mut words loops,
+    borrow mut words statements,
+    borrow mut words bases,
+    borrow mut words starts
   ) {
-    long selected = loopCount;
-    long selectedStart = 2147483647;
-    long matches = 0;
+    long owner = loops[loop];
+    if (owner < 0) {
+      return false;
+    }
+
+    if (63 < owner) {
+      return false;
+    }
+
+    long depth = loops[LOOP_DEPTH_ROW + loop];
+    if (depth < 1) {
+      return false;
+    }
+
+    if (4 < depth) {
+      return false;
+    }
+
+    if (bases[loop] < 0) {
+      return false;
+    }
+
+    if (256 - LOOP_FRAME_LOCAL_COUNT < bases[loop]) {
+      return false;
+    }
+
+    if (starts[loop] < 0) {
+      return false;
+    }
+
+    long count = loops[LOOP_BODY_STATEMENT_COUNT_ROW + loop];
+    if (count == 0) {
+      return true;
+    }
+
+    if (count < 0) {
+      return false;
+    }
+
+    if (64 < count) {
+      return false;
+    }
+
+    long first = loops[LOOP_FIRST_BODY_STATEMENT_ROW + loop];
+    if (first < 0) {
+      return false;
+    }
+
+    if (inputs.statements - count < first) {
+      return false;
+    }
+
+    long block = statements[STATEMENT_BLOCK_ROW + first];
+    if (block < 0) {
+      return false;
+    }
+
+    return block < inputs.blocks;
+  }
+
+  private boolean rebaseFollowingBodies(
+    LoopInputs inputs,
+    long start,
+    long owner,
+    long boundary,
+    borrow mut words statements,
+    borrow mut words bodies
+  ) {
+    long body = 0;
+    while (body < inputs.bodies) limit 4096 {
+      long statement = bodies[body];
+      if (statement < 0) {
+        return false;
+      }
+
+      if (inputs.statements - 1 < statement) {
+        return false;
+      }
+
+      if (statements[statement] == owner) {
+        if (start < statements[LOOP_STATEMENT_START_ROW + statement]) {
+          if (rebaseBody(body, boundary, bodies) == false) {
+            return false;
+          }
+        }
+      }
+
+      body += 1;
+    }
+
+    return true;
+  }
+
+  // A loop row need not follow source order. Keep its source offset in a
+  // separate column so both walks agree without searching statements again.
+  private long prepareLoops(
+    LoopInputs inputs,
+    borrow mut words loops,
+    borrow mut words statements,
+    borrow mut words bases,
+    borrow mut words starts,
+    borrow mut words bodies,
+    borrow mut words sourceStarts
+  ) {
+    long roots = 0;
     long loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      if (loopRows[LOOP_DEPTH_ROW + loop] == 1) {
-        long statement = sourceStatementForLoop(
-          loop,
-          loopCount,
-          loopRows,
-          statementCount,
-          statementRows
-        );
-        if (-1 < statement) {
-          long start = statementRows[STATEMENT_SOURCE_START_ROW + statement];
-          if (priorStart < start) {
-            if (start < selectedStart) {
-              selected = loop;
-              selectedStart = start;
-              matches = 1;
-            } else {
-              if (start == selectedStart) {
-                matches += 1;
-              }
+    while (loop < inputs.loops) limit 256 {
+      if (validLoop(loop, inputs, loops, statements, bases, starts) == false) {
+        return -1;
+      }
+
+      long statement = sourceStatement(loop, inputs, loops, statements);
+      if (statement < 0) {
+        return -1;
+      }
+
+      long start = statements[LOOP_STATEMENT_START_ROW + statement];
+      set(sourceStarts, loop, start);
+      if (loops[LOOP_DEPTH_ROW + loop] == 1) {
+        roots += 1;
+      }
+
+      if (inputs.physical == false) {
+        if (0 < loops[LOOP_BODY_STATEMENT_COUNT_ROW + loop]) {
+          if (
+            rebaseFollowingBodies(
+              inputs,
+              start,
+              loops[loop],
+              bases[loop],
+              statements,
+              bodies
+            ) == false
+          ) {
+            return -1;
+          }
+        }
+      }
+
+      loop += 1;
+    }
+
+    if (roots == 0) {
+      if (0 < inputs.loops) {
+        return -1;
+      }
+    }
+
+    return roots;
+  }
+
+  private long nextRoot(
+    long previous,
+    long count,
+    borrow mut words loops,
+    borrow mut words sourceStarts
+  ) {
+    long selected = -1;
+    long start = 2147483647;
+    long loop = 0;
+    while (loop < count) limit 256 {
+      if (loops[LOOP_DEPTH_ROW + loop] == 1) {
+        long candidate = sourceStarts[loop];
+        if (previous < candidate) {
+          if (candidate < start) {
+            start = candidate;
+            selected = loop;
+          } else {
+            if (candidate == start) {
+              selected = -1;
             }
           }
         }
@@ -245,14 +323,227 @@ classical class LoopInstructionProducts {
       loop += 1;
     }
 
-    if (matches != 1) {
-      return -1;
-    }
-
     return selected;
   }
 
-  /// Emits every root and nested loop from logical fixture or exact physical body coordinates.
+  private LoopInstructionProductPlan walkRoots(
+    boolean publish,
+    long roots,
+    LoopInputs inputs,
+    borrow mut words sourceStarts,
+    borrow mut words loops,
+    borrow mut words conditions,
+    borrow mut words statements,
+    borrow mut words blocks,
+    borrow mut words bodies,
+    borrow mut words callStatements,
+    borrow mut words callWindows,
+    borrow mut words callStarts,
+    borrow byteview callCode,
+    borrow mut words guards,
+    borrow mut words bases,
+    borrow mut words starts,
+    borrow mut words biases,
+    borrow mut words windows,
+    borrow mut bytes output
+  ) {
+    long previous = -1;
+    long cursor = 0;
+    long instructions = 0;
+    long index = 0;
+    while (index < roots) limit 256 {
+      long loop = nextRoot(previous, inputs.loops, loops, sourceStarts);
+      if (loop < 0) {
+        return new LoopInstructionProductPlan(0, 0, false);
+      }
+
+      previous = sourceStarts[loop];
+      long owner = loops[loop];
+      long position = starts[loop];
+      if (publish == false) {
+        position += biases[owner];
+        set(starts, loop, position);
+      }
+
+      LoopSite site = new LoopSite(position, cursor, publish);
+      LoopNestedBlockPlan plan = writeNestedLoopInstructionProduct(
+        loop,
+        1,
+        inputs,
+        site,
+        loops,
+        conditions,
+        statements,
+        blocks,
+        bodies,
+        callStatements,
+        callWindows,
+        callStarts,
+        callCode,
+        guards,
+        bases,
+        windows,
+        output
+      );
+      if (plan.valid == false) {
+        return new LoopInstructionProductPlan(0, 0, false);
+      }
+
+      if (publish == false) {
+        set(biases, owner, biases[owner] + plan.instructionCount);
+      }
+
+      cursor += plan.length;
+      instructions += plan.instructionCount;
+      index += 1;
+    }
+
+    return new LoopInstructionProductPlan(instructions, cursor, true);
+  }
+
+  private void copyColumns(
+    long columns,
+    long stride,
+    long count,
+    borrow mut words source,
+    borrow mut words target
+  ) {
+    long column = 0;
+    while (column < columns) limit 5 {
+      long row = 0;
+      while (row < count) limit 4096 {
+        long cell = column * stride + row;
+        set(target, cell, source[cell]);
+        row += 1;
+      }
+
+      column += 1;
+    }
+  }
+
+  private LoopInstructionProductPlan compileRoots(
+    LoopInputs inputs,
+    borrow mut words sourceStarts,
+    borrow mut words loops,
+    borrow mut words conditions,
+    borrow mut words statements,
+    borrow mut words blocks,
+    borrow mut words bodies,
+    borrow mut words callStatements,
+    borrow mut words callWindows,
+    borrow mut words callStarts,
+    borrow byteview callCode,
+    borrow mut words guards,
+    borrow mut words bases,
+    borrow mut words starts,
+    borrow mut words biases,
+    borrow mut words windows,
+    borrow mut bytes output
+  ) {
+    long roots = prepareLoops(inputs, loops, statements, bases, starts, bodies, sourceStarts);
+    if (roots < 0) {
+      return new LoopInstructionProductPlan(0, 0, false);
+    }
+
+    LoopInstructionProductPlan measured = walkRoots(
+      false,
+      roots,
+      inputs,
+      sourceStarts,
+      loops,
+      conditions,
+      statements,
+      blocks,
+      bodies,
+      callStatements,
+      callWindows,
+      callStarts,
+      callCode,
+      guards,
+      bases,
+      starts,
+      biases,
+      windows,
+      output
+    );
+    if (measured.valid == false) {
+      return measured;
+    }
+
+    LoopInstructionProductPlan emitted = walkRoots(
+      true,
+      roots,
+      inputs,
+      sourceStarts,
+      loops,
+      conditions,
+      statements,
+      blocks,
+      bodies,
+      callStatements,
+      callWindows,
+      callStarts,
+      callCode,
+      guards,
+      bases,
+      starts,
+      biases,
+      windows,
+      output
+    );
+    assert(emitted.valid);
+    assert(emitted.length == measured.length);
+    assert(emitted.instructionCount == measured.instructionCount);
+    return emitted;
+  }
+
+  private void requireInputs(
+    LoopInputs inputs,
+    borrow mut words conditions,
+    borrow mut words loops,
+    borrow mut words statements,
+    borrow mut words blocks,
+    borrow mut words bodies,
+    borrow mut words callStatements,
+    borrow mut words callWindows,
+    borrow mut words callStarts,
+    borrow byteview callCode,
+    borrow mut words guards,
+    borrow mut words bases,
+    borrow mut words starts,
+    borrow mut words windows,
+    borrow mut bytes output
+  ) {
+    assert(-1 < inputs.loops);
+    assert(inputs.loops < 257);
+    assert(bufferLength(conditions) == 1536);
+    assert(bufferLength(loops) == 2304);
+    assert(-1 < inputs.statements);
+    assert(inputs.statements < 4097);
+    assert(bufferLength(statements) == LOOP_STATEMENT_ROWS);
+    assert(-1 < inputs.blocks);
+    assert(inputs.blocks < 1025);
+    assert(bufferLength(blocks) == 6144);
+    assert(-1 < inputs.bodies);
+    assert(inputs.bodies < 4097);
+    assert(bufferLength(bodies) == BODY_ROWS);
+    assert(-1 < inputs.calls);
+    assert(inputs.calls < 257);
+    assert(bufferLength(callStatements) == 256);
+    assert(bufferLength(callWindows) == 768);
+    assert(bufferLength(callStarts) == 256);
+    assert(bufferLength(callCode) == MAX_CODE_BYTES);
+    assert(-1 < inputs.nested);
+    assert(inputs.nested < 4097);
+    assert(bufferLength(guards) == NESTED_ROWS);
+    assert(bufferLength(bases) == 256);
+    assert(bufferLength(starts) == 256);
+    assert(bufferLength(windows) == 768);
+    assert(bufferLength(output) == MAX_CODE_BYTES);
+  }
+
+  /// Measures the entire forest before emitting the first root. Conditions
+  /// are read-only. Only logical body coordinates and instruction starts move.
   public LoopInstructionProductPlan writeLoopInstructionProducts(
     boolean bodyCoordinatesPhysical,
     long loopCount,
@@ -276,346 +567,73 @@ classical class LoopInstructionProducts {
     borrow mut words loopWindowRows,
     borrow mut bytes output
   ) {
-    assert(-1 < loopCount);
-    assert(loopCount < LOOP_COUNT_LIMIT + 1);
-    assert(bufferLength(conditionRows) == CONDITION_ROWS);
-    assert(bufferLength(loopRows) == 2304);
-    assert(-1 < statementCount);
-    assert(statementCount < MAX_STATEMENTS + 1);
-    assert(bufferLength(statementRows) == LOOP_STATEMENT_ROWS);
-    assert(-1 < blockCount);
-    assert(blockCount < BLOCK_COUNT_LIMIT + 1);
-    assert(bufferLength(blockRows) == 6144);
-    assert(-1 < bodyCount);
-    assert(bodyCount < BODY_COUNT_LIMIT + 1);
-    assert(bufferLength(bodyRows) == BODY_ROWS);
-    assert(-1 < callCount);
-    assert(callCount < 257);
-    assert(bufferLength(callStatements) == 256);
-    assert(bufferLength(callWindowRows) == 768);
-    assert(bufferLength(callInstructionStarts) == 256);
-    assert(bufferLength(callCode) == MAX_CODE_BYTES);
-    assert(-1 < nestedCount);
-    assert(nestedCount < BODY_COUNT_LIMIT + 1);
-    assert(bufferLength(nestedRows) == NESTED_ROWS);
-    assert(bufferLength(loopLocalBases) == LOOP_COUNT_LIMIT);
-    assert(bufferLength(loopInstructionStarts) == LOOP_COUNT_LIMIT);
-    assert(bufferLength(loopWindowRows) == 768);
-    assert(bufferLength(output) == MAX_CODE_BYTES);
+    LoopInputs inputs = new LoopInputs(
+      statementCount,
+      blockCount,
+      bodyCount,
+      callCount,
+      loopCount,
+      nestedCount,
+      bodyCoordinatesPhysical
+    );
+    requireInputs(
+      inputs,
+      conditionRows,
+      loopRows,
+      statementRows,
+      blockRows,
+      bodyRows,
+      callStatements,
+      callWindowRows,
+      callInstructionStarts,
+      callCode,
+      nestedRows,
+      loopLocalBases,
+      loopInstructionStarts,
+      loopWindowRows,
+      output
+    );
 
     region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 5);
-    words stagedBodies = allocate(staging, BODY_ROWS);
-    words stagedConditions = allocate(staging, CONDITION_ROWS);
-    words stagedInstructionStarts = allocate(staging, LOOP_COUNT_LIMIT);
-    words stagedCallInstructionStarts = allocate(staging, CALL_COUNT_LIMIT);
-    words ownerInstructionBiases = allocate(staging, /* length= */ 64);
-    long column = 0;
-    while (column < 5) limit 5 {
-      long copiedBody = 0;
-      while (copiedBody < bodyCount) limit BODY_COUNT_LIMIT {
-        set(
-          stagedBodies,
-          column * BODY_COUNT_LIMIT + copiedBody,
-          bodyRows[column * BODY_COUNT_LIMIT + copiedBody]
-        );
-        copiedBody += 1;
-      }
+    words bodies = allocate(staging, BODY_ROWS);
+    words sourceStarts = allocate(staging, 256);
+    words starts = allocate(staging, 256);
+    words calls = allocate(staging, 256);
+    words biases = allocate(staging, 64);
+    copyColumns(5, 4096, bodyCount, bodyRows, bodies);
+    copyColumns(1, 256, loopCount, loopInstructionStarts, starts);
+    copyColumns(1, 256, callCount, callInstructionStarts, calls);
 
-      column += 1;
+    LoopInstructionProductPlan plan = compileRoots(
+      inputs,
+      sourceStarts,
+      loopRows,
+      conditionRows,
+      statementRows,
+      blockRows,
+      bodies,
+      callStatements,
+      callWindowRows,
+      calls,
+      callCode,
+      nestedRows,
+      loopLocalBases,
+      starts,
+      biases,
+      loopWindowRows,
+      output
+    );
+    if (plan.valid) {
+      copyColumns(1, 256, loopCount, starts, loopInstructionStarts);
+      copyColumns(1, 256, callCount, calls, callInstructionStarts);
     }
 
-    column = 0;
-    while (column < 6) limit 6 {
-      long condition = 0;
-      while (condition < loopCount) limit LOOP_COUNT_LIMIT {
-        set(
-          stagedConditions,
-          column * LOOP_COUNT_LIMIT + condition,
-          conditionRows[column * LOOP_COUNT_LIMIT + condition]
-        );
-        condition += 1;
-      }
-
-      column += 1;
-    }
-
-    long row = 0;
-    while (row < callCount) limit CALL_COUNT_LIMIT {
-      set(stagedCallInstructionStarts, row, callInstructionStarts[row]);
-      row += 1;
-    }
-
-    boolean valid = true;
-    long loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      long owner = loopRows[loop];
-      if (owner < 0) {
-        valid = false;
-      }
-
-      if (63 < owner) {
-        valid = false;
-      }
-
-      long depth = loopRows[LOOP_DEPTH_ROW + loop];
-      if (depth < 1) {
-        valid = false;
-      }
-
-      if (4 < depth) {
-        valid = false;
-      }
-
-      long bodyStatementCount = loopRows[LOOP_BODY_STATEMENT_COUNT_ROW + loop];
-      long firstBodyStatement = loopRows[LOOP_FIRST_BODY_STATEMENT_ROW + loop];
-      if (bodyStatementCount < 0) {
-        valid = false;
-      }
-
-      if (64 < bodyStatementCount) {
-        valid = false;
-      }
-
-      if (0 < bodyStatementCount) {
-        if (firstBodyStatement < 0) {
-          valid = false;
-        }
-
-        if (statementCount - bodyStatementCount < firstBodyStatement) {
-          valid = false;
-        }
-      }
-
-      long loopBlock = -1;
-      if (valid) {
-        if (0 < bodyStatementCount) {
-          loopBlock = statementRows[STATEMENT_BLOCK_ROW + firstBodyStatement];
-          if (loopBlock < 0) {
-            valid = false;
-          }
-
-          if (blockCount - 1 < loopBlock) {
-            valid = false;
-          }
-        }
-      }
-
-      long localBase = loopLocalBases[loop];
-      if (localBase < 0) {
-        valid = false;
-      }
-
-      if (loopInstructionStarts[loop] < 0) {
-        valid = false;
-      }
-
-      long sourceLoopStatement = sourceStatementForLoop(
-        loop,
-        loopCount,
-        loopRows,
-        statementCount,
-        statementRows
-      );
-      if (sourceLoopStatement < 0) {
-        valid = false;
-      }
-
-      if (valid) {
-        if (bodyCoordinatesPhysical == false) {
-          if (0 < bodyStatementCount) {
-            long body = 0;
-            while (body < bodyCount) limit BODY_COUNT_LIMIT {
-              long statement = stagedBodies[body];
-              if (statementRows[statement] == loopRows[loop]) {
-                if (
-                  statementRows[STATEMENT_SOURCE_START_ROW + sourceLoopStatement]
-                    < statementRows[STATEMENT_SOURCE_START_ROW + statement]
-                ) {
-                  rebaseBodyProduct(body, localBase, LOOP_FRAME_LOCAL_COUNT, stagedBodies);
-                }
-              }
-
-              body += 1;
-            }
-          }
-        }
-      }
-
-      loop += 1;
-    }
-
-    long requiredLength = 0;
-    long requiredInstructions = 0;
-    long rootCount = 0;
-    loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      if (loopRows[LOOP_DEPTH_ROW + loop] == 1) {
-        rootCount += 1;
-      }
-
-      loop += 1;
-    }
-
-    long measuredRootCount = 0;
-    long priorRootStart = -1;
-    while (measuredRootCount < rootCount) limit LOOP_COUNT_LIMIT {
-      long measuredLoop = nextRootLoop(
-        priorRootStart,
-        loopCount,
-        loopRows,
-        statementCount,
-        statementRows
-      );
-      if (measuredLoop < 0) {
-        valid = false;
-        measuredRootCount = rootCount;
-      } else {
-        long measuredStatement = sourceStatementForLoop(
-          measuredLoop,
-          loopCount,
-          loopRows,
-          statementCount,
-          statementRows
-        );
-        priorRootStart = statementRows[STATEMENT_SOURCE_START_ROW + measuredStatement];
-        long rootOwner = loopRows[measuredLoop];
-        long instructionStart = loopInstructionStarts[measuredLoop]
-          + ownerInstructionBiases[rootOwner];
-        set(stagedInstructionStarts, measuredLoop, instructionStart);
-        NestedLoopInstructionPlan measured = writeNestedLoopInstructionProduct(
-          measuredLoop,
-          loopCount,
-          loopRows,
-          stagedConditions,
-          statementCount,
-          statementRows,
-          blockCount,
-          blockRows,
-          bodyCount,
-          stagedBodies,
-          callCount,
-          callStatements,
-          callWindowRows,
-          stagedCallInstructionStarts,
-          callCode,
-          nestedCount,
-          nestedRows,
-          loopLocalBases,
-          bodyCoordinatesPhysical,
-          instructionStart,
-          /* depth= */ 1,
-          /* publish= */ false,
-          /* outputStart= */ 0,
-          loopWindowRows,
-          output
-        );
-        if (measured.valid) {
-          requiredLength += measured.length;
-          requiredInstructions += measured.instructionCount;
-          set(
-            ownerInstructionBiases,
-            rootOwner,
-            ownerInstructionBiases[rootOwner] + measured.instructionCount
-          );
-        } else {
-          valid = false;
-        }
-
-        measuredRootCount += 1;
-      }
-    }
-
-    if (MAX_CODE_BYTES < requiredLength) {
-      valid = false;
-    }
-
-    if (valid == false) {
-      drop(ownerInstructionBiases);
-      drop(stagedCallInstructionStarts);
-      drop(stagedInstructionStarts);
-      drop(stagedConditions);
-      drop(stagedBodies);
-      drop(staging);
-      return new LoopInstructionProductPlan(0, 0, false);
-    }
-
-    loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      if (loopRows[LOOP_DEPTH_ROW + loop] == 1) {
-        set(loopInstructionStarts, loop, stagedInstructionStarts[loop]);
-      }
-
-      loop += 1;
-    }
-
-    long cursor = 0;
-    long instructionCount = 0;
-    long emittedRootCount = 0;
-    priorRootStart = -1;
-    while (emittedRootCount < rootCount) limit LOOP_COUNT_LIMIT {
-      long emittedLoop = nextRootLoop(
-        priorRootStart,
-        loopCount,
-        loopRows,
-        statementCount,
-        statementRows
-      );
-      assert(-1 < emittedLoop);
-      long emittedStatement = sourceStatementForLoop(
-        emittedLoop,
-        loopCount,
-        loopRows,
-        statementCount,
-        statementRows
-      );
-      priorRootStart = statementRows[STATEMENT_SOURCE_START_ROW + emittedStatement];
-      NestedLoopInstructionPlan emitted = writeNestedLoopInstructionProduct(
-        emittedLoop,
-        loopCount,
-        loopRows,
-        stagedConditions,
-        statementCount,
-        statementRows,
-        blockCount,
-        blockRows,
-        bodyCount,
-        stagedBodies,
-        callCount,
-        callStatements,
-        callWindowRows,
-        stagedCallInstructionStarts,
-        callCode,
-        nestedCount,
-        nestedRows,
-        loopLocalBases,
-        bodyCoordinatesPhysical,
-        stagedInstructionStarts[emittedLoop],
-        /* depth= */ 1,
-        /* publish= */ true,
-        cursor,
-        loopWindowRows,
-        output
-      );
-      assert(emitted.valid);
-      cursor += emitted.length;
-      instructionCount += emitted.instructionCount;
-      emittedRootCount += 1;
-    }
-
-    assert(cursor == requiredLength);
-    assert(instructionCount == requiredInstructions);
-    row = 0;
-    while (row < callCount) limit CALL_COUNT_LIMIT {
-      set(callInstructionStarts, row, stagedCallInstructionStarts[row]);
-      row += 1;
-    }
-
-    drop(ownerInstructionBiases);
-    drop(stagedCallInstructionStarts);
-    drop(stagedInstructionStarts);
-    drop(stagedConditions);
-    drop(stagedBodies);
+    drop(biases);
+    drop(calls);
+    drop(starts);
+    drop(sourceStarts);
+    drop(bodies);
     drop(staging);
-    return new LoopInstructionProductPlan(instructionCount, cursor, true);
+    return plan;
   }
 }

@@ -76,6 +76,20 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         backend + "types/StatementLocalTypes.w");
   }
 
+  @Test
+  void keepsStructuredLoopWritersWithinTheScannerAndFrameLimits() throws Exception {
+    String loops = "compiler/closure/layouts/source/loops/";
+    checkFrames(
+        loops + "LoopInstructionProducts.w",
+        loops + "LoopNestedLoopProducts.w",
+        loops + "LoopNestedBlockProducts.w",
+        loops + "LoopBodyInstructionEncoding.w",
+        loops + "LoopOffsetInstructionEncoding.w",
+        loops + "encoding/LoopArithmeticInstructionEncoding.w",
+        loops + "LoopCallProducts.w",
+        loops + "LoopLocalTypeProducts.w");
+  }
+
   private static void checkFrames(String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.

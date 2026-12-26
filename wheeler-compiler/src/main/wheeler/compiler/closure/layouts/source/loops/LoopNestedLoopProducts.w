@@ -1,674 +1,359 @@
-//! Emits bounded loop windows, including nested loops, from resolved products.
+//! Walks a loop and its nested controls in source order.
 
 module wheeler.compiler.closure.loop_nested_loop_products;
 
-import wheeler.compiler.closure.loop_body_instruction_encoding;
+import wheeler.compiler.backend_scalar_encoding;
 import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.loop_nested_block_products;
-import wheeler.compiler.closure.nested_source_call_windows;
-import wheeler.compiler.encoding;
-import wheeler.compiler.encoding_widths;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
 
 classical class LoopNestedLoopProducts {
-  private const long BODY_COUNT_LIMIT = 4096;
-  private const long BLOCK_COUNT_LIMIT = 1024;
+  private const long LOOP_CONDITION_ROW = 768;
+  private const long LOOP_LIMIT_ROW = 1024;
+  private const long LOOP_FIRST_BODY_STATEMENT_ROW = 1536;
+  private const long LOOP_BODY_STATEMENT_COUNT_ROW = 1792;
+  private const long LOOP_DEPTH_ROW = 2048;
+  private const long LOOP_STATEMENT_ROW = 512;
   private const long CONDITION_LEFT_KIND_ROW = 256;
   private const long CONDITION_LEFT_OPERAND_ROW = 512;
   private const long CONDITION_RIGHT_KIND_ROW = 768;
   private const long CONDITION_RIGHT_OPERAND_ROW = 1024;
-  private const long LOOP_BODY_STATEMENT_COUNT_ROW = 1792;
-  private const long LOOP_CONDITION_ROW = 768;
-  private const long LOOP_COUNT_LIMIT = 256;
-  private const long LOOP_DEPTH_ROW = 2048;
-  private const long LOOP_FIRST_BODY_STATEMENT_ROW = 1536;
-  private const long LOOP_LIMIT_ROW = 1024;
-  private const long LOOP_STATEMENT_ORDINAL_ROW = 512;
+  private const long HEADER_LENGTH = 176;
+  private const long HEADER_INSTRUCTIONS = 7;
   private const long MAX_CODE_BYTES = 262144;
-  private const long MAX_STATEMENTS = 4096;
-  private const long NESTED_EQ_LOCAL = 5;
-  private const long NESTED_LT_LOCAL = 6;
-  private const long NESTED_CONDITION_LITERAL_ROW = 12288;
-  private const long NESTED_CONDITION_LOCAL_ROW = 8192;
-  private const long NESTED_KIND_ROW = 4096;
-  private const long NESTED_LOCAL_BASE_ROW = 16384;
-  private const long OPERAND_LOCAL = 1;
-  private const long STATEMENT_CHILD_COUNT_ROW = 24576;
-  private const long STATEMENT_ORDINAL_ROW = 8192;
-  private const long U64 = ENCODING_WIDTH_U64;
 
-  /// Reports one complete loop window.
-  public record NestedLoopInstructionPlan(long instructionCount, long length, boolean valid) {}
-
-  private long bodyAtStatement(long statement, long bodyCount, borrow mut words bodyRows) {
-    long selected = -1;
-    long matches = 0;
-    long body = 0;
-    while (body < bodyCount) limit BODY_COUNT_LIMIT {
-      if (bodyRows[body] == statement) {
-        selected = body;
-        matches += 1;
-      }
-
-      body += 1;
-    }
-
-    if (matches != 1) {
-      return -1;
-    }
-
-    return selected;
+  private LoopNestedBlockPlan invalidLoop() {
+    return new LoopNestedBlockPlan(0, 0, 0, false);
   }
 
-  private long nestedAtStatement(long statement, long nestedCount, borrow mut words nestedRows) {
-    long selected = -1;
-    long matches = 0;
-    long nested = 0;
-    while (nested < nestedCount) limit BODY_COUNT_LIMIT {
-      if (nestedRows[nested] == statement) {
-        selected = nested;
-        matches += 1;
-      }
-
-      nested += 1;
-    }
-
-    if (matches != 1) {
-      return -1;
-    }
-
-    return selected;
-  }
-
-  private long loopAtStatement(
+  /// Code and local types use the same owner and statement ordinal to
+  /// distinguish a nested loop from a guarded block.
+  public long loopRowAtStatement(
     long statement,
-    long loopCount,
-    borrow mut words loopRows,
-    borrow mut words statementRows
+    long count,
+    borrow mut words loops,
+    borrow mut words statements
   ) {
-    long owner = statementRows[statement];
-    long ordinal = statementRows[STATEMENT_ORDINAL_ROW + statement];
+    long owner = statements[statement];
+    long ordinal = statements[LOOP_STATEMENT_ORDINAL_ROW + statement];
     long selected = -1;
-    long matches = 0;
     long loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      if (loopRows[loop] == owner) {
-        if (loopRows[LOOP_STATEMENT_ORDINAL_ROW + loop] == ordinal) {
+    while (loop < count) limit 256 {
+      if (loops[loop] == owner) {
+        if (loops[LOOP_STATEMENT_ROW + loop] == ordinal) {
+          if (-1 < selected) {
+            return -2;
+          }
+
           selected = loop;
-          matches += 1;
         }
       }
 
       loop += 1;
-    }
-
-    if (matches != 1) {
-      return -1;
     }
 
     return selected;
   }
 
-  private long frameBiasForStatement(
+  private LoopGuard nestedGuard(
     long statement,
-    long loopCount,
-    borrow mut words loopRows,
-    borrow mut words statementRows
+    long nested,
+    LoopInputs inputs,
+    borrow mut words loops,
+    borrow mut words bases,
+    borrow mut words statements,
+    borrow mut words guards
   ) {
-    long owner = statementRows[statement];
-    long ordinal = statementRows[STATEMENT_ORDINAL_ROW + statement];
-    long priorLoops = 0;
-    long loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      if (loopRows[loop] == owner) {
-        if (loopRows[LOOP_STATEMENT_ORDINAL_ROW + loop] < ordinal) {
-          priorLoops += 1;
-        }
-      }
+    long kind = guards[NESTED_KIND_ROW + nested];
+    long left = guards[NESTED_CONDITION_LOCAL_ROW + nested];
+    long right = guards[NESTED_CONDITION_LITERAL_ROW + nested];
+    long base = guards[NESTED_LOCAL_BASE_ROW + nested];
 
-      loop += 1;
-    }
+    // Logical inputs omit the five temporaries of each preceding loop.
+    // A local below the insertion point belongs to the enclosing frame.
+    if (inputs.physical == false) {
+      long ordinal = statements[LOOP_STATEMENT_ORDINAL_ROW + statement];
+      long loop = 0;
+      while (loop < inputs.loops) limit 256 {
+        if (loops[loop] == statements[statement]) {
+          if (loops[LOOP_STATEMENT_ROW + loop] < ordinal) {
+            if (bases[loop] < left + 1) {
+              left += 5;
+            }
 
-    return priorLoops * 5;
-  }
+            if (localGuardOperand(kind)) {
+              if (bases[loop] < right + 1) {
+                right += 5;
+              }
+            }
 
-  private long rebaseLocalForStatement(
-    long local,
-    long statement,
-    long loopCount,
-    borrow mut words loopRows,
-    borrow mut words loopLocalBases,
-    borrow mut words statementRows
-  ) {
-    long owner = statementRows[statement];
-    long ordinal = statementRows[STATEMENT_ORDINAL_ROW + statement];
-    long loop = 0;
-    while (loop < loopCount) limit LOOP_COUNT_LIMIT {
-      if (loopRows[loop] == owner) {
-        if (loopRows[LOOP_STATEMENT_ORDINAL_ROW + loop] < ordinal) {
-          if (loopLocalBases[loop] < local + 1) {
-            local += 5;
+            base += 5;
           }
         }
-      }
 
-      loop += 1;
+        loop += 1;
+      }
     }
 
-    return local;
+    return new LoopGuard(kind, left, right, base);
   }
 
-  private long writeOperand(borrow mut bytes output, long cursor, long kind, long operand) {
-    if (kind == OPERAND_LOCAL) {
-      return writeUnsignedLittleEndian(output, cursor, operand, U64);
-    }
-
+  private boolean validConditionOperand(long kind, long operand) {
     if (kind == 0) {
-      return writeSignedLittleEndian(output, cursor, operand, U64);
+      return true;
     }
 
-    return -1;
+    if (kind != 1) {
+      return false;
+    }
+
+    if (operand < 0) {
+      return false;
+    }
+
+    return operand < 256;
   }
 
-  private NestedLoopInstructionPlan measureBody(
-    long loop,
-    long loopCount,
-    borrow mut words loopRows,
-    borrow mut words conditionRows,
-    long statementCount,
-    borrow mut words statementRows,
-    long blockCount,
-    borrow mut words blockRows,
-    long bodyCount,
-    borrow mut words bodyRows,
-    long callCount,
-    borrow mut words callStatements,
-    borrow mut words callWindowRows,
-    borrow mut words callInstructionStarts,
-    borrow byteview callCode,
-    long nestedCount,
-    borrow mut words nestedRows,
-    borrow mut words loopLocalBases,
-    boolean physicalCoordinates,
-    long instructionBase,
-    long depth,
-    borrow mut words loopWindowRows,
-    borrow mut bytes output
-  ) {
-    long firstStatement = loopRows[LOOP_FIRST_BODY_STATEMENT_ROW + loop];
-    long statementCountForLoop = loopRows[LOOP_BODY_STATEMENT_COUNT_ROW + loop];
-    if (statementCountForLoop < 0) {
-      return new NestedLoopInstructionPlan(0, 0, false);
+  private boolean validCondition(long condition, long count, borrow mut words conditions) {
+    if (condition < 0) {
+      return false;
     }
 
-    if (64 < statementCountForLoop) {
-      return new NestedLoopInstructionPlan(0, 0, false);
+    if (count - 1 < condition) {
+      return false;
     }
 
-    if (0 < statementCountForLoop) {
-      if (firstStatement < 0) {
-        return new NestedLoopInstructionPlan(0, 0, false);
-      }
-
-      if (statementCount - statementCountForLoop < firstStatement) {
-        return new NestedLoopInstructionPlan(0, 0, false);
-      }
+    if (
+      validConditionOperand(
+        conditions[CONDITION_LEFT_KIND_ROW + condition],
+        conditions[CONDITION_LEFT_OPERAND_ROW + condition]
+      ) == false
+    ) {
+      return false;
     }
 
-    long bodyInstructions = 0;
-    long length = 192;
-    long offset = 0;
-    while (offset < statementCountForLoop) limit 64 {
-      long statement = firstStatement + offset;
-      if (statementRows[STATEMENT_CHILD_COUNT_ROW + statement] == 0) {
-        long body = bodyAtStatement(statement, bodyCount, bodyRows);
-        if (body < 0) {
-          NestedSourceCallWindow callWindow = resolveNestedSourceCallWindow(
-            statement,
-            callCount,
-            callStatements,
-            callWindowRows
-          );
-          if (callWindow.valid == false) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          set(callInstructionStarts, callWindow.call, instructionBase + 7 + bodyInstructions);
-          bodyInstructions += callWindow.instructionCount;
-          length += callWindow.length;
-        } else {
-          LoopBodyInstructionExtent extent = loopBodyInstructionExtent(
-            bodyRows[BODY_OPCODE_ROW + body],
-            bodyRows[BODY_OPERAND_ROW + body]
-          );
-          if (extent.valid == false) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          bodyInstructions += extent.instructionCount;
-          length += extent.length;
-        }
-      } else {
-        long childLoop = loopAtStatement(statement, loopCount, loopRows, statementRows);
-        if (-1 < childLoop) {
-          if (4 < depth + 1) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          if (loopRows[LOOP_DEPTH_ROW + childLoop] != depth + 1) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          NestedLoopInstructionPlan child = measureBody(
-            childLoop,
-            loopCount,
-            loopRows,
-            conditionRows,
-            statementCount,
-            statementRows,
-            blockCount,
-            blockRows,
-            bodyCount,
-            bodyRows,
-            callCount,
-            callStatements,
-            callWindowRows,
-            callInstructionStarts,
-            callCode,
-            nestedCount,
-            nestedRows,
-            loopLocalBases,
-            physicalCoordinates,
-            instructionBase + 7 + bodyInstructions,
-            depth + 1,
-            loopWindowRows,
-            output
-          );
-          if (child.valid == false) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          bodyInstructions += child.instructionCount;
-          length += child.length;
-        } else {
-          long nested = nestedAtStatement(statement, nestedCount, nestedRows);
-          if (nested < 0) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          long nestedKind = nestedRows[NESTED_KIND_ROW + nested];
-          long nestedConditionLocal = nestedRows[NESTED_CONDITION_LOCAL_ROW + nested];
-          long nestedConditionRight = nestedRows[NESTED_CONDITION_LITERAL_ROW + nested];
-          long nestedLocalBase = nestedRows[NESTED_LOCAL_BASE_ROW + nested];
-          if (physicalCoordinates == false) {
-            nestedConditionLocal = rebaseLocalForStatement(
-              nestedConditionLocal,
-              statement,
-              loopCount,
-              loopRows,
-              loopLocalBases,
-              statementRows
-            );
-            if (nestedKind == NESTED_EQ_LOCAL) {
-              nestedConditionRight = rebaseLocalForStatement(
-                nestedConditionRight,
-                statement,
-                loopCount,
-                loopRows,
-                loopLocalBases,
-                statementRows
-              );
-            }
-
-            if (nestedKind == NESTED_LT_LOCAL) {
-              nestedConditionRight = rebaseLocalForStatement(
-                nestedConditionRight,
-                statement,
-                loopCount,
-                loopRows,
-                loopLocalBases,
-                statementRows
-              );
-            }
-
-            nestedLocalBase += frameBiasForStatement(
-              statement,
-              loopCount,
-              loopRows,
-              statementRows
-            );
-          }
-
-          LoopNestedBlockPlan nestedPlan = writeLoopNestedBlockProducts(
-            statement,
-            statementCount,
-            statementRows,
-            blockCount,
-            blockRows,
-            bodyCount,
-            bodyRows,
-            callCount,
-            callStatements,
-            callWindowRows,
-            callInstructionStarts,
-            callCode,
-            nestedKind,
-            nestedConditionLocal,
-            nestedConditionRight,
-            nestedLocalBase,
-            instructionBase + 7 + bodyInstructions,
-            /* publish= */ false,
-            /* outputStart= */ 0,
-            output
-          );
-          if (nestedPlan.valid == false) {
-            return new NestedLoopInstructionPlan(0, 0, false);
-          }
-
-          bodyInstructions += nestedPlan.instructionCount;
-          length += nestedPlan.length;
-        }
-      }
-
-      offset += 1;
-    }
-
-    return new NestedLoopInstructionPlan(bodyInstructions + 8, length, true);
+    return validConditionOperand(
+      conditions[CONDITION_RIGHT_KIND_ROW + condition],
+      conditions[CONDITION_RIGHT_OPERAND_ROW + condition]
+    );
   }
 
-  /// Emits one root or nested loop after a complete recursive extent pass.
-  public NestedLoopInstructionPlan writeNestedLoopInstructionProduct(
-    long loop,
-    long loopCount,
-    borrow mut words loopRows,
-    borrow mut words conditionRows,
-    long statementCount,
-    borrow mut words statementRows,
-    long blockCount,
-    borrow mut words blockRows,
-    long bodyCount,
-    borrow mut words bodyRows,
-    long callCount,
-    borrow mut words callStatements,
-    borrow mut words callWindowRows,
-    borrow mut words callInstructionStarts,
-    borrow byteview callCode,
-    long nestedCount,
-    borrow mut words nestedRows,
-    borrow mut words loopLocalBases,
-    boolean physicalCoordinates,
-    long instructionBase,
-    long depth,
-    boolean publish,
-    long outputStart,
-    borrow mut words loopWindowRows,
+  private void writeHeader(
+    LoopSite site,
+    long base,
+    long limitValue,
+    long condition,
+    long target,
+    borrow mut words conditions,
     borrow mut bytes output
   ) {
-    assert(-1 < loop);
-    assert(loop < loopCount);
-    assert(loopCount < LOOP_COUNT_LIMIT + 1);
-    assert(statementCount < MAX_STATEMENTS + 1);
-    assert(blockCount < BLOCK_COUNT_LIMIT + 1);
-    assert(bodyCount < BODY_COUNT_LIMIT + 1);
-    assert(callCount < 257);
-    assert(bufferLength(callStatements) == 256);
-    assert(bufferLength(callWindowRows) == 768);
-    assert(bufferLength(callInstructionStarts) == 256);
-    assert(bufferLength(callCode) == MAX_CODE_BYTES);
-    assert(nestedCount < BODY_COUNT_LIMIT + 1);
-    assert(bufferLength(output) == MAX_CODE_BYTES);
-    NestedLoopInstructionPlan measured = measureBody(
-      loop,
-      loopCount,
-      loopRows,
-      conditionRows,
-      statementCount,
-      statementRows,
-      blockCount,
-      blockRows,
-      bodyCount,
-      bodyRows,
-      callCount,
+    long cursor = writeBinary(output, site.cursor, OPCODE_LOCAL_CONST, base, limitValue);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, base + 1, 0);
+
+    // The back edge skips those initializers. Each visit reloads both
+    // operands before testing the remaining iteration allowance.
+    long left = scalarLoad(conditions[CONDITION_LEFT_KIND_ROW + condition] == 1);
+    long right = scalarLoad(conditions[CONDITION_RIGHT_KIND_ROW + condition] == 1);
+    cursor = writeScalarPair(
+      output,
+      cursor,
+      base + 2,
+      left,
+      conditions[CONDITION_LEFT_OPERAND_ROW + condition],
+      right,
+      conditions[CONDITION_RIGHT_OPERAND_ROW + condition],
+      OPCODE_LOCAL_LT
+    );
+    cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, base + 4, target);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_LOOP_CHECK, base + 1, base);
+    assert(cursor == site.cursor + HEADER_LENGTH);
+  }
+
+  private LoopNestedBlockPlan walkStatement(
+    long statement,
+    long depth,
+    LoopInputs inputs,
+    LoopSite site,
+    borrow mut words loops,
+    borrow mut words conditions,
+    borrow mut words statements,
+    borrow mut words blocks,
+    borrow mut words bodies,
+    borrow mut words callStatements,
+    borrow mut words callWindows,
+    borrow mut words callStarts,
+    borrow byteview callCode,
+    borrow mut words guards,
+    borrow mut words bases,
+    borrow mut words windows,
+    borrow mut bytes output
+  ) {
+    if (statements[LOOP_STATEMENT_CHILD_COUNT_ROW + statement] == 0) {
+      return writeLoopChild(
+        statement,
+        inputs,
+        site,
+        bodies,
+        callStatements,
+        callWindows,
+        callStarts,
+        callCode,
+        output
+      );
+    }
+
+    long child = loopRowAtStatement(statement, inputs.loops, loops, statements);
+    if (-1 < child) {
+      return writeNestedLoopInstructionProduct(
+        child,
+        depth + 1,
+        inputs,
+        site,
+        loops,
+        conditions,
+        statements,
+        blocks,
+        bodies,
+        callStatements,
+        callWindows,
+        callStarts,
+        callCode,
+        guards,
+        bases,
+        windows,
+        output
+      );
+    }
+
+    if (child != -1) {
+      return invalidLoop();
+    }
+
+    long nested = loopStatementRow(statement, inputs.nested, guards);
+    if (nested < 0) {
+      return invalidLoop();
+    }
+
+    LoopGuard guard = nestedGuard(
+      statement,
+      nested,
+      inputs,
+      loops,
+      bases,
+      statements,
+      guards
+    );
+    return walkLoopBlock(
+      statement,
+      inputs,
+      guard,
+      site,
+      statements,
+      blocks,
+      bodies,
       callStatements,
-      callWindowRows,
-      callInstructionStarts,
+      callWindows,
+      callStarts,
       callCode,
-      nestedCount,
-      nestedRows,
-      loopLocalBases,
-      physicalCoordinates,
-      instructionBase,
-      depth,
-      loopWindowRows,
       output
     );
-    if (measured.valid == false) {
-      return measured;
+  }
+
+  /// The root driver measures every loop before calling this walk with
+  /// publication enabled. Each child occupies the same window on both passes.
+  public LoopNestedBlockPlan writeNestedLoopInstructionProduct(
+    long loop,
+    long depth,
+    LoopInputs inputs,
+    LoopSite site,
+    borrow mut words loops,
+    borrow mut words conditions,
+    borrow mut words statements,
+    borrow mut words blocks,
+    borrow mut words bodies,
+    borrow mut words callStatements,
+    borrow mut words callWindows,
+    borrow mut words callStarts,
+    borrow byteview callCode,
+    borrow mut words guards,
+    borrow mut words bases,
+    borrow mut words windows,
+    borrow mut bytes output
+  ) {
+    if (4 < depth) {
+      return invalidLoop();
     }
 
-    if (publish == false) {
-      return measured;
+    if (loops[LOOP_DEPTH_ROW + loop] != depth) {
+      return invalidLoop();
     }
 
-    if (MAX_CODE_BYTES - outputStart < measured.length) {
-      return new NestedLoopInstructionPlan(0, 0, false);
+    long condition = loops[LOOP_CONDITION_ROW + loop];
+    if (validCondition(condition, inputs.loops, conditions) == false) {
+      return invalidLoop();
     }
 
-    long cursor = outputStart;
-    long condition = loopRows[LOOP_CONDITION_ROW + loop];
-    long localBase = loopLocalBases[loop];
-    long leftKind = conditionRows[CONDITION_LEFT_KIND_ROW + condition];
-    long rightKind = conditionRows[CONDITION_RIGHT_KIND_ROW + condition];
-    long leftOpcode = OPCODE_LOCAL_CONST;
-    if (leftKind == OPERAND_LOCAL) {
-      leftOpcode = OPCODE_LOCAL_MOVE;
-    }
-
-    long rightOpcode = OPCODE_LOCAL_CONST;
-    if (rightKind == OPERAND_LOCAL) {
-      rightOpcode = OPCODE_LOCAL_MOVE;
-    }
-
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeSignedLittleEndian(output, cursor, loopRows[LOOP_LIMIT_ROW + loop], U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeSignedLittleEndian(output, cursor, 0, U64);
-    cursor = writeInstructionHeader(output, cursor, leftOpcode, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeOperand(
-      output,
-      cursor,
-      leftKind,
-      conditionRows[CONDITION_LEFT_OPERAND_ROW + condition]
-    );
-    cursor = writeInstructionHeader(output, cursor, rightOpcode, INSTRUCTION_FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-    cursor = writeOperand(
-      output,
-      cursor,
-      rightKind,
-      conditionRows[CONDITION_RIGHT_OPERAND_ROW + condition]
-    );
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LT, INSTRUCTION_FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-    long exitHeader = cursor;
-    cursor = writeInstructionHeader(
-      output,
-      cursor,
-      OPCODE_JUMP_IF_ZERO,
-      INSTRUCTION_FORM_BINARY
-    );
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, 0, U64);
-    cursor = writeInstructionHeader(
-      output,
-      cursor,
-      OPCODE_LOCAL_LOOP_CHECK,
-      INSTRUCTION_FORM_BINARY
-    );
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-
-    long firstStatement = loopRows[LOOP_FIRST_BODY_STATEMENT_ROW + loop];
-    long count = loopRows[LOOP_BODY_STATEMENT_COUNT_ROW + loop];
-    long bodyInstructions = 0;
+    long first = loops[LOOP_FIRST_BODY_STATEMENT_ROW + loop];
+    long children = loops[LOOP_BODY_STATEMENT_COUNT_ROW + loop];
+    long length = HEADER_LENGTH;
+    long count = HEADER_INSTRUCTIONS;
     long offset = 0;
-    while (offset < count) limit 64 {
-      long statement = firstStatement + offset;
-      if (statementRows[STATEMENT_CHILD_COUNT_ROW + statement] == 0) {
-        long body = bodyAtStatement(statement, bodyCount, bodyRows);
-        if (-1 < body) {
-          long next = writeLoopBodyInstructionProduct(output, cursor, body, bodyRows);
-          assert(-1 < next);
-          cursor = next;
-          LoopBodyInstructionExtent extent = loopBodyInstructionExtent(
-            bodyRows[BODY_OPCODE_ROW + body],
-            bodyRows[BODY_OPERAND_ROW + body]
-          );
-          assert(extent.valid);
-          bodyInstructions += extent.instructionCount;
-        } else {
-          NestedSourceCallWindow callWindow = resolveNestedSourceCallWindow(
-            statement,
-            callCount,
-            callStatements,
-            callWindowRows
-          );
-          assert(callWindow.valid);
-          long emittedCallEnd = writeNestedSourceCallWindow(
-            callWindow.call,
-            callWindowRows,
-            callCode,
-            cursor,
-            output
-          );
-          assert(-1 < emittedCallEnd);
-          cursor = emittedCallEnd;
-          bodyInstructions += callWindow.instructionCount;
-        }
-      } else {
-        long childLoop = loopAtStatement(statement, loopCount, loopRows, statementRows);
-        if (-1 < childLoop) {
-          NestedLoopInstructionPlan child = writeNestedLoopInstructionProduct(
-            childLoop,
-            loopCount,
-            loopRows,
-            conditionRows,
-            statementCount,
-            statementRows,
-            blockCount,
-            blockRows,
-            bodyCount,
-            bodyRows,
-            callCount,
-            callStatements,
-            callWindowRows,
-            callInstructionStarts,
-            callCode,
-            nestedCount,
-            nestedRows,
-            loopLocalBases,
-            physicalCoordinates,
-            instructionBase + 7 + bodyInstructions,
-            depth + 1,
-            true,
-            cursor,
-            loopWindowRows,
-            output
-          );
-          assert(child.valid);
-          bodyInstructions += child.instructionCount;
-          cursor += child.length;
-        } else {
-          long nested = nestedAtStatement(statement, nestedCount, nestedRows);
-          assert(-1 < nested);
-          long nestedKind = nestedRows[NESTED_KIND_ROW + nested];
-          long nestedConditionLocal = nestedRows[NESTED_CONDITION_LOCAL_ROW + nested];
-          long nestedConditionRight = nestedRows[NESTED_CONDITION_LITERAL_ROW + nested];
-          long nestedLocalBase = nestedRows[NESTED_LOCAL_BASE_ROW + nested];
-          if (physicalCoordinates == false) {
-            nestedConditionLocal = rebaseLocalForStatement(
-              nestedConditionLocal,
-              statement,
-              loopCount,
-              loopRows,
-              loopLocalBases,
-              statementRows
-            );
-            if (nestedKind == NESTED_EQ_LOCAL) {
-              nestedConditionRight = rebaseLocalForStatement(
-                nestedConditionRight,
-                statement,
-                loopCount,
-                loopRows,
-                loopLocalBases,
-                statementRows
-              );
-            }
-
-            if (nestedKind == NESTED_LT_LOCAL) {
-              nestedConditionRight = rebaseLocalForStatement(
-                nestedConditionRight,
-                statement,
-                loopCount,
-                loopRows,
-                loopLocalBases,
-                statementRows
-              );
-            }
-
-            nestedLocalBase += frameBiasForStatement(
-              statement,
-              loopCount,
-              loopRows,
-              statementRows
-            );
-          }
-
-          LoopNestedBlockPlan nestedPlan = writeLoopNestedBlockProducts(
-            statement,
-            statementCount,
-            statementRows,
-            blockCount,
-            blockRows,
-            bodyCount,
-            bodyRows,
-            callCount,
-            callStatements,
-            callWindowRows,
-            callInstructionStarts,
-            callCode,
-            nestedKind,
-            nestedConditionLocal,
-            nestedConditionRight,
-            nestedLocalBase,
-            instructionBase + 7 + bodyInstructions,
-            true,
-            cursor,
-            output
-          );
-          assert(nestedPlan.valid);
-          bodyInstructions += nestedPlan.instructionCount;
-          cursor += nestedPlan.length;
-        }
+    while (offset < children) limit 64 {
+      LoopSite position = new LoopSite(
+        site.instruction + count,
+        site.cursor + length,
+        site.publish
+      );
+      LoopNestedBlockPlan child = walkStatement(
+        first + offset,
+        depth,
+        inputs,
+        position,
+        loops,
+        conditions,
+        statements,
+        blocks,
+        bodies,
+        callStatements,
+        callWindows,
+        callStarts,
+        callCode,
+        guards,
+        bases,
+        windows,
+        output
+      );
+      if (child.valid == false) {
+        return invalidLoop();
       }
 
+      count += child.instructionCount;
+      length += child.length;
       offset += 1;
     }
 
-    cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, INSTRUCTION_FORM_UNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, instructionBase + 2, U64);
-    long exitTarget = instructionBase + 8 + bodyInstructions;
-    long exitCursor = writeUnsignedLittleEndian(output, exitHeader + 16, exitTarget, U64);
-    assert(exitCursor == exitHeader + 24);
-    assert(cursor - outputStart == measured.length);
-    set(loopWindowRows, loop, outputStart);
-    set(loopWindowRows, 256 + loop, measured.instructionCount);
-    set(loopWindowRows, 512 + loop, measured.length);
-    return measured;
+    if (MAX_CODE_BYTES - length - 16 < site.cursor) {
+      return invalidLoop();
+    }
+
+    if (site.publish) {
+      writeHeader(
+        site,
+        bases[loop],
+        loops[LOOP_LIMIT_ROW + loop],
+        condition,
+        site.instruction + count + 1,
+        conditions,
+        output
+      );
+      long end = writeUnary(output, site.cursor + length, OPCODE_JUMP, site.instruction + 2);
+      assert(end == site.cursor + length + 16);
+      set(windows, loop, site.cursor);
+      set(windows, 256 + loop, count + 1);
+      set(windows, 512 + loop, length + 16);
+    }
+
+    return new LoopNestedBlockPlan(count + 1, length + 16, children, true);
   }
 }

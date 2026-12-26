@@ -144,6 +144,8 @@ Adoption starts with `CoreParsing.w`, whose two loops compact and shift token co
 
 ## Implementation status
 
+- [x] The loop writers walk the same roots and children to measure and emit code. A bad later child leaves earlier calls and branches untouched. Buffer code and local types decode the same borrow bits. The scanner accepts all eight writer modules and every function fits 256 locals.
+
 - [x] Closed single-update local loops have canonical source identities, resolution, local types, instruction forms, and code generation.
 - [x] Physical closure probes identify multi-statement loop bodies as a repeated source-product boundary.
 - [x] `SourceStatementProducts.w` publishes source-independent function owners, parent rows, depths, extents, and local ordinals atomically for empty through four-level nested blocks. Top-level statement indexing consumes a complete balanced multi-statement loop as one range instead of swallowing the following statement. Excess depth, stale or overlapping callable extents, and detached root blocks preserve caller rows.
