@@ -25,10 +25,12 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 /** Native evidence for joining the physical compiler archive and module manifest. */
+@Order(2)
 final class NativeCompilerArchiveClosureExampleTest {
   @Tag("closure-evidence")
   @Test

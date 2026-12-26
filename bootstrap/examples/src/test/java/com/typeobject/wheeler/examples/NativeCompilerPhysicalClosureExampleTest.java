@@ -27,12 +27,14 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
 
 /** Native evidence for exact physical compiler products and linked closure bytes. */
+@Order(1)
 final class NativeCompilerPhysicalClosureExampleTest {
   @TempDir(cleanup = CleanupMode.ON_SUCCESS)
   Path evidence;

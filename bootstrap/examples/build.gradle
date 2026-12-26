@@ -63,9 +63,14 @@ tasks.register('closureEvidenceTest', Test) { testTask ->
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform { includeTags 'closure-evidence' }
 
-    // Keep one worker so all classes see the same product batches. Run two
-    // independent archive passes at a time, regardless of host CPU count.
+    // Only the ordinary test task feeds jacocoTestReport. Avoid recording
+    // unused coverage for each instruction of the full compiler passes.
+    jacoco.enabled = false
+
+    // The final link has the longest tail. Start it before the focused
+    // consumers can tie up both threads waiting for the same product batch.
     maxParallelForks = 1
+    systemProperty 'junit.jupiter.testclass.order.default', 'org.junit.jupiter.api.ClassOrderer$OrderAnnotation'
     systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'
     systemProperty 'junit.jupiter.execution.parallel.mode.classes.default', 'concurrent'
     systemProperty 'junit.jupiter.execution.parallel.config.strategy', 'fixed'
@@ -73,6 +78,10 @@ tasks.register('closureEvidenceTest', Test) { testTask ->
     systemProperty 'junit.jupiter.execution.parallel.config.fixed.max-pool-size', '2'
     systemProperty 'junit.jupiter.execution.timeout.default', '45 m'
     timeout = java.time.Duration.ofMinutes(50)
+    testLogging {
+        events 'started', 'failed', 'skipped'
+        exceptionFormat = 'full'
+    }
     configureExampleInputs(testTask)
     shouldRunAfter tasks.named('test')
 }
