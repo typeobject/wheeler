@@ -126,30 +126,36 @@ frame, code, and artifact limits are separate contracts.
 
 `SourceStatementProducts.w` owns callable statement ranges and balanced block
 trees. `Tokens.w` pairs delimiters once per scan so statement and aggregate
-walks can skip complete child groups. `SourceValueProducts.w` orders the
-block rows by callable and ordinal, then checks that their byte offsets
-increase. `StatementFrames.w` measures each initializer before its destination
+walks can skip complete child groups. `StructuredSourceCoordinates.w` orders
+the block rows by callable and ordinal for both frame planning and code
+placement. Both passes check that source offsets increase. `StatementFrames.w` measures each initializer before its destination
 enters scope. These passes publish only after the last statement succeeds.
 
-`DirectStatementProducts.w` visits root statements in source order. Each
-callable tracks its own instruction count, including call transfers. The
-writer stages eleven buffers in 726,016 bytes. It publishes code, types,
+`DirectStatementProducts.w` visits root statements in source order. The
+writer stages ten buffers in 725,504 bytes. It publishes code, types,
 call destinations and frame widths only after the last root succeeds.
 `RootInstructions.w` binds one scalar expression for a declaration, return
 or assignment. A separate writer handles buffer operands.
 
-`GuardedReturns.w` joins
-a one-arm `if` to its single `return`. A bare Boolean takes one local and a
-comparison takes three. The child starts in the next local. Both branches
-skip the entire child, including the jump after its return. A call predicate
-must cover the whole condition and can guard a literal or constant return.
+`GuardedReturns.w` joins a one-arm `if` to its single `return`. A bare Boolean
+takes one local and a comparison takes three. The child starts in the next
+local. A call predicate must cover the whole condition and can guard a
+literal or constant return.
+
+The direct writer makes both scalar branches point just past the guard.
+`CallableCode.w` adds the current function's instruction count as it copies
+the guard. That count includes earlier calls and complete loops. Neither
+branch depends on the order of the product tables.
 
 Structured loop owners resolve signed conditions, loop limits, nested
 one-arm guards, mutations, buffer operations and calls into rows that no
 longer need the source.
 
-Callable plans join direct and loop instruction windows in source order and
-publish matching local-type windows. Aggregate owners retain nominal identities,
+`CallableSourceComposition.w` reuses the private statement index to place
+frame types. It counts rows per callable and requires one type for each
+local in that range before publishing any bytes.
+
+Aggregate owners keep nominal identities,
 resolve constructors and projections, and splice aggregate instructions into
 primitive body products. Temporary scalar carriers are not final nominal types.
 Their frame-local coordinates exclude the optional serialized result-type word.

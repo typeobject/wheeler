@@ -7,6 +7,7 @@ import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.loop_body_values;
 import wheeler.compiler.closure.source_global_assertion_profile;
 import wheeler.compiler.closure.statement_frames;
+import wheeler.compiler.closure.structured_source_coordinates;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.module_linker;
@@ -96,93 +97,6 @@ classical class SourceValueProducts {
       window.globalStart,
       globals
     );
-  }
-
-  // The block pass groups siblings together. Index its rows by source
-  // ordinal so a nested declaration precedes the next outer statement.
-  // Plain statement tables number from one. Loop tables number from zero.
-  private boolean schedule(
-    SourceWindow window,
-    borrow mut words statements,
-    borrow mut words callStatements,
-    borrow mut words ends,
-    borrow mut words work
-  ) {
-    long owner = 0;
-    long row = 0;
-    while (row < window.statementCount) limit MAX_STATEMENTS {
-      owner = statements[row];
-      if (owner < 0) {
-        return false;
-      }
-
-      if (window.callableCount - 1 < owner) {
-        return false;
-      }
-
-      set(ends, owner, ends[owner] + 1);
-      row += 1;
-    }
-
-    owner = 1;
-    while (owner < window.callableCount) limit MAX_LOCAL_CALLABLES {
-      set(ends, owner, ends[owner - 1] + ends[owner]);
-      owner += 1;
-    }
-
-    long first = 0;
-    if (bufferLength(statements) == SOURCE_STATEMENT_ROWS) {
-      first = 1;
-    }
-
-    row = 0;
-    while (row < window.statementCount) limit MAX_STATEMENTS {
-      owner = statements[row];
-      long start = 0;
-      if (0 < owner) {
-        start = ends[owner - 1];
-      }
-
-      long ordinal = statements[LOOP_STATEMENT_ORDINAL_ROW + row];
-      if (ordinal < first) {
-        return false;
-      }
-
-      if (ends[owner] - start + first - 1 < ordinal) {
-        return false;
-      }
-
-      long position = start + ordinal - first;
-      if (work[position] != 0) {
-        return false;
-      }
-
-      set(work, position, row + 1);
-      row += 1;
-    }
-
-    // Both indexes use one-based references so zero can mean absent.
-    // Each call must have its own statement before the base replaces it.
-    long call = 0;
-    while (call < window.callCount) limit MAX_CALLS {
-      long statement = callStatements[call];
-      if (statement < 0) {
-        return false;
-      }
-
-      if (window.statementCount - 1 < statement) {
-        return false;
-      }
-
-      if (work[MAX_STATEMENTS + statement] != 0) {
-        return false;
-      }
-
-      set(work, MAX_STATEMENTS + statement, call + 1);
-      call += 1;
-    }
-
-    return true;
   }
 
   private void bind(
@@ -475,7 +389,17 @@ classical class SourceValueProducts {
       return failure(-1, -1, 1);
     }
 
-    if (schedule(window, statements, callStatements, counts, work) == false) {
+    if (
+      scheduleSourceStatements(
+        window.callableCount,
+        window.statementCount,
+        statements,
+        window.callCount,
+        callStatements,
+        counts,
+        work
+      ) == false
+    ) {
       return failure(-1, -1, 2);
     }
 

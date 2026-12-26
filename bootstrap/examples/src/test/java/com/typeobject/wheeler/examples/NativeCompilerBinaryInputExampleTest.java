@@ -213,6 +213,27 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void placesGuardTargetsAfterLoopsInTheCurrentFunction() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        private long choose(long limitValue, boolean early) {
+          long index = 0;
+          while (index < limitValue) limit 8 { index += 1; }
+          if (early) { return index; }
+          if (index == 2) { return index + 37; }
+          return 0;
+        }
+        entry void main() {
+          long first = choose(3, true);
+          long second = choose(2, false);
+          long third = choose(1, false);
+          assert(third == 0);
+          outcome = first + second;
+        }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
   void countsCallTransfersInOnlyTheCurrentCallablePrefix() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("", """
         private long add(long a, long b) { return a + b; }

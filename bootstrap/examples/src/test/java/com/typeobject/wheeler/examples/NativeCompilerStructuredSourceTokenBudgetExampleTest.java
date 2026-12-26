@@ -121,6 +121,12 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsCallableCompositionWithinTheScannerAndFrameLimits() throws Exception {
+    String emission = "compiler/closure/emission/";
+    checkFrames(emission + "CallableSourceComposition.w", emission + "CallableCode.w");
+  }
+
+  @Test
   void keepsRootDispatchAndPublicationWithinTheScannerAndFrameLimits() throws Exception {
     String statements = "compiler/closure/layouts/source/instructions/";
     checkFrames(statements + "DirectStatementProducts.w",

@@ -154,7 +154,7 @@ pre-link target IDs are not inputs.
 | Boundary | Owner |
 | --- | --- |
 | Callable-to-root-block ownership and coverage | `CallableBlockPlans.w` |
-| Source-ordered direct and loop instruction windows | `CallableInstructionPlans.w`, `CallableSourceComposition.w` |
+| Source-ordered direct and loop instruction windows | `CallableInstructionPlans.w`, `CallableCode.w`, `CallableSourceComposition.w` |
 | Logical values to physical frame and scratch windows | WIP-0055, WIP-0056, WIP-0067 |
 | Contiguous typed local windows | `CallableLocalTypePlans.w`, `CallableSourceComposition.w` |
 | Calls, aggregate operands, proofs, and ownership identities | `CallableProductIdentityPlans.w`, WIP-0057 |
@@ -240,8 +240,11 @@ protects. Expansion needs measured evidence and a separate patch.
 - [x] Ordinary calls evaluate signed and Boolean literals, state reads and scoped constants in argument order. A global updated by an earlier call reads its current value. A qualified constant stays visible when a local constant hides its bare name. The binary entry matches stage 0 at both signed extremes and rejects invalid later arguments before publication.
 - [x] Root dispatch, call destinations and publication each fit the scanner
   and the 256-local frame. The dispatcher checks block ownership and stages
-  the entire batch in eleven buffers. A guard after a call counts the call
-  and its argument transfers in the current callable only.
+  the entire batch in ten buffers.
+- [x] Callable composition places both exits of a scalar guard after preceding
+  calls and loops. Code placement and frame planning share the statement
+  order. The serialized compiler matches stage 0 for taken and skipped guards
+  after a loop. Each composition function fits the 256-local frame.
 - [x] Root assignments evaluate the right side into fresh temporaries before
   updating a parameter or an earlier local. Frame updates reuse the destination
   slot. The package entry matches stage 0 for signed and Boolean updates.

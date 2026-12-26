@@ -419,9 +419,8 @@ classical class RootInstructions {
     );
   }
 
-  /// Branches need the exact instruction prefix of their callable. Once a
-  /// loop intervenes, the loop writer owns part of that prefix. Reject the
-  /// guard until composition can relocate it against the complete stream.
+  /// Direct code has no positions for loops or calls. Each guard names
+  /// the end of its own window until composition places it in a callable.
   public DirectStep writeRootInstructions(
     DirectWindow window,
     DirectRoot root,
@@ -477,10 +476,6 @@ classical class RootInstructions {
       );
     }
 
-    if (root.instructionStart < 0) {
-      return invalid();
-    }
-
     DirectConditionalReturnProduct guard = writeDirectConditionalReturn(
       source,
       constantNames,
@@ -515,8 +510,7 @@ classical class RootInstructions {
       types,
       prefix.typeCount,
       code,
-      prefix.length,
-      root.instructionStart
+      prefix.length
     );
     return new DirectStep(
       guard.next,

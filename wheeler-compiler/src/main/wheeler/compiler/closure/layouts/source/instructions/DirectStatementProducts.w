@@ -108,8 +108,8 @@ classical class DirectStatementProducts {
     }
   }
 
-  // The call writer emits the transfer later. Its final kind determines
-  // how many instructions precede the next guard in this callable.
+  // The call writer needs the final destination before it can lay out
+  // the transfer. It owns the entire call window, including any guard.
   private DirectStep bindCall(
     DirectWindow window,
     DirectRoot root,
@@ -216,7 +216,7 @@ classical class DirectStatementProducts {
     }
 
     set(callKinds, call, kind);
-    return new DirectStep(0, sourceCallInstructionCount(kind, arity), 0, type, 0, true);
+    return new DirectStep(0, 0, 0, type, 0, true);
   }
 
   private DirectStatementPlan append(
@@ -225,8 +225,7 @@ classical class DirectStatementProducts {
     DirectStep step,
     borrow mut words rows,
     borrow mut words results,
-    borrow mut words widths,
-    borrow mut words instructions
+    borrow mut words widths
   ) {
     if (step.valid == false) {
       return failure(root.statement, step.failureCode);
@@ -243,10 +242,6 @@ classical class DirectStatementProducts {
           return failure(root.statement, 0);
         }
       }
-    }
-
-    if (-1 < root.instructionStart) {
-      set(instructions, owner, root.instructionStart + step.instructions);
     }
 
     if (-1 < root.call) {
@@ -386,8 +381,7 @@ classical class DirectStatementProducts {
     borrow mut words statements,
     borrow mut words effects,
     borrow mut words callStatements,
-    borrow mut words physical,
-    borrow mut words instructions
+    borrow mut words physical
   ) {
     long owner = statements[row];
     long token = tokenAtStart(
@@ -403,10 +397,6 @@ classical class DirectStatementProducts {
         if (children != 1) {
           token = -1;
         }
-
-        // The loop writer owns part of this prefix. Following calls
-        // cannot recover the count until composition places the loop.
-        set(instructions, owner, -1);
       } else {
         if (children != 0) {
           if (word != TOKEN_IF) {
@@ -424,13 +414,12 @@ classical class DirectStatementProducts {
       token,
       word,
       callAtStatement(row, window.callCount, callStatements),
-      physical[row],
-      instructions[owner]
+      physical[row]
     );
   }
 
-  // Rows group siblings by block. Walk their source positions so a guard
-  // counts just the code already emitted for this callable.
+  // Rows group siblings by block. Walk their source positions to bind
+  // each root against the values visible at its own ordinal.
   private DirectStatementPlan collect(
     DirectWindow window,
     borrow utf8 source,
@@ -461,7 +450,6 @@ classical class DirectStatementProducts {
     borrow mut bytes code,
     borrow mut words effects,
     borrow mut words callStatements,
-    borrow mut words instructions,
     borrow mut words rows,
     borrow mut words results,
     borrow mut words widths
@@ -503,8 +491,7 @@ classical class DirectStatementProducts {
           statements,
           effects,
           callStatements,
-          physical,
-          instructions
+          physical
         );
         if (root.token < 0) {
           return failure(row, 0);
@@ -542,7 +529,7 @@ classical class DirectStatementProducts {
             types,
             code
           );
-          prefix = append(prefix, root, step, rows, results, widths, instructions);
+          prefix = append(prefix, root, step, rows, results, widths);
           if (prefix.valid == false) {
             return prefix;
           }
@@ -618,7 +605,6 @@ classical class DirectStatementProducts {
     words callKinds = allocate(staging, DIRECT_CALLS);
     words operands = allocate(staging, DIRECT_CALLS);
     words widths = allocate(staging, MAX_STATEMENTS);
-    words instructions = allocate(staging, DIRECT_FUNCTIONS);
     bytes code = allocateBytes(staging, MAX_CODE_BYTES);
 
     long tokens = scanSemanticTokens(source, kinds, starts, lengths);
@@ -689,7 +675,6 @@ classical class DirectStatementProducts {
       code,
       effects,
       callStatements,
-      instructions,
       rows,
       results,
       widths
@@ -717,7 +702,6 @@ classical class DirectStatementProducts {
     );
 
     drop(code);
-    drop(instructions);
     drop(widths);
     drop(operands);
     drop(callKinds);
