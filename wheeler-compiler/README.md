@@ -161,9 +161,12 @@ The direct writer makes both scalar branches point just past the guard.
 the guard. That count includes earlier calls and complete loops. Neither
 branch depends on the order of the product tables.
 
-Structured loop owners resolve signed conditions, loop limits, nested
-one-arm guards, mutations, buffer operations and calls into rows that no
-longer need the source.
+`StructuredSourceCoordinates.w` maps named values after the compiler knows
+the width of every statement. Calls, loop conditions and loop bodies read
+the same slots. `PhysicalLoopBodyProducts.w` takes each nested guard's base
+from the statement plan. It maps the local bytes in a buffer operation
+without changing the borrow flags or literal index offset. A late failure
+leaves the body and guard tables untouched.
 
 `CallableSourceComposition.w` reuses the private statement index to place
 frame types. It counts rows per callable and requires one type for each

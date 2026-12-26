@@ -214,6 +214,26 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void placesNestedGuardsAfterCallsAndEarlierGuardFrames() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        private long id(long value) { return value; }
+        private long sum(long limitValue) {
+          long index = 0;
+          long total = 0;
+          while (index < limitValue) limit 3 {
+            index += 1;
+            long next = id(index);
+            if (next == 1) { total += 40; }
+            if (next == limitValue) { total += next; }
+          }
+          return total;
+        }
+        entry void main() { outcome = sum(2); }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
   void placesGuardTargetsAfterLoopsInTheCurrentFunction() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("", """
         private long choose(long limitValue, boolean early) {

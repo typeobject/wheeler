@@ -175,17 +175,13 @@ classical class StructuredSourceCoordinates {
     return selected;
   }
 
-  /// The argument writer needs a physical slot for each named value.
-  /// A call leaves its result after the evaluation and transfer windows.
-  /// Parameters and ordinary declarations use their mapped local directly.
-  public void mapSourceCallValues(
+  /// Calls and loop operands share one map. Each declaration leaves its
+  /// named value after its temporaries, including any owner reborrow.
+  /// Parameter rows describe the name alone and have no initializer.
+  public void mapSourceValues(
     long statementCount,
     borrow mut words statements,
-    borrow mut words locals,
     borrow mut words physical,
-    long callCount,
-    borrow mut words callStatements,
-    borrow mut words calls,
     borrow mut words widths,
     long valueCount,
     borrow mut words values,
@@ -193,31 +189,16 @@ classical class StructuredSourceCoordinates {
   ) {
     long row = 0;
     while (row < valueCount) limit LOOP_VALUE_COUNT_LIMIT {
-      long owner = values[row];
-      long local = values[3 * LOOP_VALUE_COUNT_LIMIT + row];
-      long start = physicalValueLocal(
-        owner,
-        local,
-        statementCount,
-        statements,
-        locals,
-        valueCount,
-        values,
-        physical
-      );
-      assert(-1 < start);
-
-      long ordinal = values[4 * LOOP_VALUE_COUNT_LIMIT + row];
-      if (0 < ordinal) {
-        long statement = statementAtOrdinal(owner, ordinal, statementCount, statements);
+      long start = values[3 * LOOP_VALUE_COUNT_LIMIT + row];
+      long name = values[LOOP_VALUE_COUNT_LIMIT + row];
+      if (values[5 * LOOP_VALUE_COUNT_LIMIT + row] != name) {
+        long ordinal = values[4 * LOOP_VALUE_COUNT_LIMIT + row];
+        long statement = statementAtOrdinal(values[row], ordinal, statementCount, statements);
         assert(-1 < statement);
-
-        long call = callAtStatement(statement, callCount, callStatements);
-        if (-1 < call) {
-          assert(calls[256 + call] != 0);
-          assert(0 < widths[call]);
-          start = physical[statement] + widths[call] - 1;
-        }
+        assert(0 < widths[statement]);
+        assert(-1 < physical[statement]);
+        assert(widths[statement] < 257 - physical[statement]);
+        start = physical[statement] + widths[statement] - 1;
       }
 
       assert(-1 < start);
@@ -227,17 +208,7 @@ classical class StructuredSourceCoordinates {
     }
   }
 
-  /// Maps one exact logical value product onto its planned physical local.
-  public long physicalValueLocal(
-    long owner,
-    long local,
-    long statementCount,
-    borrow mut words statementRows,
-    borrow mut words statementLocalRows,
-    long valueCount,
-    borrow mut words valueRows,
-    borrow mut words statementPhysicalStarts
-  ) {
+  private long valueRow(long owner, long local, long valueCount, borrow mut words valueRows) {
     long selected = -1;
     long matches = 0;
     long value = 0;
@@ -253,6 +224,55 @@ classical class StructuredSourceCoordinates {
     }
 
     if (matches != 1) {
+      return -1;
+    }
+
+    return selected;
+  }
+
+  /// The two sides of a loop condition use the same named slots as its
+  /// body. A literal has no slot, even when its bits match a local number.
+  public void mapLoopConditions(
+    long loopCount,
+    borrow mut words loops,
+    borrow mut words conditions,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words positions
+  ) {
+    long loop = 0;
+    while (loop < loopCount) limit 256 {
+      long condition = loops[768 + loop];
+      long kind = 256 + condition;
+      while (kind < 1024 + condition) limit 2 {
+        if (conditions[kind] == 1) {
+          long local = conditions[kind + 256];
+          long row = valueRow(loops[loop], local, valueCount, values);
+          assert(-1 < row);
+          set(conditions, kind + 256, positions[row]);
+        }
+
+        kind += 512;
+      }
+
+      loop += 1;
+    }
+  }
+
+  /// Direct statement widths agree with their logical layouts. Shift
+  /// each declaration by the start of its planned physical frame.
+  public long physicalValueLocal(
+    long owner,
+    long local,
+    long statementCount,
+    borrow mut words statementRows,
+    borrow mut words statementLocalRows,
+    long valueCount,
+    borrow mut words valueRows,
+    borrow mut words statementPhysicalStarts
+  ) {
+    long selected = valueRow(owner, local, valueCount, valueRows);
+    if (selected < 0) {
       return -1;
     }
 

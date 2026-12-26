@@ -3,11 +3,9 @@
 module wheeler.compiler.closure.loop_instruction_products;
 
 import wheeler.compiler.closure.loop_body_layouts;
-import wheeler.compiler.closure.loop_buffer_operands;
 import wheeler.compiler.closure.loop_nested_block_products;
 import wheeler.compiler.closure.loop_nested_loop_products;
-import wheeler.compiler.loop_body_opcodes;
-import wheeler.compiler.resolved_statements;
+import wheeler.compiler.closure.physical_loop_body_products;
 
 classical class LoopInstructionProducts {
   private const long LOOP_BODY_STATEMENT_COUNT_ROW = 1792;
@@ -16,97 +14,41 @@ classical class LoopInstructionProducts {
   private const long LOOP_FRAME_LOCAL_COUNT = 5;
   private const long LOOP_ORDINAL_ROW = 512;
   private const long MAX_CODE_BYTES = 262144;
-  private const long OPERAND_LOCAL = 1;
-  // Body columns, source offsets, loop starts, call starts and owner biases.
-  private const long STAGING_BYTES = (BODY_ROWS + 256 * 3 + 64) * 8;
+  // The first half of the source index holds loop offsets. The second
+  // half maps logical slots across the current loop's five temporaries.
+  private const long SLOT_START = 256;
+  private const long STAGING_BYTES = (BODY_ROWS + 256 * 4 + 64) * 8;
   private const long STATEMENT_BLOCK_ROW = 4096;
 
   /// Reports one complete canonical loop code extent.
   public record LoopInstructionProductPlan(long instructionCount, long length, boolean valid) {}
 
-  private boolean localOpcode(long opcode) {
-    if (STATEMENT_LOCAL_LONG_COPY_BASE - 1 < opcode) {
-      if (opcode < STATEMENT_LOCAL_LONG_COPY_BASE + 256) {
-        return true;
-      }
-    }
-
-    if (STATEMENT_LOCAL_UPDATE_ADD_LITERAL_BASE - 1 < opcode) {
-      if (opcode < STATEMENT_LOCAL_ASSIGN_BOOLEAN_LOCAL_BASE + 256) {
-        return true;
-      }
-    }
-
-    if (BODY_ASSERT_EQ_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_BOOLEAN_LITERAL) {
-        return true;
-      }
-    }
-
-    if (BODY_ASSIGN_BOOLEAN_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_ASSIGN_BOOLEAN_LOCAL_BASE + 256) {
-        return true;
-      }
-    }
-
-    if (BODY_BOOLEAN_EQ_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_ASSERT_LOCAL_LT_BASE + 256) {
-        return true;
-      }
-    }
-
-    if (BODY_LONG_MUL_LITERAL_BASE - 1 < opcode) {
-      return opcode < BODY_LONG_ADD_LOCAL_BASE + 256;
-    }
-
-    return false;
-  }
-
-  private long shifted(long local, long boundary) {
-    if (local < boundary) {
-      return local;
-    }
-
-    return local + LOOP_FRAME_LOCAL_COUNT;
-  }
-
-  private boolean rebaseBody(long body, long boundary, borrow mut words rows) {
+  private boolean rebaseBody(long body, borrow mut words index, borrow mut words rows) {
     long base = rows[BODY_LOCAL_BASE_ROW + body];
-    set(rows, BODY_LOCAL_BASE_ROW + body, base + LOOP_FRAME_LOCAL_COUNT);
-    long opcode = rows[BODY_OPCODE_ROW + body];
-    if (localOpcode(opcode)) {
-      long local = shifted(opcode % 256, boundary);
-      if (255 < local) {
-        return false;
-      }
-
-      set(rows, BODY_OPCODE_ROW + body, opcode / 256 * 256 + local);
+    if (base < 0) {
+      return false;
     }
 
-    long operand = rows[BODY_OPERAND_ROW + body];
-    boolean text = opcode == BODY_UTF8_SCALAR;
-    if (opcode == BODY_UTF8_WIDTH) {
-      text = true;
+    if (256 - LOOP_FRAME_LOCAL_COUNT < base) {
+      return false;
     }
 
-    if (text) {
-      long owner = shifted(operand / 256, boundary);
-      long index = shifted(operand % 256, boundary);
-      if (255 < index) {
-        return false;
-      }
-
-      operand = owner * 256 + index;
-    } else {
-      if (rows[BODY_OPERAND_KIND_ROW + body] == OPERAND_LOCAL) {
-        operand = shifted(operand, boundary);
-      } else {
-        // The tuple decoder leaves scalar literals alone.
-        operand = rebaseLoopBufferOperand(opcode, operand, boundary, LOOP_FRAME_LOCAL_COUNT);
-      }
+    base += LOOP_FRAME_LOCAL_COUNT;
+    MappedLoopBody mapped = mapLoopBody(
+      rows[BODY_OPCODE_ROW + body],
+      rows[BODY_OPERAND_KIND_ROW + body],
+      rows[BODY_OPERAND_ROW + body],
+      base,
+      index,
+      SLOT_START
+    );
+    if (mapped.failure != 0) {
+      return false;
     }
 
-    set(rows, BODY_OPERAND_ROW + body, operand);
+    set(rows, BODY_LOCAL_BASE_ROW + body, base);
+    set(rows, BODY_OPCODE_ROW + body, mapped.opcode);
+    set(rows, BODY_OPERAND_ROW + body, mapped.operand);
     return true;
   }
 
@@ -211,8 +153,22 @@ classical class LoopInstructionProducts {
     long owner,
     long boundary,
     borrow mut words statements,
-    borrow mut words bodies
+    borrow mut words bodies,
+    borrow mut words index
   ) {
+    // Only slots at or above the insertion point move. Out-of-frame
+    // positions cannot pass the same check as an earlier source value.
+    long local = 0;
+    while (local < 256) limit 256 {
+      long slot = local + 1;
+      if (boundary < slot) {
+        slot += LOOP_FRAME_LOCAL_COUNT;
+      }
+
+      set(index, SLOT_START + local, slot);
+      local += 1;
+    }
+
     long body = 0;
     while (body < inputs.bodies) limit 4096 {
       long statement = bodies[body];
@@ -226,7 +182,7 @@ classical class LoopInstructionProducts {
 
       if (statements[statement] == owner) {
         if (start < statements[LOOP_STATEMENT_START_ROW + statement]) {
-          if (rebaseBody(body, boundary, bodies) == false) {
+          if (rebaseBody(body, index, bodies) == false) {
             return false;
           }
         }
@@ -276,7 +232,8 @@ classical class LoopInstructionProducts {
               loops[loop],
               bases[loop],
               statements,
-              bodies
+              bodies,
+              sourceStarts
             ) == false
           ) {
             return -1;
@@ -596,7 +553,7 @@ classical class LoopInstructionProducts {
 
     region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 5);
     words bodies = allocate(staging, BODY_ROWS);
-    words sourceStarts = allocate(staging, 256);
+    words sourceStarts = allocate(staging, SLOT_START + 256);
     words starts = allocate(staging, 256);
     words calls = allocate(staging, 256);
     words biases = allocate(staging, 64);

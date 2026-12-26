@@ -138,7 +138,8 @@ classical class LoopNestedBlockProducts {
     return kind == CONDITION_LT_LOCAL;
   }
 
-  private boolean validGuard(LoopGuard guard) {
+  /// Check both operand slots and the complete predicate frame.
+  public boolean validLoopGuard(LoopGuard guard) {
     if (guard.kind < CONDITION_EQ_LITERAL) {
       return false;
     }
@@ -223,7 +224,7 @@ classical class LoopNestedBlockProducts {
     borrow byteview callCode,
     borrow mut bytes output
   ) {
-    if (validGuard(guard) == false) {
+    if (validLoopGuard(guard) == false) {
       return invalidBlock();
     }
 

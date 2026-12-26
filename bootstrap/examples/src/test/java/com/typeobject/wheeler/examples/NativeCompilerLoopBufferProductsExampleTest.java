@@ -125,7 +125,11 @@ final class NativeCompilerLoopBufferProductsExampleTest {
         SOURCE.replace("values[cursor]", "values[values]"),
         SOURCE.replace("set(values, cursor, value)", "set(cursor, cursor, value)"),
         SOURCE.replace("set(values, cursor, value)", "set(values, values, value)"),
-        SOURCE.replace("set(values, cursor, value)", "set(values, cursor, values)"))) {
+        SOURCE.replace("set(values, cursor, value)", "set(values, cursor, values)"),
+        SOURCE.replace("set(values,", "setByte(values,"),
+        SOURCE.replace("set(values,", "set(values +"),
+        SOURCE.replace("cursor, value);", "cursor, value + 1);"),
+        SOURCE.replace("cursor, value);", "cursor, values[cursor] + value);"))) {
       VirtualMachine machine = new VirtualMachine(
           program(source), source.getBytes(StandardCharsets.UTF_8), 262_144);
 

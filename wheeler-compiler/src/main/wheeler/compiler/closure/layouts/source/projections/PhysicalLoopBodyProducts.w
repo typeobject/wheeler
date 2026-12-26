@@ -1,27 +1,25 @@
-//! Maps resolved loop-body values onto exact planned physical locals.
+//! Maps resolved loop operands and guards onto the callable's physical frame.
 
 module wheeler.compiler.closure.physical_loop_body_products;
 
 import wheeler.compiler.closure.loop_body_instruction_encoding;
 import wheeler.compiler.closure.loop_body_layouts;
-import wheeler.compiler.loop_body_opcodes;
-import wheeler.compiler.resolved_statements;
+import wheeler.compiler.closure.loop_nested_block_products;
+import wheeler.compiler.closure.loop_offset_instruction_encoding;
 
 classical class PhysicalLoopBodyProducts {
-  private const long BODY_COUNT_LIMIT = 4096;
-  private const long FAILURE_BODY_BOUNDS = 2;
-  private const long FAILURE_BODY_OPCODE = 3;
-  private const long FAILURE_BODY_PACKED_OPERAND = 4;
-  private const long FAILURE_BODY_VALUE_OPERAND = 5;
-  private const long FAILURE_BODY_WIDTH = 1;
-  private const long FAILURE_NONE = 0;
-  private const long NESTED_EQ_LOCAL = 5;
-  private const long NESTED_LT_LOCAL = 6;
-  private const long MAX_STATEMENTS = 4096;
-  private const long NESTED_COUNT_LIMIT = 4096;
+  private const long ROWS = 4096;
+  private const long LOCALS = 256;
+  private const long OWNERS = 64;
   private const long OPERAND_LOCAL = 1;
+  private const long WIDTH = 1;
+  private const long BOUNDS = 2;
+  private const long OPCODE = 3;
+  private const long TUPLE = 4;
+  private const long VALUE = 5;
+  private const long STAGING_BYTES = 8 * (OWNERS * LOCALS + 6 * ROWS);
 
-  /// Reports one atomic logical-to-physical body mapping.
+  /// A failed pass identifies the first bad body or guard and publishes no rows.
   public record PhysicalLoopBodyPlan(
     long bodyCount,
     long nestedCount,
@@ -31,941 +29,365 @@ classical class PhysicalLoopBodyProducts {
     boolean valid
   ) {}
 
-  private long statementAtOrdinal(
-    long owner,
-    long ordinal,
-    long statementCount,
-    borrow mut words statementRows
+  /// The caller stages the opcode and its operand together. Either one can
+  /// refer to a local, and literal operands can have any signed value.
+  public record MappedLoopBody(long opcode, long operand, long failure) {}
+
+  // A zero entry means that no value owns this logical slot. The local
+  // number alone cannot identify the value across two different functions.
+  private boolean indexValues(
+    long count,
+    borrow mut words values,
+    borrow mut words positions,
+    borrow mut words slots
   ) {
-    long selected = -1;
-    long matches = 0;
-    long statement = 0;
-    while (statement < statementCount) limit MAX_STATEMENTS {
-      if (statementRows[statement] == owner) {
-        if (statementRows[LOOP_STATEMENT_ORDINAL_ROW + statement] == ordinal) {
-          selected = statement;
-          matches += 1;
-        }
+    long row = 0;
+    while (row < count) limit LOOP_VALUE_COUNT_LIMIT {
+      long owner = values[row];
+      long local = values[3 * LOOP_VALUE_COUNT_LIMIT + row];
+      long position = positions[row];
+      if (owner < 0) {
+        return false;
       }
 
-      statement += 1;
+      if (OWNERS - 1 < owner) {
+        return false;
+      }
+
+      if (local < 0) {
+        return false;
+      }
+
+      if (LOCALS - 1 < local) {
+        return false;
+      }
+
+      if (position < 0) {
+        return false;
+      }
+
+      if (LOCALS - 1 < position) {
+        return false;
+      }
+
+      long index = owner * LOCALS + local;
+      if (slots[index] != 0) {
+        return false;
+      }
+
+      set(slots, index, position + 1);
+      row += 1;
     }
 
-    if (matches != 1) {
-      return -1;
-    }
-
-    return selected;
+    return true;
   }
 
-  private long physicalLocal(
-    long owner,
-    long local,
-    long statementCount,
-    borrow mut words statementRows,
-    long valueCount,
-    borrow mut words valueRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts
-  ) {
-    long selected = -1;
-    long matches = 0;
-    long value = 0;
-    while (value < valueCount) limit LOOP_VALUE_COUNT_LIMIT {
-      if (valueRows[value] == owner) {
-        if (valueRows[3072 + value] == local) {
-          selected = value;
-          matches += 1;
-        }
-      }
-
-      value += 1;
-    }
-
-    if (matches != 1) {
+  private long mappedLocal(borrow mut words slots, long first, long local, long base) {
+    if (local < 0) {
       return -1;
     }
 
-    long ordinal = valueRows[4096 + selected];
-    if (ordinal == 0) {
-      return local;
+    if (LOCALS - 1 < local) {
+      return -1;
     }
 
-    long statement = statementAtOrdinal(owner, ordinal, statementCount, statementRows);
+    // The statement cannot read its own result or any later temporary.
+    long slot = slots[first + local];
+    if (slot < 1) {
+      return -1;
+    }
+
+    if (base < slot) {
+      return -1;
+    }
+
+    return slot - 1;
+  }
+
+  // Only the low bytes hold locals. Leave the high borrow bits and the
+  // literal index offset intact. Reject an absent slot before packing it,
+  // since an out-of-range byte would carry into its neighbour.
+  private long mappedTuple(
+    long operand,
+    long scale,
+    long base,
+    borrow mut words slots,
+    long first
+  ) {
+    long result = operand - operand % scale;
+    long place = 1;
+    while (place < scale) limit 5 {
+      long local = operand / place % LOCALS;
+      long mapped = mappedLocal(slots, first, local, base);
+      if (mapped < 0) {
+        return -1;
+      }
+
+      result += mapped * place;
+      place = place * LOCALS;
+    }
+
+    return result;
+  }
+
+  /// A logical writer inserts one loop header. The physical writer already
+  /// knows all statement widths. Both pass one-based destination slots.
+  public MappedLoopBody mapLoopBody(
+    long opcode,
+    long kind,
+    long operand,
+    long base,
+    borrow mut words slots,
+    long first
+  ) {
+    long width = loopBodyLocalCount(opcode, operand);
+    if (width < 1) {
+      return new MappedLoopBody(0, 0, WIDTH);
+    }
+
+    if (base < 0) {
+      return new MappedLoopBody(0, 0, BOUNDS);
+    }
+
+    if (LOCALS - width < base) {
+      return new MappedLoopBody(0, 0, BOUNDS);
+    }
+
+    if (first < 0) {
+      return new MappedLoopBody(0, 0, BOUNDS);
+    }
+
+    if (bufferLength(slots) - LOCALS < first) {
+      return new MappedLoopBody(0, 0, BOUNDS);
+    }
+
+    if (validLoopOperand(opcode, kind, operand) == false) {
+      return new MappedLoopBody(0, 0, VALUE);
+    }
+
+    long code = opcode;
+    if (loopOpcodeHasLocal(opcode)) {
+      long local = opcode % LOCALS;
+      long mapped = mappedLocal(slots, first, local, base);
+      if (mapped < 0) {
+        return new MappedLoopBody(0, 0, OPCODE);
+      }
+
+      code = opcode - local + mapped;
+    }
+
+    long result = operand;
+    long scale = loopTupleScale(opcode);
+    if (0 < scale) {
+      result = mappedTuple(operand, scale, base, slots, first);
+      if (result < 0) {
+        return new MappedLoopBody(0, 0, TUPLE);
+      }
+    } else {
+      if (kind == OPERAND_LOCAL) {
+        result = mappedLocal(slots, first, operand, base);
+        if (result < 0) {
+          return new MappedLoopBody(0, 0, VALUE);
+        }
+      }
+    }
+
+    return new MappedLoopBody(code, result, 0);
+  }
+
+  private long ownerAt(long statement, long count, borrow mut words statements) {
     if (statement < 0) {
       return -1;
     }
 
-    long logicalBase = statementLocalRows[statement];
-    if (local < logicalBase) {
+    if (count - 1 < statement) {
       return -1;
     }
 
-    return statementPhysicalStarts[statement] + local - logicalBase;
+    long owner = statements[statement];
+    if (OWNERS - 1 < owner) {
+      return -1;
+    }
+
+    return owner;
   }
 
-  private long packedLocal(
-    long owner,
-    long local,
-    long statementCount,
-    borrow mut words statementRows,
-    long valueCount,
-    borrow mut words valueRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts
+  private boolean mapGuard(
+    long row,
+    long base,
+    borrow mut words guards,
+    borrow mut words slots,
+    long first,
+    borrow mut words staged
   ) {
-    long mapped = physicalLocal(
-      owner,
-      local,
-      statementCount,
-      statementRows,
-      valueCount,
-      valueRows,
-      statementLocalRows,
-      statementPhysicalStarts
-    );
-    if (mapped < 0) {
-      return -1;
+    long kind = guards[NESTED_KIND_ROW + row];
+    long left = mappedLocal(slots, first, guards[NESTED_CONDITION_LOCAL_ROW + row], base);
+    long right = guards[NESTED_CONDITION_LITERAL_ROW + row];
+    if (localGuardOperand(kind)) {
+      right = mappedLocal(slots, first, right, base);
     }
 
-    if (255 < mapped) {
-      return -1;
+    LoopGuard guard = new LoopGuard(kind, left, right, base);
+    if (validLoopGuard(guard) == false) {
+      return false;
     }
 
-    return mapped;
+    set(staged, row, left);
+    set(staged, ROWS + row, right);
+    set(staged, 2 * ROWS + row, base);
+    return true;
   }
 
-  private long mappedOpcode(
-    long owner,
-    long opcode,
+  private PhysicalLoopBodyPlan stage(
     long statementCount,
-    borrow mut words statementRows,
-    long valueCount,
-    borrow mut words valueRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts
-  ) {
-    long base = -1;
-    if (STATEMENT_LOCAL_LONG_COPY_BASE - 1 < opcode) {
-      if (opcode < STATEMENT_LOCAL_LONG_COPY_BASE + 256) {
-        base = STATEMENT_LOCAL_LONG_COPY_BASE;
-      }
-    }
-
-    if (STATEMENT_LOCAL_UPDATE_ADD_LITERAL_BASE - 1 < opcode) {
-      if (opcode < STATEMENT_LOCAL_ASSIGN_BOOLEAN_LOCAL_BASE + 256) {
-        base = opcode / 256 * 256;
-      }
-    }
-
-    if (BODY_ASSERT_EQ_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_BOOLEAN_LITERAL) {
-        base = opcode / 256 * 256;
-      }
-    }
-
-    if (BODY_ASSIGN_BOOLEAN_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_ASSIGN_BOOLEAN_LOCAL_BASE + 256) {
-        base = opcode / 256 * 256;
-      }
-    }
-
-    if (BODY_BOOLEAN_EQ_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_BOOLEAN_EQ_LITERAL_BASE + 256) {
-        base = BODY_BOOLEAN_EQ_LITERAL_BASE;
-      }
-    }
-
-    if (BODY_ASSERT_LITERAL_LT_BASE - 1 < opcode) {
-      if (opcode < BODY_ASSERT_LOCAL_LT_BASE + 256) {
-        base = opcode / 256 * 256;
-      }
-    }
-
-    if (BODY_LONG_MUL_LITERAL_BASE - 1 < opcode) {
-      if (opcode < BODY_LONG_MUL_LITERAL_BASE + 256) {
-        base = BODY_LONG_MUL_LITERAL_BASE;
-      }
-    }
-
-    if (BODY_LONG_ADD_LOCAL_BASE - 1 < opcode) {
-      if (opcode < BODY_LONG_ADD_LOCAL_BASE + 256) {
-        base = BODY_LONG_ADD_LOCAL_BASE;
-      }
-    }
-
-    if (base < 0) {
-      return opcode;
-    }
-
-    long mapped = packedLocal(
-      owner,
-      opcode - base,
-      statementCount,
-      statementRows,
-      valueCount,
-      valueRows,
-      statementLocalRows,
-      statementPhysicalStarts
-    );
-    if (mapped < 0) {
-      return -1;
-    }
-
-    return base + mapped;
-  }
-
-  private long mappedBufferOperand(
-    long owner,
-    long opcode,
-    long operand,
-    long statementCount,
-    borrow mut words statementRows,
-    long valueCount,
-    borrow mut words valueRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts
-  ) {
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-      long sumReadBorrowed = operand / 2199023255552;
-      long sumWriteBorrowed = operand / 1099511627776 % 2;
-      long sumTuple = operand % 1099511627776;
-      long sumWriteOwner = sumTuple / 4294967296;
-      long sumWriteIndex = sumTuple / 16777216 % 256;
-      long sumReadOwner = sumTuple / 65536 % 256;
-      long sumReadBase = sumTuple / 256 % 256;
-      long sumReadIndex = sumTuple % 256;
-      sumWriteOwner = packedLocal(
-        owner,
-        sumWriteOwner,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      sumWriteIndex = packedLocal(
-        owner,
-        sumWriteIndex,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      sumReadOwner = packedLocal(
-        owner,
-        sumReadOwner,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      sumReadBase = packedLocal(
-        owner,
-        sumReadBase,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      sumReadIndex = packedLocal(
-        owner,
-        sumReadIndex,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      boolean valid = true;
-      if (sumWriteOwner < 0) {
-        valid = false;
-      }
-
-      if (sumWriteIndex < 0) {
-        valid = false;
-      }
-
-      if (sumReadOwner < 0) {
-        valid = false;
-      }
-
-      if (sumReadBase < 0) {
-        valid = false;
-      }
-
-      if (sumReadIndex < 0) {
-        valid = false;
-      }
-
-      if (valid == false) {
-        return -1;
-      }
-
-      return sumReadBorrowed * 2199023255552 + sumWriteBorrowed * 1099511627776 + sumWriteOwner
-        * 4294967296 + sumWriteIndex * 16777216 + sumReadOwner * 65536 + sumReadBase * 256
-        + sumReadIndex;
-    }
-
-    if (opcode == BODY_WORDS_GET_OFFSET) {
-      long offset = operand / 131072;
-      long offsetTuple = operand % 131072;
-      long offsetBorrowed = offsetTuple / 65536;
-      long offsetPair = offsetTuple % 65536;
-      long offsetSource = packedLocal(
-        owner,
-        offsetPair / 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long offsetIndex = packedLocal(
-        owner,
-        offsetPair % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      if (offsetSource < 0) {
-        return -1;
-      }
-
-      if (offsetIndex < 0) {
-        return -1;
-      }
-
-      return offset * 131072 + offsetBorrowed * 65536 + offsetSource * 256 + offsetIndex;
-    }
-
-    boolean utf8Projection = opcode == BODY_UTF8_SCALAR;
-    if (opcode == BODY_UTF8_WIDTH) {
-      utf8Projection = true;
-    }
-
-    if (utf8Projection) {
-      long text = packedLocal(
-        owner,
-        operand / 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long index = packedLocal(
-        owner,
-        operand % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      if (text < 0) {
-        return -1;
-      }
-
-      if (index < 0) {
-        return -1;
-      }
-
-      return text * 256 + index;
-    }
-
-    boolean read = opcode == BODY_WORDS_GET;
-    if (opcode == BODY_BYTES_GET) {
-      read = true;
-    }
-
-    if (opcode == BODY_BYTEVIEW_GET) {
-      read = true;
-    }
-
-    if (read) {
-      long readBorrowed = operand / 65536;
-      long readPair = operand % 65536;
-      long readSource = packedLocal(
-        owner,
-        readPair / 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long readIndex = packedLocal(
-        owner,
-        readPair % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      if (readSource < 0) {
-        return -1;
-      }
-
-      if (readIndex < 0) {
-        return -1;
-      }
-
-      return readBorrowed * 65536 + readSource * 256 + readIndex;
-    }
-
-    boolean write = opcode == BODY_WORDS_SET;
-    if (opcode == BODY_BYTES_SET) {
-      write = true;
-    }
-
-    if (write) {
-      long writeBorrowed = operand / 16777216;
-      long writeTuple = operand % 16777216;
-      long writeTarget = packedLocal(
-        owner,
-        writeTuple / 65536,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long writeIndex = packedLocal(
-        owner,
-        writeTuple / 256 % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long writeSource = packedLocal(
-        owner,
-        writeTuple % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      if (writeTarget < 0) {
-        return -1;
-      }
-
-      if (writeIndex < 0) {
-        return -1;
-      }
-
-      if (writeSource < 0) {
-        return -1;
-      }
-
-      return writeBorrowed * 16777216 + writeTarget * 65536 + writeIndex * 256 + writeSource;
-    }
-
-    boolean copy = opcode == BODY_WORDS_COPY;
-    if (opcode == BODY_BYTES_COPY) {
-      copy = true;
-    }
-
-    if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY) {
-      copy = true;
-    }
-
-    if (copy) {
-      long copyReadBorrowed = operand / 8589934592;
-      long copyWriteBorrowed = operand / 4294967296 % 2;
-      long copyTuple = operand % 4294967296;
-      long copyWriteOwner = packedLocal(
-        owner,
-        copyTuple / 16777216,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long copyWriteIndex = packedLocal(
-        owner,
-        copyTuple / 65536 % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long copyReadOwner = packedLocal(
-        owner,
-        copyTuple / 256 % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      long copyReadIndex = packedLocal(
-        owner,
-        copyTuple % 256,
-        statementCount,
-        statementRows,
-        valueCount,
-        valueRows,
-        statementLocalRows,
-        statementPhysicalStarts
-      );
-      if (copyWriteOwner < 0) {
-        return -1;
-      }
-
-      if (copyWriteIndex < 0) {
-        return -1;
-      }
-
-      if (copyReadOwner < 0) {
-        return -1;
-      }
-
-      if (copyReadIndex < 0) {
-        return -1;
-      }
-
-      return copyReadBorrowed * 8589934592 + copyWriteBorrowed * 4294967296 + copyWriteOwner
-        * 16777216 + copyWriteIndex * 65536 + copyReadOwner * 256 + copyReadIndex;
-    }
-
-    return operand;
-  }
-
-  /// Publishes exact physical body, nested-condition, and scratch coordinates atomically.
-  public PhysicalLoopBodyPlan materializePhysicalLoopBodyProducts(
-    long statementCount,
-    borrow mut words statementRows,
-    long valueCount,
-    borrow mut words valueRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts,
+    borrow mut words statements,
+    borrow mut words starts,
     long bodyCount,
-    borrow mut words bodyRows,
+    borrow mut words bodies,
     long nestedCount,
-    borrow mut words nestedRows
+    borrow mut words guards,
+    borrow mut words slots,
+    borrow mut words direct,
+    borrow mut words nested
   ) {
-    assert(-1 < statementCount);
-    assert(statementCount < MAX_STATEMENTS + 1);
-    assert(bufferLength(statementRows) == LOOP_STATEMENT_ROWS);
-    assert(-1 < valueCount);
-    assert(valueCount < LOOP_VALUE_COUNT_LIMIT + 1);
-    assert(bufferLength(valueRows) == LOOP_VALUE_ROWS);
-    assert(bufferLength(statementLocalRows) == 8192);
-    assert(bufferLength(statementPhysicalStarts) == MAX_STATEMENTS);
-    assert(-1 < bodyCount);
-    assert(bodyCount < BODY_COUNT_LIMIT + 1);
-    assert(bufferLength(bodyRows) == BODY_ROWS);
-    assert(-1 < nestedCount);
-    assert(nestedCount < NESTED_COUNT_LIMIT + 1);
-    assert(bufferLength(nestedRows) == NESTED_ROWS);
-
-    region staging = new region(/* bytes= */ 360448, /* allocations= */ 3);
-    words stagedBodies = allocate(staging, BODY_ROWS);
-    words stagedNested = allocate(staging, NESTED_ROWS);
-    words stagedPhysicalStarts = allocate(staging, MAX_STATEMENTS);
-    long column = 0;
-    while (column < 5) limit 5 {
-      long stagedBodyRow = 0;
-      while (stagedBodyRow < bodyCount) limit BODY_COUNT_LIMIT {
-        set(
-          stagedBodies,
-          column * BODY_COUNT_LIMIT + stagedBodyRow,
-          bodyRows[column * BODY_COUNT_LIMIT + stagedBodyRow]
-        );
-        stagedBodyRow += 1;
-      }
-
-      column += 1;
-    }
-
-    column = 0;
-    while (column < 5) limit 5 {
-      long stagedNestedRow = 0;
-      while (stagedNestedRow < nestedCount) limit NESTED_COUNT_LIMIT {
-        set(
-          stagedNested,
-          column * NESTED_COUNT_LIMIT + stagedNestedRow,
-          nestedRows[column * NESTED_COUNT_LIMIT + stagedNestedRow]
-        );
-        stagedNestedRow += 1;
-      }
-
-      column += 1;
-    }
-
     long row = 0;
-    while (row < statementCount) limit MAX_STATEMENTS {
-      set(stagedPhysicalStarts, row, statementPhysicalStarts[row]);
+    while (row < bodyCount) limit ROWS {
+      long statement = bodies[row];
+      long owner = ownerAt(statement, statementCount, statements);
+      if (owner < 0) {
+        return new PhysicalLoopBodyPlan(0, 0, row, -1, BOUNDS, false);
+      }
+
+      long base = starts[statement];
+      MappedLoopBody mapped = mapLoopBody(
+        bodies[BODY_OPCODE_ROW + row],
+        bodies[BODY_OPERAND_KIND_ROW + row],
+        bodies[BODY_OPERAND_ROW + row],
+        base,
+        slots,
+        owner * LOCALS
+      );
+      if (mapped.failure != 0) {
+        return new PhysicalLoopBodyPlan(0, 0, row, -1, mapped.failure, false);
+      }
+
+      set(direct, row, base);
+      set(direct, ROWS + row, mapped.opcode);
+      set(direct, 2 * ROWS + row, mapped.operand);
       row += 1;
     }
 
-    boolean valid = true;
-    long failureBody = -1;
-    long failureNested = -1;
-    long failureCode = FAILURE_NONE;
-    long plannedBody = 0;
-    while (plannedBody < bodyCount) limit BODY_COUNT_LIMIT {
-      long plannedStatement = stagedBodies[plannedBody];
-      if (-1 < plannedStatement) {
-        if (plannedStatement < statementCount) {
-          long plannedOwner = statementRows[plannedStatement];
-          long plannedOrdinal = statementRows[LOOP_STATEMENT_ORDINAL_ROW + plannedStatement];
-          long plannedValue = -1;
-          long plannedValueMatches = 0;
-          long candidateValue = 0;
-          while (candidateValue < valueCount) limit LOOP_VALUE_COUNT_LIMIT {
-            if (valueRows[candidateValue] == plannedOwner) {
-              if (valueRows[4096 + candidateValue] == plannedOrdinal) {
-                plannedValue = candidateValue;
-                plannedValueMatches += 1;
-              }
-            }
-
-            candidateValue += 1;
-          }
-
-          if (plannedValueMatches == 1) {
-            long plannedWidth = loopBodyLocalCount(
-              stagedBodies[BODY_OPCODE_ROW + plannedBody],
-              stagedBodies[BODY_OPERAND_ROW + plannedBody]
-            );
-            if (plannedWidth < 1) {
-              failureBody = plannedBody;
-              failureCode = FAILURE_BODY_WIDTH;
-              valid = false;
-            } else {
-              long logicalOffset = valueRows[3072 + plannedValue]
-                - statementLocalRows[plannedStatement];
-              set(
-                stagedPhysicalStarts,
-                plannedStatement,
-                statementPhysicalStarts[plannedStatement] + plannedWidth - 1 - logicalOffset
-              );
-            }
-          }
-        }
+    // The coordinate pass has counted calls, other guards and loop headers.
+    // Looking only at the preceding direct body would omit those frames.
+    row = 0;
+    while (row < nestedCount) limit ROWS {
+      long guard = guards[row];
+      long parent = ownerAt(guard, statementCount, statements);
+      if (parent < 0) {
+        return new PhysicalLoopBodyPlan(0, 0, -1, row, BOUNDS, false);
       }
 
-      plannedBody += 1;
+      if (
+        mapGuard(row, starts[guard], guards, slots, parent * LOCALS, nested) == false
+      ) {
+        return new PhysicalLoopBodyPlan(0, 0, -1, row, VALUE, false);
+      }
+
+      row += 1;
     }
 
-    long body = 0;
-    while (body < bodyCount) limit BODY_COUNT_LIMIT {
-      boolean validBeforeBody = valid;
-      long statement = stagedBodies[body];
-      boolean statementValid = true;
-      if (statement < 0) {
-        statementValid = false;
-      }
+    return new PhysicalLoopBodyPlan(bodyCount, nestedCount, -1, -1, 0, true);
+  }
 
-      if (statementCount - 1 < statement) {
-        statementValid = false;
-      }
+  private void publish(
+    long count,
+    borrow mut words staged,
+    borrow mut words target,
+    long first,
+    long second,
+    long third
+  ) {
+    long row = 0;
+    while (row < count) limit ROWS {
+      set(target, first + row, staged[row]);
+      set(target, second + row, staged[ROWS + row]);
+      set(target, third + row, staged[2 * ROWS + row]);
+      row += 1;
+    }
+  }
 
-      if (statementValid == false) {
-        if (failureBody < 0) {
-          failureBody = body;
-          failureCode = FAILURE_BODY_BOUNDS;
-        }
+  /// Publish only the three columns that move in each table. A bad guard
+  /// leaves even the first direct statement in its original logical frame.
+  public PhysicalLoopBodyPlan materializePhysicalLoopBodyProducts(
+    long statementCount,
+    borrow mut words statements,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words positions,
+    borrow mut words starts,
+    long bodyCount,
+    borrow mut words bodies,
+    long nestedCount,
+    borrow mut words guards
+  ) {
+    assert(-1 < statementCount);
+    assert(statementCount < ROWS + 1);
+    assert(bufferLength(statements) == LOOP_STATEMENT_ROWS);
+    assert(-1 < valueCount);
+    assert(valueCount < LOOP_VALUE_COUNT_LIMIT + 1);
+    assert(bufferLength(values) == LOOP_VALUE_ROWS);
+    assert(bufferLength(positions) == LOOP_VALUE_COUNT_LIMIT);
+    assert(bufferLength(starts) == ROWS);
+    assert(-1 < bodyCount);
+    assert(bodyCount < ROWS + 1);
+    assert(bufferLength(bodies) == BODY_ROWS);
+    assert(-1 < nestedCount);
+    assert(nestedCount < ROWS + 1);
+    assert(bufferLength(guards) == NESTED_ROWS);
 
-        valid = false;
-      } else {
-        long owner = statementRows[statement];
-        long opcode = stagedBodies[BODY_OPCODE_ROW + body];
-        long mapped = mappedOpcode(
-          owner,
-          opcode,
-          statementCount,
-          statementRows,
-          valueCount,
-          valueRows,
-          statementLocalRows,
-          stagedPhysicalStarts
-        );
-        if (mapped < 0) {
-          if (failureBody < 0) {
-            failureCode = FAILURE_BODY_OPCODE;
-          }
-
-          valid = false;
-        } else {
-          set(stagedBodies, BODY_OPCODE_ROW + body, mapped);
-        }
-
-        long operand = stagedBodies[BODY_OPERAND_ROW + body];
-        boolean bufferOperand = opcode == BODY_WORDS_GET;
-        if (opcode == BODY_WORDS_SET) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_WORDS_COPY) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_BYTES_GET) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_BYTES_SET) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_BYTES_COPY) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_BYTEVIEW_GET) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_WORDS_GET_OFFSET) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_BYTEVIEW_TO_BYTES_COPY_SUM) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_UTF8_SCALAR) {
-          bufferOperand = true;
-        }
-
-        if (opcode == BODY_UTF8_WIDTH) {
-          bufferOperand = true;
-        }
-
-        if (bufferOperand) {
-          mapped = mappedBufferOperand(
-            owner,
-            opcode,
-            operand,
-            statementCount,
-            statementRows,
-            valueCount,
-            valueRows,
-            statementLocalRows,
-            stagedPhysicalStarts
-          );
-          if (mapped < 0) {
-            if (failureBody < 0) {
-              failureCode = FAILURE_BODY_PACKED_OPERAND;
-            }
-
-            valid = false;
-          } else {
-            set(stagedBodies, BODY_OPERAND_ROW + body, mapped);
-          }
-        } else {
-          if (stagedBodies[BODY_OPERAND_KIND_ROW + body] == OPERAND_LOCAL) {
-            mapped = physicalLocal(
-              owner,
-              operand,
-              statementCount,
-              statementRows,
-              valueCount,
-              valueRows,
-              statementLocalRows,
-              stagedPhysicalStarts
-            );
-            if (mapped < 0) {
-              if (failureBody < 0) {
-                failureCode = FAILURE_BODY_VALUE_OPERAND;
-              }
-
-              valid = false;
-            } else {
-              set(stagedBodies, BODY_OPERAND_ROW + body, mapped);
-            }
-          }
-        }
-
-        set(stagedBodies, BODY_LOCAL_BASE_ROW + body, statementPhysicalStarts[statement]);
-      }
-
-      if (validBeforeBody) {
-        if (valid == false) {
-          if (failureBody < 0) {
-            failureBody = body;
-          }
-        }
-      }
-
-      body += 1;
+    region scratch = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 3);
+    words slots = allocate(scratch, OWNERS * LOCALS);
+    words direct = allocate(scratch, 3 * ROWS);
+    words nested = allocate(scratch, 3 * ROWS);
+    PhysicalLoopBodyPlan plan = new PhysicalLoopBodyPlan(0, 0, -1, -1, VALUE, false);
+    if (indexValues(valueCount, values, positions, slots)) {
+      plan = stage(
+        statementCount,
+        statements,
+        starts,
+        bodyCount,
+        bodies,
+        nestedCount,
+        guards,
+        slots,
+        direct,
+        nested
+      );
     }
 
-    long nested = 0;
-    while (nested < nestedCount) limit NESTED_COUNT_LIMIT {
-      long nestedStatement = stagedNested[nested];
-      boolean nestedStatementValid = true;
-      if (nestedStatement < 0) {
-        nestedStatementValid = false;
-      }
-
-      if (statementCount - 1 < nestedStatement) {
-        nestedStatementValid = false;
-      }
-
-      if (nestedStatementValid == false) {
-        if (failureNested < 0) {
-          failureNested = nested;
-        }
-
-        valid = false;
-      } else {
-        long nestedStart = statementRows[LOOP_STATEMENT_START_ROW + nestedStatement];
-        long nestedPhysicalBase = -1;
-        long candidateBody = 0;
-        while (candidateBody < bodyCount) limit BODY_COUNT_LIMIT {
-          long candidateStatement = stagedBodies[candidateBody];
-          if (statementRows[candidateStatement] == statementRows[nestedStatement]) {
-            long candidateStart = statementRows[LOOP_STATEMENT_START_ROW + candidateStatement];
-            if (candidateStart < nestedStart) {
-              long candidateWidth = loopBodyLocalCount(
-                stagedBodies[BODY_OPCODE_ROW + candidateBody],
-                stagedBodies[BODY_OPERAND_ROW + candidateBody]
-              );
-              long candidateEnd = statementPhysicalStarts[candidateStatement] + candidateWidth;
-              if (nestedPhysicalBase < candidateEnd) {
-                nestedPhysicalBase = candidateEnd;
-              }
-            }
-          }
-
-          candidateBody += 1;
-        }
-
-        long mappedNested = physicalLocal(
-          statementRows[nestedStatement],
-          stagedNested[NESTED_CONDITION_LOCAL_ROW + nested],
-          statementCount,
-          statementRows,
-          valueCount,
-          valueRows,
-          statementLocalRows,
-          stagedPhysicalStarts
-        );
-        if (mappedNested < 0) {
-          if (failureNested < 0) {
-            failureNested = nested;
-          }
-
-          valid = false;
-        }
-
-        long mappedRight = stagedNested[NESTED_CONDITION_LITERAL_ROW + nested];
-        long nestedKind = stagedNested[NESTED_KIND_ROW + nested];
-        boolean localRight = nestedKind == NESTED_EQ_LOCAL;
-        if (nestedKind == NESTED_LT_LOCAL) {
-          localRight = true;
-        }
-
-        if (localRight) {
-          mappedRight = physicalLocal(
-            statementRows[nestedStatement],
-            mappedRight,
-            statementCount,
-            statementRows,
-            valueCount,
-            valueRows,
-            statementLocalRows,
-            stagedPhysicalStarts
-          );
-          if (mappedRight < 0) {
-            if (failureNested < 0) {
-              failureNested = nested;
-            }
-
-            valid = false;
-          }
-        }
-
-        if (nestedPhysicalBase < 0) {
-          nestedPhysicalBase = statementPhysicalStarts[nestedStatement];
-        }
-
-        if (valid) {
-          set(stagedNested, NESTED_CONDITION_LOCAL_ROW + nested, mappedNested);
-          set(stagedNested, NESTED_CONDITION_LITERAL_ROW + nested, mappedRight);
-          set(stagedNested, NESTED_LOCAL_BASE_ROW + nested, nestedPhysicalBase);
-        }
-      }
-
-      nested += 1;
+    if (plan.valid) {
+      publish(
+        bodyCount,
+        direct,
+        bodies,
+        BODY_LOCAL_BASE_ROW,
+        BODY_OPCODE_ROW,
+        BODY_OPERAND_ROW
+      );
+      publish(
+        nestedCount,
+        nested,
+        guards,
+        NESTED_CONDITION_LOCAL_ROW,
+        NESTED_CONDITION_LITERAL_ROW,
+        NESTED_LOCAL_BASE_ROW
+      );
     }
 
-    if (valid) {
-      column = 0;
-      while (column < 5) limit 5 {
-        long publishedBodyRow = 0;
-        while (publishedBodyRow < bodyCount) limit BODY_COUNT_LIMIT {
-          set(
-            bodyRows,
-            column * BODY_COUNT_LIMIT + publishedBodyRow,
-            stagedBodies[column * BODY_COUNT_LIMIT + publishedBodyRow]
-          );
-          publishedBodyRow += 1;
-        }
-
-        column += 1;
-      }
-
-      column = 0;
-      while (column < 5) limit 5 {
-        long publishedNestedRow = 0;
-        while (publishedNestedRow < nestedCount) limit NESTED_COUNT_LIMIT {
-          set(
-            nestedRows,
-            column * NESTED_COUNT_LIMIT + publishedNestedRow,
-            stagedNested[column * NESTED_COUNT_LIMIT + publishedNestedRow]
-          );
-          publishedNestedRow += 1;
-        }
-
-        column += 1;
-      }
-    }
-
-    drop(stagedPhysicalStarts);
-    drop(stagedNested);
-    drop(stagedBodies);
-    drop(staging);
-    if (valid == false) {
-      return new PhysicalLoopBodyPlan(0, 0, failureBody, failureNested, failureCode, false);
-    }
-
-    return new PhysicalLoopBodyPlan(bodyCount, nestedCount, -1, -1, FAILURE_NONE, true);
+    drop(nested);
+    drop(direct);
+    drop(slots);
+    drop(scratch);
+    return plan;
   }
 }
