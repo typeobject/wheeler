@@ -93,7 +93,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
           entry void main(borrow byteview input, borrow mut bytes output) {
             assert(bufferLength(input) < 16777217);
             assert(ARTIFACT_COUNT * 6 + 8 < bufferLength(input) + 1);
-            region products = new region(/* bytes= */ 26214400, /* allocations= */ 34);
+            region products = new region(/* bytes= */ 19922944, /* allocations= */ 34);
             bytes linkedIdentity = allocateBytes(products, /* length= */ 32);
             bytes artifact = allocateBytes(products, /* length= */ 1048576);
             bytes code = allocateBytes(products, /* length= */ 4194304);
@@ -113,7 +113,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
             words finalDescriptorRows = allocate(products, /* length= */ 4096);
             words projectionRows = allocate(products, /* length= */ 49152);
             words carrierProjectionRows = allocate(products, /* length= */ 65536);
-            words linkedTypes = allocate(products, /* length= */ 1048576);
+            bytes linkedTypes = allocateBytes(products, /* length= */ 2097152);
             words stringArtifactRanks = allocate(products, /* length= */ 16384);
             words stringStarts = allocate(products, /* length= */ 16384);
             words stringLengths = allocate(products, /* length= */ 16384);

@@ -62,6 +62,24 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
     assertEquals(0, machine.global("published"));
   }
 
+  @Test
+  void rejectsAForgedFinalIdOrProjectionWithoutChangingAnEarlierType() throws Exception {
+    // Adding 2^28 to a record tag would produce the first variant tag.
+    // Check both descriptor bounds before the tag enters the packed table.
+    for (String fault : new String[] {
+        "set(finalDescriptors, 1, 4096);",
+        "set(finalDescriptors, 1, 268435456);",
+        "set(finalDescriptors, 1, -1);",
+        "set(projections, 32768, -1);",
+        "set(artifactStarts, 0, 1);",
+        "set(functions, 40961, 5);"}) {
+      var machine = VirtualMachine.withBinaryInput(program(false, false, false, fault), typeBytes(), 1);
+      assertThrows(VmTrap.class, machine::run, fault);
+      assertEquals(0, machine.global("published"));
+      NativeCarrierTypeFixture.assertTypeTable(machine, null);
+    }
+  }
+
   private static byte[] typeBytes() {
     return ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
         .putInt(0x1000_0000).putInt(0x1000_0000).array();
@@ -77,6 +95,11 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
 
   private static Program program(boolean missingOwner, boolean carrier, boolean invalidCarrier)
       throws Exception {
+    return program(missingOwner, carrier, invalidCarrier, "");
+  }
+
+  private static Program program(
+      boolean missingOwner, boolean carrier, boolean invalidCarrier, String fault) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     CoreSources.addBinaryClosure(sources);
     sources.putAll(CompilerSources.moduleClosure(
@@ -87,6 +110,7 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
         module example.linked_local_types;
 
         import wheeler.compiler.closure.counted_local_nominal_carriers;
+        import wheeler.compiler.closure.linked_function_section;
         import wheeler.compiler.closure.linked_local_types;
 
         classical class LinkedLocalTypesExample {
@@ -98,7 +122,7 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
           state long firstCarrierOwner = 0;
 
           entry void main(borrow byteview source, borrow mut bytes output) {
-            region rows = new region(/* bytes= */ 10067968, /* allocations= */ 9);
+            region rows = new region(/* bytes= */ 3776512, /* allocations= */ 9);
             words artifactStarts = allocate(rows, /* length= */ 512);
             words artifactLengths = allocate(rows, /* length= */ 512);
             words functions = allocate(rows, /* length= */ 49152);
@@ -107,7 +131,7 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
             words projections = allocate(rows, /* length= */ 49152);
             words carrierProjections = allocate(rows, /* length= */ 65536);
             words localCarrierProjections = allocate(rows, /* length= */ 4096);
-            words outputTypes = allocate(rows, /* length= */ 1048576);
+            bytes outputTypes = allocateBytes(rows, LINKED_TYPE_BYTES);
             set(artifactLengths, 0, bufferLength(source));
             set(functions, 0, 1);
             set(functions, 12288, 0);
@@ -151,6 +175,10 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
               carrierValid = 1;
             }
             firstCarrierOwner = carrierProjections[0];
+
+            setByte(outputTypes, 0, 17);
+            setByte(outputTypes, LINKED_TYPE_BYTES - 1, 19);
+            %s
             typeCount = emitLinkedLocalTypes(
               source,
               bufferLength(source),
@@ -167,8 +195,8 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
               carrierProjections,
               outputTypes
             );
-            firstType = outputTypes[0];
-            secondType = outputTypes[1];
+            firstType = readLinkedType(outputTypes, 0);
+            secondType = readLinkedType(outputTypes, 1);
             published = 1;
             setOutputLength(output, 0);
             drop(outputTypes);
@@ -183,7 +211,7 @@ final class NativeCompilerLinkedLocalTypesExampleTest {
             drop(rows);
           }
         }
-        """.formatted(invalidCarrier ? 3 : 1, carrier ? 1 : 0, missingOwner ? 0 : 1));
+        """.formatted(invalidCarrier ? 3 : 1, carrier ? 1 : 0, fault, missingOwner ? 0 : 1));
     return new WheelerCompiler().compileModuleFiles(sources, "example.linked_local_types");
   }
 }

@@ -99,17 +99,21 @@ final class NativeCarrierTypeFixture {
 
   static void assertTypeTable(VirtualMachine machine, int[] expectedTypes) {
     List<BufferValue> tables = machine.snapshot().buffers().stream()
-        .filter(buffer -> !buffer.dropped() && buffer.length() == 1_048_576).toList();
+        .filter(buffer -> !buffer.dropped() && buffer.length() == 2_097_152).toList();
     assertEquals(1, tables.size());
     List<Long> cells = tables.getFirst().elements();
+    // Check both bytes independently, including the untouched suffix.
     for (int cell = 0; cell < cells.size(); cell++) {
-      long expected = cell == 1_048_575 ? 19 : 0;
+      long expected = cell == cells.size() - 1 ? 19 : 0;
       if (expectedTypes == null && cell == 0) {
         expected = 17;
       }
-      if (expectedTypes != null && cell < expectedTypes.length) {
-        expected = expectedTypes[cell];
+      if (expectedTypes != null && cell / 2 < expectedTypes.length) {
+        int code = expectedTypes[cell / 2];
+        int packed = ((code >>> 28) << 12) | (code & 0xfff);
+        expected = (packed >>> (8 * (cell % 2))) & 0xff;
       }
+
       long actual = cells.get(cell);
       if (actual != expected) {
         assertEquals(expected, actual, "type cell " + cell);
@@ -128,6 +132,7 @@ final class NativeCarrierTypeFixture {
         module example.carrier_type_emitter;
 
         import wheeler.compiler.closure.compiled_function_products;
+        import wheeler.compiler.closure.linked_function_section;
         import wheeler.compiler.closure.linked_local_types;
         import wheeler.core.encoding.binary;
 
@@ -142,7 +147,7 @@ final class NativeCarrierTypeFixture {
             long changedRow = readSigned(source, artifactBytes + 24);
             long changedValue = readSigned(source, artifactBytes + 32);
             long relocatedAggregate = readSigned(source, artifactBytes + 40);
-            region rows = new region(/* bytes= */ 10236928, /* allocations= */ 10);
+            region rows = new region(/* bytes= */ 3945472, /* allocations= */ 10);
             words artifactStarts = allocate(rows, 512);
             words artifactLengths = allocate(rows, 512);
             words functions = allocate(rows, 49152);
@@ -150,7 +155,7 @@ final class NativeCarrierTypeFixture {
             words finalDescriptors = allocate(rows, 4096);
             words projections = allocate(rows, 49152);
             words carriers = allocate(rows, 65536);
-            words outputTypes = allocate(rows, 1048576);
+            bytes outputTypes = allocateBytes(rows, LINKED_TYPE_BYTES);
             words localFunctions = allocate(rows, 640);
             words localInstructions = allocate(rows, 24576);
             CompiledFunctionPlan plan = indexCompiledFunctionProducts(
@@ -186,8 +191,8 @@ final class NativeCarrierTypeFixture {
             set(carriers, 16384, carrierFunction);
             set(carriers, 32768, carrierLocal);
             set(carriers, 49152, carrierAggregate);
-            set(outputTypes, 0, 17);
-            set(outputTypes, 1048575, 19);
+            setByte(outputTypes, 0, 17);
+            setByte(outputTypes, LINKED_TYPE_BYTES - 1, 19);
             long count = emitLinkedLocalTypes(
               source, artifactBytes, artifactStarts, artifactLengths,
               plan.functionCount, functions, aggregateCount, aggregates, finalDescriptors,
@@ -195,7 +200,7 @@ final class NativeCarrierTypeFixture {
             );
             long type = 0;
             while (type < count) limit 1048576 {
-              long code = outputTypes[type];
+              long code = readLinkedType(outputTypes, type);
               long octet = 0;
               while (octet < 4) limit 4 {
                 setByte(output, type * 4 + octet, code % 256);

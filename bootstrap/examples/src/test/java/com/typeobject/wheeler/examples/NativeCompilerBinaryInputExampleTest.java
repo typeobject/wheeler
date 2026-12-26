@@ -133,6 +133,21 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void keepsRoomForTheCompilerInputAndOutputWhileLinkingCalls() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableCalls(
+        "public long id(long n) { return n; }",
+        "entry void main() { outcome = id(42); }");
+    var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+
+    // Charge the host for ten MiB, close to the compiler's two archives,
+    // graphs and output. Even a small root needs the full type window here.
+    int capacity = 10 * 1024 * 1024 - input.length;
+    var machine = VirtualMachine.withBinaryInput(serializedCompiler(), input, capacity);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertArrayEquals(fixture.referenceArtifact(), machine.hostOutput());
+  }
+
+  @Test
   void verifiesAFullModuleAndItsLastClaimWithoutLoadingInterpreterFrames() throws Exception {
     StringBuilder helpers = new StringBuilder();
     for (int id = 0; id < 63; id++) {

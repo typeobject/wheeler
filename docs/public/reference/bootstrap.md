@@ -162,8 +162,11 @@ or a split operator before it publishes the artifact.
 
 Nominal carrier coordinates name actual frame locals. They do not count the
 optional serialized function result type. Final type linking preserves that
-result and rejects carriers outside the frame. Complete type-linker artifacts
-and typed-call execution remain distinct from nominal source compilation.
+result and rejects carriers outside the frame. The linker keeps up to
+1,048,576 type rows in 2 MiB of private storage. It checks the descriptor ID
+before packing each row and writes the full four-byte code to the artifact.
+Complete type-linker artifacts and typed-call execution remain distinct from
+nominal source compilation.
 
 Imported nominal source writers share a checked declaration encoder. Temporary
 IDs cannot overwrite their record or variant kind tag. Complete selection, type,

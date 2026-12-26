@@ -136,6 +136,12 @@ Those names drop out when no final descriptor or manifest refers to them.
 The physical link checks every byte against a fresh stage-0 encoding of the
 decoded program. This checks serialization of the selected products.
 
+`LinkedFunctionSection.w` packs each type into two bytes while the next
+module compiles. Twelve bits hold the descriptor ID and four hold the kind.
+A zero kind selects primitive codes 1 through 14. The full table takes 2 MiB
+of the VM's 32 MiB store. The writer restores each four-byte type word when
+it emits the function section.
+
 `verifyArtifact` checks programs for the Wheeler interpreter. Its function
 array holds 24 entries. `verifyLinkedArtifact` reads descriptors directly
 from the final byte stream and checks the linker's counted windows. Both
