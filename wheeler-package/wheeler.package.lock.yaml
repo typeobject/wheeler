@@ -4,15 +4,15 @@ packages:
   - name: "wheeler.compiler"
     version: "0.1.0"
     repository: "ee9855ff0d7866533c49b81a7eeb7d1a2cac9d7efbd300c583d29e699516efb0"
-    snapshot: "3b733ccc2304f1759e8d2a5effc770643e40555b76a7a6a280ef6a0c6b450cf3"
-    archive: "92bb9488ef86857cccb4efa9e7edba62268e6411a7b5cf3ae124edb34d0d121c"
+    snapshot: "650efd2f36d63159ef1f239a82e23a33bf206bb4de2de6345803457f926d2b0f"
+    archive: "7f2d33dad0fc0fc761b4199a38ea5947fd3efcb885c3a71dde2d55a2228f9d47"
     manifest: "cd8aa1b01e49c146d985d57e511e317d3d95f7b162ca4c17170f1a164ee50f80"
     dependencies:
       - "wheeler.core"
   - name: "wheeler.core"
     version: "0.1.0"
     repository: "ee9855ff0d7866533c49b81a7eeb7d1a2cac9d7efbd300c583d29e699516efb0"
-    snapshot: "3b733ccc2304f1759e8d2a5effc770643e40555b76a7a6a280ef6a0c6b450cf3"
+    snapshot: "650efd2f36d63159ef1f239a82e23a33bf206bb4de2de6345803457f926d2b0f"
     archive: "bee8eefe20a714d4447e58128e2e5caa41ac578d754c19ad9e980b5fb31ff6f0"
     manifest: "262c8c86b121fb4fd5ba1c1c0297ba1cd2abdb3ac7f01e2b0e914f6daff42f0c"
     dependencies: []

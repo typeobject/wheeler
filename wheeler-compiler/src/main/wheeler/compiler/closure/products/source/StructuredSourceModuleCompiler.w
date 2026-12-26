@@ -614,6 +614,8 @@ classical class StructuredSourceModuleCompiler {
 
     DirectStatementPlan directPlan = materializeDirectStatementProducts(
       source,
+      constantNames,
+      constants,
       symbolNames,
       strings,
       globalCount,

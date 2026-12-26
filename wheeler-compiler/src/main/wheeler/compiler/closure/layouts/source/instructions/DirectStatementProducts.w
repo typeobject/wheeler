@@ -3,14 +3,13 @@
 module wheeler.compiler.closure.direct_statement_products;
 
 import wheeler.compiler.closure.direct_assertion_products;
-import wheeler.compiler.closure.direct_boolean_declaration_products;
 import wheeler.compiler.closure.direct_buffer_mutation_products;
 import wheeler.compiler.closure.direct_call_conditional_returns;
 import wheeler.compiler.closure.direct_call_destinations;
 import wheeler.compiler.closure.direct_conditional_return_products;
 import wheeler.compiler.closure.direct_global_store_products;
-import wheeler.compiler.closure.direct_long_declaration_products;
 import wheeler.compiler.closure.direct_return_instructions;
+import wheeler.compiler.closure.direct_scalar_declarations;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_relations;
 import wheeler.compiler.closure.direct_statement_coordinates;
@@ -19,7 +18,6 @@ import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.loop_body_values;
 import wheeler.compiler.closure.source_call_layout_products;
 import wheeler.compiler.closure.source_global_references;
-import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.closure.structured_source_coordinates;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.encoding;
@@ -39,6 +37,8 @@ classical class DirectStatementProducts {
   /// Emits roots in source order.
   public DirectStatementPlan materializeDirectStatementProducts(
     borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
     borrow byteview symbolNames,
     borrow byteview globalNames,
     long globalCount,
@@ -298,6 +298,8 @@ classical class DirectStatementProducts {
                 if (statementValid) {
                   DirectConditionalReturnProduct conditional = writeDirectConditionalReturn(
                     source,
+                    constantNames,
+                    constants,
                     symbolNames,
                     globalNames,
                     globalCount,
@@ -382,10 +384,16 @@ classical class DirectStatementProducts {
                   set(stagedCallResultOperands, statementCall, callDestination.operand);
                 }
               } else {
+                boolean declares = wordCode == TOKEN_LONG;
                 if (wordCode == TOKEN_BOOLEAN) {
-                  DirectBooleanDeclarationProduct booleanDeclaration
-                    = writeDirectBooleanDeclaration(
+                  declares = true;
+                }
+
+                if (declares) {
+                  DirectScalarExtent declaration = writeDirectDeclaration(
                     source,
+                    constantNames,
+                    constants,
                     symbolNames,
                     globalNames,
                     globalCount,
@@ -418,28 +426,29 @@ classical class DirectStatementProducts {
                     cursor,
                     physicalStatementBase
                   );
-                  if (booleanDeclaration.valid) {
-                    cursor = booleanDeclaration.next;
-                    typeCount = booleanDeclaration.typeCount;
-                    productInstructions = booleanDeclaration.instructionCount;
+                  if (declaration.valid) {
+                    cursor = declaration.next;
+                    typeCount += declaration.localCount;
+                    productInstructions = declaration.instructionCount;
                   } else {
                     statementValid = false;
                   }
                 } else {
-                  if (wordCode == TOKEN_LONG) {
-                    DirectLongDeclarationProduct declaration = writeDirectLongDeclaration(
+                  boolean wordMutation = wordCode == TOKEN_SET;
+                  boolean bufferMutation = wordMutation;
+                  if (wordCode == TOKEN_SET_BYTE) {
+                    bufferMutation = true;
+                  }
+
+                  if (bufferMutation) {
+                    DirectBufferMutationProduct mutation = writeDirectBufferMutation(
                       source,
-                      symbolNames,
-                      globalNames,
-                      globalCount,
-                      globalProductStart,
-                      globals,
                       token,
                       semanticCount,
                       tokenKinds,
                       tokenStarts,
                       tokenLengths,
-                      moduleOwner,
+                      wordMutation,
                       owner,
                       statementRows[LOOP_STATEMENT_ORDINAL_ROW + statement],
                       statementCount,
@@ -448,42 +457,36 @@ classical class DirectStatementProducts {
                       statementPhysicalStarts,
                       valueCount,
                       valueRows,
-                      symbolCount,
-                      symbolOwners,
-                      symbolStarts,
-                      symbolLengths,
-                      symbolTypes,
-                      symbolValues,
-                      symbolResolved,
                       stagedTypes,
                       typeCount,
                       stagedCode,
                       cursor,
                       physicalStatementBase
                     );
-                    if (declaration.valid) {
-                      cursor = declaration.next;
-                      typeCount = declaration.typeCount;
-                      productInstructions = declaration.instructionCount;
+                    if (mutation.valid) {
+                      cursor = mutation.next;
+                      typeCount = mutation.typeCount;
+                      productInstructions = 4;
                     } else {
                       statementValid = false;
                     }
                   } else {
-                    boolean wordMutation = wordCode == TOKEN_SET;
-                    boolean bufferMutation = wordMutation;
-                    if (wordCode == TOKEN_SET_BYTE) {
-                      bufferMutation = true;
-                    }
-
-                    if (bufferMutation) {
-                      DirectBufferMutationProduct mutation = writeDirectBufferMutation(
+                    if (wordCode == TOKEN_ASSERT) {
+                      DirectAssertionProduct assertion = writeDirectAssertion(
                         source,
+                        constantNames,
+                        constants,
+                        symbolNames,
+                        globalNames,
+                        globalCount,
+                        globalProductStart,
+                        globals,
                         token,
                         semanticCount,
                         tokenKinds,
                         tokenStarts,
                         tokenLengths,
-                        wordMutation,
+                        moduleOwner,
                         owner,
                         statementRows[LOOP_STATEMENT_ORDINAL_ROW + statement],
                         statementCount,
@@ -492,29 +495,38 @@ classical class DirectStatementProducts {
                         statementPhysicalStarts,
                         valueCount,
                         valueRows,
+                        symbolCount,
+                        symbolOwners,
+                        symbolStarts,
+                        symbolLengths,
+                        symbolTypes,
+                        symbolValues,
+                        symbolResolved,
                         stagedTypes,
                         typeCount,
                         stagedCode,
                         cursor,
                         physicalStatementBase
                       );
-                      if (mutation.valid) {
-                        cursor = mutation.next;
-                        typeCount = mutation.typeCount;
-                        productInstructions = 4;
+                      if (assertion.valid) {
+                        cursor = assertion.next;
+                        typeCount = assertion.typeCount;
+                        productInstructions = assertion.instructionCount;
                       } else {
                         statementValid = false;
                       }
                     } else {
-                      if (wordCode == TOKEN_ASSERT) {
-                        DirectAssertionProduct assertion = writeDirectAssertion(
+                      if (wordCode == TOKEN_RETURN) {
+                        DirectScalarRelationProduct relation = resolveDirectScalarValue(
                           source,
+                          constantNames,
+                          constants,
                           symbolNames,
                           globalNames,
                           globalCount,
                           globalProductStart,
                           globals,
-                          token,
+                          token + 1,
                           semanticCount,
                           tokenKinds,
                           tokenStarts,
@@ -535,29 +547,74 @@ classical class DirectStatementProducts {
                           symbolTypes,
                           symbolValues,
                           symbolResolved,
-                          stagedTypes,
-                          typeCount,
-                          stagedCode,
-                          cursor,
-                          physicalStatementBase
+                          PUNCTUATION_SEMICOLON
                         );
-                        if (assertion.valid) {
-                          cursor = assertion.next;
-                          typeCount = assertion.typeCount;
-                          productInstructions = assertion.instructionCount;
-                        } else {
+                        if (relation.valid == false) {
                           statementValid = false;
                         }
+
+                        long returnedType = directRelationResultType(
+                          relation.operation,
+                          relation.leftType
+                        );
+                        if (returnedType < 0) {
+                          statementValid = false;
+                        }
+
+                        if (stagedResultTypes[owner] == 0) {
+                          set(stagedResultTypes, owner, returnedType);
+                        } else {
+                          if (stagedResultTypes[owner] != returnedType) {
+                            statementValid = false;
+                          }
+                        }
+
+                        long returnLocal = physicalStatementBase;
+                        if (returnLocal < 0) {
+                          statementValid = false;
+                        }
+
+                        if (255 < returnLocal) {
+                          statementValid = false;
+                        }
+
+                        if (statementValid) {
+                          DirectScalarExtent written = writeDirectReturnInstructions(
+                            relation,
+                            effect,
+                            stagedCode,
+                            cursor,
+                            returnLocal
+                          );
+                          if (written.valid) {
+                            cursor = written.next;
+                            productInstructions = written.instructionCount;
+                            typeCount = appendDirectScalarTypes(
+                              relation,
+                              returnedType,
+                              written.localCount,
+                              owner,
+                              returnLocal,
+                              stagedTypes,
+                              typeCount
+                            );
+                          } else {
+                            statementValid = false;
+                          }
+                        }
                       } else {
-                        if (wordCode == TOKEN_RETURN) {
-                          DirectScalarRelationProduct relation = resolveDirectScalarValue(
+                        statementValid = false;
+                        if (effect == 0) {
+                          DirectScalarExtent stored = writeDirectGlobalStore(
                             source,
+                            constantNames,
+                            constants,
                             symbolNames,
                             globalNames,
                             globalCount,
                             globalProductStart,
                             globals,
-                            token + 1,
+                            token,
                             semanticCount,
                             tokenKinds,
                             tokenStarts,
@@ -578,128 +635,28 @@ classical class DirectStatementProducts {
                             symbolTypes,
                             symbolValues,
                             symbolResolved,
-                            PUNCTUATION_SEMICOLON
+                            stagedCode,
+                            cursor,
+                            physicalStatementBase
                           );
-                          if (relation.valid == false) {
-                            statementValid = false;
-                          }
-
-                          long returnedType = directRelationResultType(
-                            relation.operation,
-                            relation.leftType
-                          );
-                          if (returnedType < 0) {
-                            statementValid = false;
-                          }
-
-                          if (stagedResultTypes[owner] == 0) {
-                            set(stagedResultTypes, owner, returnedType);
-                          } else {
-                            if (stagedResultTypes[owner] != returnedType) {
-                              statementValid = false;
-                            }
-                          }
-
-                          long returnLocal = physicalStatementBase;
-                          if (returnLocal < 0) {
-                            statementValid = false;
-                          }
-
-                          if (255 < returnLocal) {
-                            statementValid = false;
-                          }
-
-                          if (statementValid) {
-                            DirectScalarExtent written = writeDirectReturnInstructions(
-                              relation,
-                              effect,
-                              stagedCode,
-                              cursor,
-                              returnLocal
-                            );
-                            long returnWidth = written.localCount;
-                            if (written.valid) {
-                              cursor = written.next;
-                              productInstructions = written.instructionCount;
-                            } else {
-                              statementValid = false;
+                          if (stored.valid) {
+                            cursor = stored.next;
+                            productInstructions = stored.instructionCount;
+                            assert(stored.localCount < MAX_STATEMENTS - typeCount + 1);
+                            long storeLocal = 0;
+                            while (storeLocal < stored.localCount) limit 4 {
+                              set(stagedTypes, typeCount, owner);
+                              set(
+                                stagedTypes,
+                                MAX_STATEMENTS + typeCount,
+                                physicalStatementBase + storeLocal
+                              );
+                              set(stagedTypes, MAX_STATEMENTS * 2 + typeCount, TYPE_SIGNED);
+                              typeCount += 1;
+                              storeLocal += 1;
                             }
 
-                            if (statementValid) {
-                              long returnOffset = 0;
-                              while (returnOffset < returnWidth) limit 3 {
-                                long returnLocalType = returnedType;
-                                if (relation.kind != RESULT_RELATION_SOURCE) {
-                                  if (returnOffset == 0) {
-                                    returnLocalType = directReturnType(relation.leftType);
-                                  }
-
-                                  if (returnOffset == 1) {
-                                    returnLocalType = directReturnType(relation.rightType);
-                                  }
-                                }
-
-                                set(stagedTypes, typeCount, owner);
-                                set(stagedTypes, 4096 + typeCount, returnLocal + returnOffset);
-                                set(stagedTypes, 8192 + typeCount, returnLocalType);
-                                typeCount += 1;
-                                returnOffset += 1;
-                              }
-                            }
-                          }
-                        } else {
-                          statementValid = false;
-                          if (effect == 0) {
-                            DirectScalarExtent stored = writeDirectGlobalStore(
-                              source,
-                              symbolNames,
-                              globalNames,
-                              globalCount,
-                              globalProductStart,
-                              globals,
-                              token,
-                              semanticCount,
-                              tokenKinds,
-                              tokenStarts,
-                              tokenLengths,
-                              moduleOwner,
-                              owner,
-                              statementRows[LOOP_STATEMENT_ORDINAL_ROW + statement],
-                              statementCount,
-                              statementRows,
-                              statementLocalRows,
-                              statementPhysicalStarts,
-                              valueCount,
-                              valueRows,
-                              symbolCount,
-                              symbolOwners,
-                              symbolStarts,
-                              symbolLengths,
-                              symbolTypes,
-                              symbolValues,
-                              symbolResolved,
-                              stagedCode,
-                              cursor,
-                              physicalStatementBase
-                            );
-                            if (stored.valid) {
-                              cursor = stored.next;
-                              productInstructions = stored.instructionCount;
-                              long storeLocal = 0;
-                              while (storeLocal < stored.localCount) limit 3 {
-                                set(stagedTypes, typeCount, owner);
-                                set(
-                                  stagedTypes,
-                                  MAX_STATEMENTS + typeCount,
-                                  physicalStatementBase + storeLocal
-                                );
-                                set(stagedTypes, MAX_STATEMENTS * 2 + typeCount, TYPE_SIGNED);
-                                typeCount += 1;
-                                storeLocal += 1;
-                              }
-
-                              statementValid = true;
-                            }
+                            statementValid = true;
                           }
                         }
                       }
@@ -707,7 +664,6 @@ classical class DirectStatementProducts {
                   }
                 }
               }
-
             }
 
             if (selectedCall) {

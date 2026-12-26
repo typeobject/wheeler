@@ -47,9 +47,11 @@ followed by a UTF-8 source selects single-source compilation. A positive
 length gives the package archive size in bytes. Append that archive and its
 canonical bootstrap module manifest in that order. The compiler checks the
 `compiler` tool target, source identities and graph before it emits a qualified
-root executable. This entry accepts local scalar constants and calls to local
-dependencies with primitive signatures and supported structured bodies. The
-root owns the entry and globals. A dependency can declare ordinary functions,
+root executable. All package roots use the same structured compiler, including
+roots with no imports. It accepts scalar constants and calls to local
+dependencies with primitive signatures and supported structured bodies.
+A local constant hides a bare import. `module::name` still selects the import.
+The root owns the entry and globals. A dependency can declare ordinary functions,
 reversible helpers and claims together. The linker qualifies each dependency
 claim and binds its subject to the final function. Root claims keep their
 source names. External dependencies and nominal layouts still need product
@@ -176,9 +178,11 @@ scoped scalar packet, not dependency bodies. Callable and callable-free archive
 paths share canonical name ordering and write global descriptors before final
 verification. Shared spellings reuse string IDs. Adding a global also remaps
 class and callable name IDs where necessary. Invalid later declarations cannot
-publish earlier globals. Root scalar reads and stores now use explicit frame or
-global locations. Loads observe current state, stores keep declaration ordinals,
-and binary values reserve two operand locals plus their result. Complete artifact
+publish earlier globals. Root scalar reads and stores use frame or global
+locations. Stores keep declaration ordinals. A signed `+=`, `-=` or `^=`
+first evaluates the right side, then loads the old global into the next local,
+updates it and stores it back. Binary values reserve two operand locals plus
+their result. Complete artifact
 and callable execution checks compare against independent stage 0. They do not
 establish general scope admission or nested global lowering. Root assertions now
 share those locations and scalar emission. A predicate

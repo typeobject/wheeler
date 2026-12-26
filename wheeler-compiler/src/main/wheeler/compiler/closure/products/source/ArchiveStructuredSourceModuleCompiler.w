@@ -13,6 +13,7 @@ import wheeler.compiler.closure.source_module_name_products;
 import wheeler.compiler.closure.source_module_product_artifact;
 import wheeler.compiler.closure.source_module_strings;
 import wheeler.compiler.closure.source_product_artifact;
+import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.closure.structured_source_module_compiler;
 import wheeler.compiler.constant_product_schema;
 import wheeler.compiler.packages.manifest_kinds;
@@ -93,6 +94,67 @@ classical class ArchiveStructuredSourceModuleCompiler {
       long first = CONSTANT_PRODUCT_HEADER_ROWS + row * CONSTANT_PRODUCT_COLUMNS;
       assert(nameStarts[row] == rows[first + CONSTANT_NAME_START]);
       row += 1;
+    }
+  }
+
+  // The archive packet ends with this module's constants. Keep the full
+  // packet for qualified uses. A local declaration hides matching imports
+  // only in the name columns searched by the unqualified body resolver.
+  private void hideShadowedImports(
+    borrow byteview moduleNames,
+    long moduleStart,
+    long moduleLength,
+    borrow byteview names,
+    long count,
+    borrow mut words products,
+    borrow mut words owners,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    long firstLocal = count;
+    while (0 < firstLocal) limit MAX_CONSTANT_PRODUCTS {
+      if (moduleLength == 0) {
+        break;
+      }
+
+      long row = CONSTANT_PRODUCT_HEADER_ROWS + (firstLocal - 1) * CONSTANT_PRODUCT_COLUMNS;
+      if (
+        compareSourceStringRanges(
+          moduleNames,
+          moduleStart,
+          moduleLength,
+          names,
+          products[row + CONSTANT_MODULE_START],
+          products[row + CONSTANT_MODULE_LENGTH]
+        ) != 0
+      ) {
+        break;
+      }
+
+      firstLocal -= 1;
+    }
+
+    long local = firstLocal;
+    while (local < count) limit MAX_CONSTANT_PRODUCTS {
+      long imported = 0;
+      while (imported < firstLocal) limit MAX_CONSTANT_PRODUCTS {
+        if (
+          compareSourceStringRanges(
+            names,
+            starts[local],
+            lengths[local],
+            names,
+            starts[imported],
+            lengths[imported]
+          ) == 0
+        ) {
+          set(owners, imported, -1);
+        }
+
+        imported += 1;
+      }
+
+      local += 1;
     }
   }
 
@@ -548,6 +610,18 @@ classical class ArchiveStructuredSourceModuleCompiler {
       set(symbolResolved, imported, importedRows[importedBase + CONSTANT_RESOLVED]);
       imported += 1;
     }
+
+    hideShadowedImports(
+      moduleNames,
+      moduleNameStart,
+      moduleNameLength,
+      importedNames,
+      importedCount,
+      importedRows,
+      symbolOwners,
+      symbolStarts,
+      symbolLengths
+    );
 
     long signatureTypeCount = 0;
     long callable = 0;

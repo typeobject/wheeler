@@ -63,6 +63,27 @@ final class NativeGlobalScalarEncodingExampleTest {
   }
 
   @Test
+  void checksTheWholeUpdateIncludingItsFinalStoreBeforeWriting() throws Exception {
+    int length = STORE_BYTES + Instruction.of(Opcode.LOCAL_LOAD_GLOBAL, 1, 0).encodedLength()
+        + Instruction.of(Opcode.LOCAL_ADD, 1, 1, 0).encodedLength();
+    int last = CODE_BYTES - length;
+    int base = FRAME_LOCALS - 2;
+    int global = GLOBALS - 1;
+
+    for (Opcode operation : List.of(Opcode.LOCAL_ADD, Opcode.LOCAL_SUB, Opcode.LOCAL_XOR)) {
+      check(new Case(LITERAL, last, base, MOVE, Long.MIN_VALUE, MOVE, 0, operation.code(), global, true));
+      check(new Case(SOURCE, last + 1, base, LOAD, 0, MOVE, 0, operation.code(), global, false));
+      check(new Case(SOURCE, last, base + 1, MOVE, 0, MOVE, 0, operation.code(), global, false));
+      check(new Case(SOURCE, last, base, MOVE, 0, MOVE, 0, operation.code(), GLOBALS, false));
+    }
+
+    check(new Case(BINARY_SOURCES, 0, FRAME_LOCALS - 4, LOAD, 1, MOVE, 0,
+        Opcode.LOCAL_SUB.code(), global, true));
+    check(new Case(BINARY_SOURCES, 0, FRAME_LOCALS - 3, LOAD, 1, MOVE, 0,
+        Opcode.LOCAL_SUB.code(), global, false));
+  }
+
+  @Test
   void rejectsMalformedLocationsAndFirstExcessBeforeWritingAnyInstruction() throws Exception {
     for (Case row : List.of(
         new Case(SOURCE, -1, 0, LOAD, 0, MOVE, 0, RETURN, 0, false),
@@ -176,7 +197,8 @@ final class NativeGlobalScalarEncodingExampleTest {
     var after = machine.snapshot();
     assertEquals(row.valid() ? 1 : 0, machine.global("valid"), row.toString());
     assertEquals(row.valid() ? row.cursor() + length : 0, machine.global("next"));
-    assertEquals(row.valid() ? (binary(row) ? 3 : 1) : 0, machine.global("width"));
+    int locals = (binary(row) ? 3 : 1) + (update(row) ? 1 : 0);
+    assertEquals(row.valid() ? locals : 0, machine.global("width"));
     assertEquals(instructions.size(), machine.global("instructions"));
     byte[] actual = new byte[CODE_BYTES];
     var buffer = after.buffers().getFirst();
@@ -207,10 +229,24 @@ final class NativeGlobalScalarEncodingExampleTest {
       value = row.base() + 2;
       result.add(Instruction.of(operation(row), value, row.base(), row.base() + 1));
     }
+    if (update(row)) {
+      long previous = value + 1;
+      result.add(Instruction.of(Opcode.LOCAL_LOAD_GLOBAL, previous, row.destination()));
+      result.add(Instruction.of(Opcode.fromCode(row.destinationOpcode()), previous, previous, value));
+      result.add(Instruction.of(Opcode.LOCAL_STORE_GLOBAL, row.destination(), previous));
+      return result;
+    }
+
     result.add(row.destinationOpcode() == STORE
         ? Instruction.of(Opcode.LOCAL_STORE_GLOBAL, row.destination(), value)
         : Instruction.of(row.destinationOpcode() == ASSERT ? Opcode.EXPECT_TRUE : Opcode.RETURN_VALUE, value));
     return result;
+  }
+
+  private static boolean update(Case row) {
+    return row.destinationOpcode() == Opcode.LOCAL_ADD.code()
+        || row.destinationOpcode() == Opcode.LOCAL_SUB.code()
+        || row.destinationOpcode() == Opcode.LOCAL_XOR.code();
   }
 
   private static boolean binary(Case row) {

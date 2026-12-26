@@ -391,6 +391,8 @@ final class NativeCompilerCoreParsingSourceProductsProgram {
             DirectStatementPlan directPlan = materializeDirectStatementProducts(
               input,
               binarySource,
+              importedRows,
+              binarySource,
               strings, /* globalCount= */ 0, /* globalProductStart= */ 0, globals,
               /* moduleOwner= */ 0,
               globalEffects,

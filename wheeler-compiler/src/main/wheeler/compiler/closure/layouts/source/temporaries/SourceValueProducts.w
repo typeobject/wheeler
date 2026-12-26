@@ -9,10 +9,12 @@ import wheeler.compiler.closure.loop_body_values;
 import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.closure.source_call_argument_products;
 import wheeler.compiler.closure.source_global_assertion_profile;
+import wheeler.compiler.closure.source_global_references;
 import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.local_opcodes;
+import wheeler.compiler.opcodes;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.statement_opcodes;
 import wheeler.compiler.tokens;
@@ -559,38 +561,61 @@ classical class SourceValueProducts {
             }
 
             if (statementCall < 0) {
-              if (statementToken + 1 < semanticCount) {
-                if (tokenKinds[statementToken] == 1) {
+              long store = sourceStoreOperation(
+                source,
+                statementToken,
+                semanticCount,
+                tokenKinds,
+                tokenStarts
+              );
+              long extra = 0;
+              if (-1 < store) {
+                if (store != OPCODE_LOCAL_STORE_GLOBAL) {
+                  // Local updates reuse their destination. Global updates
+                  // read the old value into a temporary after the right side.
                   if (
-                    punctuationAt(
+                    sourceGlobalOrdinal(
                       source,
-                      tokenKinds,
-                      tokenStarts,
-                      statementToken + 1,
-                      PUNCTUATION_ASSIGN
-                    )
+                      tokenStarts[statementToken],
+                      tokenLengths[statementToken],
+                      globalNames,
+                      globalCount,
+                      globalProductStart,
+                      globals
+                    ) < 0
                   ) {
-                    SourceReversibleResultRelation assigned = sourceScalarRelation(
-                      source,
-                      statementToken + 2,
-                      semanticCount,
-                      tokenKinds,
-                      tokenStarts,
-                      tokenLengths,
-                      PUNCTUATION_SEMICOLON
-                    );
-                    localWidth = SCALAR_RESULT_LOCALS;
-                    if (assigned.valid) {
-                      localWidth = scalarRelationValueWidth(assigned.kind);
-                    }
-
-                    resultLocal = -1;
+                    store = -1;
                   }
+
+                  extra = 1;
                 }
+              }
+
+              if (-1 < store) {
+                SourceReversibleResultRelation assigned = sourceScalarRelation(
+                  source,
+                  statementToken + 2 + extra,
+                  semanticCount,
+                  tokenKinds,
+                  tokenStarts,
+                  tokenLengths,
+                  PUNCTUATION_SEMICOLON
+                );
+                localWidth = SCALAR_RESULT_LOCALS + extra;
+                if (assigned.valid) {
+                  localWidth = scalarRelationValueWidth(assigned.kind) + extra;
+                }
+
+                resultLocal = -1;
               }
             }
 
-            if (valueWordCode == TOKEN_LONG) {
+            boolean declares = valueWordCode == TOKEN_LONG;
+            if (valueWordCode == TOKEN_BOOLEAN) {
+              declares = true;
+            }
+
+            if (declares) {
               SourceReversibleResultRelation initializerRelation = sourceScalarRelation(
                 source,
                 statementToken + 3,
@@ -671,10 +696,7 @@ classical class SourceValueProducts {
                       valid = false;
                     } else {
                       if (effects[localFunction] == 0) {
-                        localWidth = 1;
-                        if (relation.kind != RESULT_RELATION_SOURCE) {
-                          localWidth = 3;
-                        }
+                        localWidth = scalarRelationValueWidth(relation.kind);
                       }
 
                       resultLocal = -1;

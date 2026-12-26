@@ -5,16 +5,17 @@ module wheeler.compiler.closure.direct_global_store_products;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_locations;
 import wheeler.compiler.closure.direct_scalar_relations;
-import wheeler.compiler.keyword_tokens;
+import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.source_scalars;
-import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
 
 classical class DirectGlobalStoreProducts {
   /// Binds the destination independently of its value and emits a real global store.
   public DirectScalarExtent writeDirectGlobalStore(
     borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
     borrow byteview symbolNames,
     borrow byteview globalNames,
     long globalCount,
@@ -45,21 +46,8 @@ classical class DirectGlobalStoreProducts {
     long cursor,
     long localBase
   ) {
-    if (token < 0) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (tokenCount < token + 4) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (tokenKinds[token] != 1) {
-      return new DirectScalarExtent(0, 0, 0, false);
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, token + 1, PUNCTUATION_ASSIGN) == false
-    ) {
+    long operation = sourceStoreOperation(source, token, tokenCount, tokenKinds, tokenStarts);
+    if (operation < 0) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
@@ -91,14 +79,21 @@ classical class DirectGlobalStoreProducts {
       return new DirectScalarExtent(0, 0, 0, false);
     }
 
+    long first = token + 2;
+    if (operation != OPCODE_LOCAL_STORE_GLOBAL) {
+      first += 1;
+    }
+
     DirectScalarRelationProduct value = resolveDirectScalarValue(
       source,
+      constantNames,
+      constants,
       symbolNames,
       globalNames,
       globalCount,
       globalProductStart,
       globals,
-      token + 2,
+      first,
       tokenCount,
       tokenKinds,
       tokenStarts,
@@ -121,6 +116,17 @@ classical class DirectGlobalStoreProducts {
       symbolResolved,
       PUNCTUATION_SEMICOLON
     );
+    return writeStore(output, cursor, localBase, operation, destination.operand, value);
+  }
+
+  private DirectScalarExtent writeStore(
+    borrow mut bytes output,
+    long cursor,
+    long localBase,
+    long operation,
+    long global,
+    DirectScalarRelationProduct value
+  ) {
     if (value.valid == false) {
       return new DirectScalarExtent(0, 0, 0, false);
     }
@@ -139,8 +145,8 @@ classical class DirectGlobalStoreProducts {
     return writeDirectScalarDestination(
       output,
       cursor,
-      OPCODE_LOCAL_STORE_GLOBAL,
-      destination.operand,
+      operation,
+      global,
       value.kind,
       value.leftLoadOpcode,
       value.rightLoadOpcode,

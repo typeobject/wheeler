@@ -86,7 +86,8 @@ compiler tests and eight-module execution fixture use this path:
    and type windows, deduplicates strings, and emits a verified canonical
    container before publishing its identity.
 
-For a callable dependency, `CallableInputs.w` assigns function IDs in import
+Every package uses `ExecutableCompiler.w`, even a single module or a root
+that imports only constants. `CallableInputs.w` assigns function IDs in import
 order, visiting each dependency before its caller. `ExecutableCompiler.w`
 compiles one module at a time. `ExecutableProducts.w` copies the local functions,
 their types and their names before reusing the module buffer. A call to a local
@@ -236,12 +237,16 @@ shared class/global/proof spellings. Invalid later states preserve publication.
 [WIP-0506](../docs/internal/proposals/source/WIP-0506-native-source-global-products.md)
 records the declaration products, calculated workspace bounds, and focused evidence.
 
-Root scalar accesses now bind explicit frame/global locations. Reads emit actual
-loads, and stores keep declaration ordinals rather than string IDs or temporary
-local indices. The scalar relation and destination emitters handle arithmetic,
-comparisons, declarations, returns, and root stores without another constant
-resolver. Publication stages complete products and constructs its result before
-copying caller-visible rows or bytes.
+`DirectScalarRelations.w` binds declarations, assertions, returns and global
+stores. A local constant hides an imported name only in the bare-name lookup.
+Qualified uses search the full packet. A Boolean keeps its type even when its
+bits equal a signed constant. Reversible returns fill the slot directly from
+a constant or a preserved parameter.
+
+Root stores keep declaration ordinals. The `+=`, `-=` and `^=` writers
+evaluate the right side before loading the old global into the next local.
+The encoder checks space for the load, arithmetic and final store before
+writing the first operand.
 
 [WIP-0509](../docs/internal/proposals/source/WIP-0509-root-scalar-global-locations.md)
 records that root boundary. Access-time shadow rejection is not full scope

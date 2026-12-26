@@ -286,7 +286,13 @@ classical class LocalStatementEncoding {
 
     if (opcode == STATEMENT_ASSIGN_LOCAL_NAMED) {
       cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase, operand);
-      return writeScalarStore(output, cursor, localBase, OPCODE_LOCAL_STORE_GLOBAL);
+      return writeScalarStore(
+        output,
+        cursor,
+        /* global= */ 0,
+        localBase,
+        OPCODE_LOCAL_STORE_GLOBAL
+      );
     }
 
     cursor = writeBinary(
@@ -305,6 +311,12 @@ classical class LocalStatementEncoding {
       return writeUnary(output, cursor, OPCODE_EXPECT_TRUE, localBase + 2);
     }
 
-    return writeScalarStore(output, cursor, localBase, localGlobalUpdateOpcode(opcode));
+    return writeScalarStore(
+      output,
+      cursor,
+      /* global= */ 0,
+      localBase,
+      localGlobalUpdateOpcode(opcode)
+    );
   }
 }

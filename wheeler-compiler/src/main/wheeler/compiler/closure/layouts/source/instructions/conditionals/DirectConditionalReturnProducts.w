@@ -69,6 +69,8 @@ classical class DirectConditionalReturnProducts {
   /// Writes one exact `if (left op right) { return literal; }` product.
   public DirectConditionalReturnProduct writeDirectConditionalReturn(
     borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
     borrow byteview symbolNames,
     borrow byteview globalNames,
     long globalCount,
@@ -242,6 +244,10 @@ classical class DirectConditionalReturnProducts {
         );
         if (constant.found) {
           if (constant.valid == false) {
+            return invalidConditionalReturn(9);
+          }
+
+          if (constant.sourceType != TOKEN_LONG) {
             return invalidConditionalReturn(9);
           }
 
@@ -430,6 +436,8 @@ classical class DirectConditionalReturnProducts {
     if (literalChild == false) {
       DirectScalarRelationProduct childRelation = resolveDirectScalarValue(
         source,
+        constantNames,
+        constants,
         symbolNames,
         globalNames,
         globalCount,

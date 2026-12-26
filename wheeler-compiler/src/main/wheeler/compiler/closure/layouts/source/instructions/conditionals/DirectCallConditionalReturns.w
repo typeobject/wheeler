@@ -240,6 +240,10 @@ classical class DirectCallConditionalReturns {
             return invalid(26);
           }
 
+          if (constant.sourceType != TOKEN_LONG) {
+            return invalid(26);
+          }
+
           callKind = CALL_CONDITION_SIGNED_CONSTANT;
           childValue = constant.value;
         }

@@ -180,7 +180,8 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 
 ## Implementation status
 
-- [x] `ProductRootSource.w` substitutes imported scalar products without dependency source. Its physical-module path retains the canonical module declaration while removing product-only imports.
+- [x] The counted constant fixture uses `ProductRootSource.w` to substitute scalar products without dependency source. The compiler entry binds package roots directly from the original module and its scoped products.
+- [x] `DirectScalarRelations.w` binds bare and qualified values for declarations, stores, returns and assertions. A local constant hides only the bare import. Full artifact tests cover signed updates to a second global, Boolean declarations, reversible constant slots and a 64-function root.
 - [x] `ImportedCallableStubs.w` generates deterministic primitive signature stubs.
 - [x] `compileSourceModuleProductWithImports` compiles one complete primitive local class from local source and imported products.
 - [x] `compileCallableModuleProductWithImports` compiles counted primitive callable ranges.

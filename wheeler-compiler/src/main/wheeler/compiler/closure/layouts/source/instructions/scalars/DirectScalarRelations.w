@@ -1,21 +1,23 @@
-//! Resolves identifier-led scalar relations onto exact frame and global locations.
+//! Binds a scalar expression once for declarations, stores, assertions and returns.
 
 module wheeler.compiler.closure.direct_scalar_relations;
 
 import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.closure.direct_scalar_encoding;
 import wheeler.compiler.closure.direct_scalar_locations;
+import wheeler.compiler.closure.direct_statement_publication;
 import wheeler.compiler.closure.loop_body_layouts;
 import wheeler.compiler.closure.source_global_references;
 import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.opcodes;
+import wheeler.compiler.product_constant_lookup;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
 
 classical class DirectScalarRelations {
-  /// Carries one exact relation with explicit load instructions for named operands.
+  /// Carries frame or global loads and the immediate selected by the expression kind.
   public record DirectScalarRelationProduct(
     long kind,
     long operation,
@@ -29,47 +31,114 @@ classical class DirectScalarRelations {
     boolean valid
   ) {}
 
+  /// Writes the types of a checked value and its optional destination.
+  /// Three or four rows start with two operand copies. A reversible fill
+  /// writes just the result slot, even when the relation reads two sources.
+  public long appendDirectScalarTypes(
+    DirectScalarRelationProduct value,
+    long resultType,
+    long width,
+    long owner,
+    long base,
+    borrow mut words types,
+    long first
+  ) {
+    assert(0 < width);
+    assert(width < 5);
+    assert(-1 < first);
+    assert(first < MAX_STATEMENTS - width + 1);
+    assert(bufferLength(types) == TYPE_ROWS);
+
+    long offset = 0;
+    while (offset < width) limit 4 {
+      long type = resultType;
+      if (2 < width) {
+        if (offset == 0) {
+          type = directReturnType(value.leftType);
+        }
+
+        if (offset == 1) {
+          type = directReturnType(value.rightType);
+        }
+      }
+
+      set(types, first + offset, owner);
+      set(types, MAX_STATEMENTS + first + offset, base + offset);
+      set(types, 2 * MAX_STATEMENTS + first + offset, type);
+      offset += 1;
+    }
+
+    return first + width;
+  }
+
   private DirectScalarRelationProduct invalidRelation() {
     return new DirectScalarRelationProduct(0, 0, 0, 0, 0, 0, 0, 0, 0, false);
   }
 
-  /// Resolves one complete identifier-led relation without reading dependency source.
-  public DirectScalarRelationProduct resolveDirectScalarRelation(
+  private DirectScalarRelationProduct constant(long kind, long value, long type) {
+    return new DirectScalarRelationProduct(
+      kind,
+      0,
+      value,
+      0,
+      0,
+      type,
+      0,
+      OPCODE_LOCAL_MOVE,
+      OPCODE_LOCAL_MOVE,
+      true
+    );
+  }
+
+  private DirectScalarRelationProduct qualified(
     borrow utf8 source,
-    borrow byteview symbolNames,
-    borrow byteview globalNames,
-    long globalCount,
-    long globalProductStart,
-    borrow mut words globals,
-    long leftToken,
-    long tokenCount,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
+    borrow mut words starts,
+    borrow mut words lengths,
+    SourceReversibleResultRelation syntax,
+    borrow byteview names,
+    borrow mut words rows
+  ) {
+    ProductConstantExpression value = lookupQualifiedProductConstant(
+      source,
+      starts,
+      lengths,
+      syntax.leftToken,
+      syntax.endToken,
+      names,
+      rows
+    );
+    if (value.valid == false) {
+      return invalidRelation();
+    }
+
+    if (value.next != syntax.endToken) {
+      return invalidRelation();
+    }
+
+    long type = TOKEN_BOOLEAN;
+    if (value.signed) {
+      type = TOKEN_LONG;
+    }
+
+    return constant(RESULT_RELATION_CONSTANT, value.value, type);
+  }
+
+  private void requireWindow(
+    long token,
+    long count,
     long moduleOwner,
     long owner,
     long ordinal,
     long statementCount,
-    borrow mut words statementRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts,
+    borrow mut words statements,
+    borrow mut words locals,
+    borrow mut words physical,
     long valueCount,
-    borrow mut words valueRows,
-    long symbolCount,
-    borrow mut words symbolOwners,
-    borrow mut words symbolStarts,
-    borrow mut words symbolLengths,
-    borrow mut words symbolTypes,
-    borrow mut words symbolValues,
-    borrow mut words symbolResolved,
-    long terminator
+    borrow mut words values
   ) {
-    assert(-1 < leftToken);
-    assert(-1 < tokenCount);
-    assert(tokenCount < MAX_COMPILER_TOKENS + 1);
-    assert(bufferLength(tokenKinds) == MAX_COMPILER_TOKENS);
-    assert(bufferLength(tokenStarts) == MAX_COMPILER_TOKENS);
-    assert(bufferLength(tokenLengths) == MAX_COMPILER_TOKENS);
+    assert(-1 < token);
+    assert(-1 < count);
+    assert(count < MAX_COMPILER_TOKENS + 1);
     assert(-1 < moduleOwner);
     assert(moduleOwner < 512);
     assert(-1 < owner);
@@ -77,111 +146,64 @@ classical class DirectScalarRelations {
     assert(-1 < ordinal);
     assert(-1 < statementCount);
     assert(statementCount < 4097);
-    assert(bufferLength(statementRows) == LOOP_STATEMENT_ROWS);
-    assert(bufferLength(statementLocalRows) == 8192);
-    assert(bufferLength(statementPhysicalStarts) == 4096);
+    assert(bufferLength(statements) == LOOP_STATEMENT_ROWS);
+    assert(bufferLength(locals) == 8192);
+    assert(bufferLength(physical) == 4096);
     assert(-1 < valueCount);
     assert(valueCount < 1025);
-    assert(bufferLength(valueRows) == LOOP_VALUE_ROWS);
-    requireSourceGlobalNames(globalNames, globalCount, globalProductStart, globals);
+    assert(bufferLength(values) == LOOP_VALUE_ROWS);
+  }
 
-    SourceReversibleResultRelation relation = sourceScalarRelation(
-      source,
-      leftToken,
-      tokenCount,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      terminator
-    );
-    if (relation.valid == false) {
-      return invalidRelation();
+  // The source resolver gives a constant precedence over a frame name.
+  // A conflicting state declaration or a damaged product must fail here,
+  // before a second lookup could silently choose a different value.
+  private DirectScalarLocation operand(
+    borrow utf8 source,
+    borrow byteview symbolNames,
+    borrow byteview globalNames,
+    long globalCount,
+    long globalStart,
+    borrow mut words globals,
+    long token,
+    long count,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long moduleOwner,
+    long owner,
+    long ordinal,
+    long statementCount,
+    borrow mut words statements,
+    borrow mut words locals,
+    borrow mut words physical,
+    long valueCount,
+    borrow mut words values,
+    long symbolCount,
+    borrow mut words symbolOwners,
+    borrow mut words symbolStarts,
+    borrow mut words symbolLengths,
+    borrow mut words symbolTypes,
+    borrow mut words symbolValues,
+    borrow mut words symbolResolved
+  ) {
+    // Boolean literals have identifier tokens. Resolve them before the
+    // symbol walk so their spelling cannot select a frame or state name.
+    long word = sourceTokenCode(source, starts, lengths, token);
+    if (word == TOKEN_TRUE) {
+      return new DirectScalarLocation(OPCODE_LOCAL_CONST, 1, TOKEN_BOOLEAN, true);
     }
 
-    long boundToken = relation.leftToken;
-    if (relation.kind == RESULT_RELATION_LEFT_LITERAL) {
-      if (terminator != PUNCTUATION_CLOSE_PAREN) {
-        return invalidRelation();
-      }
-
-      boundToken = relation.rightToken;
+    if (word == TOKEN_FALSE) {
+      return new DirectScalarLocation(OPCODE_LOCAL_CONST, 0, TOKEN_BOOLEAN, true);
     }
 
-    DirectScalarLocation left = resolveDirectScalarLocation(
-      source,
-      tokenStarts[boundToken],
-      tokenLengths[boundToken],
-      globalNames,
-      globalCount,
-      globalProductStart,
-      globals,
-      owner,
-      ordinal,
-      statementCount,
-      statementRows,
-      statementLocalRows,
-      statementPhysicalStarts,
-      valueCount,
-      valueRows,
-      tokenCount,
-      tokenStarts,
-      tokenLengths
-    );
-    if (left.valid == false) {
-      return invalidRelation();
-    }
-
-    if (relation.kind == RESULT_RELATION_LEFT_LITERAL) {
-      return new DirectScalarRelationProduct(
-        relation.kind,
-        relation.operation,
-        0,
-        left.operand,
-        relation.immediate,
-        TOKEN_LONG,
-        left.sourceType,
-        OPCODE_LOCAL_MOVE,
-        left.loadOpcode,
-        true
-      );
-    }
-
-    if (relation.kind == RESULT_RELATION_SOURCE) {
-      return new DirectScalarRelationProduct(
-        relation.kind,
-        relation.operation,
-        left.operand,
-        0,
-        relation.immediate,
-        left.sourceType,
-        0,
-        left.loadOpcode,
-        OPCODE_LOCAL_MOVE,
-        true
-      );
-    }
-
-    if (relation.kind == RESULT_RELATION_BINARY) {
-      return new DirectScalarRelationProduct(
-        relation.kind,
-        relation.operation,
-        left.operand,
-        0,
-        relation.immediate,
-        left.sourceType,
-        TOKEN_LONG,
-        left.loadOpcode,
-        OPCODE_LOCAL_MOVE,
-        true
-      );
-    }
-
-    DirectReturnConstant constant = resolveDirectReturnConstant(
+    long start = starts[token];
+    long length = lengths[token];
+    DirectReturnConstant named = resolveDirectReturnConstant(
       source,
       symbolNames,
       moduleOwner,
-      tokenStarts[relation.rightToken],
-      tokenLengths[relation.rightToken],
+      start,
+      length,
       symbolCount,
       symbolOwners,
       symbolStarts,
@@ -190,31 +212,111 @@ classical class DirectScalarRelations {
       symbolValues,
       symbolResolved
     );
-    if (constant.found) {
-      if (constant.valid == false) {
-        return invalidRelation();
+    if (named.found) {
+      if (named.valid == false) {
+        return new DirectScalarLocation(0, 0, 0, false);
       }
 
       if (
         -1 < sourceGlobalOrdinal(
           source,
-          tokenStarts[relation.rightToken],
-          tokenLengths[relation.rightToken],
+          start,
+          length,
           globalNames,
           globalCount,
-          globalProductStart,
+          globalStart,
           globals
         )
       ) {
+        return new DirectScalarLocation(0, 0, 0, false);
+      }
+
+      return new DirectScalarLocation(OPCODE_LOCAL_CONST, named.value, named.sourceType, true);
+    }
+
+    return resolveDirectScalarLocation(
+      source,
+      start,
+      length,
+      globalNames,
+      globalCount,
+      globalStart,
+      globals,
+      owner,
+      ordinal,
+      statementCount,
+      statements,
+      locals,
+      physical,
+      valueCount,
+      values,
+      count,
+      starts,
+      lengths
+    );
+  }
+
+  // The scalar encoder distinguishes a materialized constant from a
+  // location. Keep the position of the literal for ordered comparisons.
+  private DirectScalarRelationProduct bound(
+    SourceReversibleResultRelation syntax,
+    DirectScalarLocation left,
+    DirectScalarLocation right
+  ) {
+    long kind = syntax.kind;
+    if (kind == RESULT_RELATION_LEFT_LITERAL) {
+      if (right.loadOpcode == OPCODE_LOCAL_CONST) {
+        return invalidRelation();
+      }
+
+      return new DirectScalarRelationProduct(
+        kind,
+        syntax.operation,
+        0,
+        right.operand,
+        syntax.immediate,
+        TOKEN_LONG,
+        right.sourceType,
+        OPCODE_LOCAL_MOVE,
+        right.loadOpcode,
+        true
+      );
+    }
+
+    if (left.loadOpcode == OPCODE_LOCAL_CONST) {
+      if (kind != RESULT_RELATION_SOURCE) {
+        return invalidRelation();
+      }
+
+      return constant(RESULT_RELATION_CONSTANT, left.operand, left.sourceType);
+    }
+
+    if (kind == RESULT_RELATION_SOURCE) {
+      return new DirectScalarRelationProduct(
+        kind,
+        0,
+        left.operand,
+        0,
+        0,
+        left.sourceType,
+        0,
+        left.loadOpcode,
+        OPCODE_LOCAL_MOVE,
+        true
+      );
+    }
+
+    if (right.loadOpcode == OPCODE_LOCAL_CONST) {
+      if (right.sourceType != TOKEN_LONG) {
         return invalidRelation();
       }
 
       return new DirectScalarRelationProduct(
         RESULT_RELATION_BINARY,
-        relation.operation,
+        syntax.operation,
         left.operand,
         0,
-        constant.value,
+        right.operand,
         left.sourceType,
         TOKEN_LONG,
         left.loadOpcode,
@@ -223,33 +325,9 @@ classical class DirectScalarRelations {
       );
     }
 
-    DirectScalarLocation right = resolveDirectScalarLocation(
-      source,
-      tokenStarts[relation.rightToken],
-      tokenLengths[relation.rightToken],
-      globalNames,
-      globalCount,
-      globalProductStart,
-      globals,
-      owner,
-      ordinal,
-      statementCount,
-      statementRows,
-      statementLocalRows,
-      statementPhysicalStarts,
-      valueCount,
-      valueRows,
-      tokenCount,
-      tokenStarts,
-      tokenLengths
-    );
-    if (right.valid == false) {
-      return invalidRelation();
-    }
-
     return new DirectScalarRelationProduct(
-      relation.kind,
-      relation.operation,
+      kind,
+      syntax.operation,
       left.operand,
       right.operand,
       0,
@@ -261,28 +339,31 @@ classical class DirectScalarRelations {
     );
   }
 
-  /// Resolves a complete scalar value without allowing a constant to replace declared state.
+  /// Resolves a complete value up to its required terminator. Qualified
+  /// names use the packet with module ranges. Bare names use the scope view.
   public DirectScalarRelationProduct resolveDirectScalarValue(
     borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
     borrow byteview symbolNames,
     borrow byteview globalNames,
     long globalCount,
-    long globalProductStart,
+    long globalStart,
     borrow mut words globals,
-    long leftToken,
-    long tokenCount,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
+    long token,
+    long count,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
     long moduleOwner,
     long owner,
     long ordinal,
     long statementCount,
-    borrow mut words statementRows,
-    borrow mut words statementLocalRows,
-    borrow mut words statementPhysicalStarts,
+    borrow mut words statements,
+    borrow mut words locals,
+    borrow mut words physical,
     long valueCount,
-    borrow mut words valueRows,
+    borrow mut words values,
     long symbolCount,
     borrow mut words symbolOwners,
     borrow mut words symbolStarts,
@@ -292,168 +373,111 @@ classical class DirectScalarRelations {
     borrow mut words symbolResolved,
     long terminator
   ) {
-    requireSourceGlobalNames(globalNames, globalCount, globalProductStart, globals);
-    if (-1 < leftToken) {
-      if (leftToken + 1 < tokenCount) {
-        long literalWordCode = sourceTokenCode(source, tokenStarts, tokenLengths, leftToken);
-        boolean booleanLiteral = literalWordCode == TOKEN_TRUE;
-        if (literalWordCode == TOKEN_FALSE) {
-          booleanLiteral = true;
-        }
-
-        if (booleanLiteral) {
-          if (
-            punctuationAt(source, tokenKinds, tokenStarts, leftToken + 1, terminator) == false
-          ) {
-            return invalidRelation();
-          }
-
-          long literalValue = 0;
-          if (literalWordCode == TOKEN_TRUE) {
-            literalValue = 1;
-          }
-
-          return new DirectScalarRelationProduct(
-            RESULT_RELATION_LITERAL,
-            0,
-            literalValue,
-            0,
-            0,
-            TOKEN_BOOLEAN,
-            0,
-            OPCODE_LOCAL_MOVE,
-            OPCODE_LOCAL_MOVE,
-            true
-          );
-        }
-      }
-    }
-
-    long signedWidth = signedNumberWidth(source, tokenKinds, tokenStarts, leftToken);
-    if (0 < signedWidth) {
-      if (tokenCount < leftToken + signedWidth + 1) {
-        return invalidRelation();
-      }
-
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, leftToken + signedWidth, terminator)
-      ) {
-        if (signedNumberValid(source, tokenStarts, tokenLengths, leftToken) == false) {
-          return invalidRelation();
-        }
-
-        return new DirectScalarRelationProduct(
-          RESULT_RELATION_LITERAL,
-          0,
-          parsedSignedNumber(source, tokenStarts, tokenLengths, leftToken),
-          0,
-          0,
-          TOKEN_LONG,
-          0,
-          OPCODE_LOCAL_MOVE,
-          OPCODE_LOCAL_MOVE,
-          true
-        );
-      }
-
-      if (terminator != PUNCTUATION_CLOSE_PAREN) {
-        return invalidRelation();
-      }
-    }
-
-    SourceReversibleResultRelation relation = sourceScalarRelation(
-      source,
-      leftToken,
-      tokenCount,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      terminator
-    );
-    if (relation.valid == false) {
-      return invalidRelation();
-    }
-
-    DirectReturnConstant constant = resolveDirectReturnConstant(
-      source,
-      symbolNames,
-      moduleOwner,
-      tokenStarts[relation.leftToken],
-      tokenLengths[relation.leftToken],
-      symbolCount,
-      symbolOwners,
-      symbolStarts,
-      symbolLengths,
-      symbolTypes,
-      symbolValues,
-      symbolResolved
-    );
-    if (constant.found) {
-      if (constant.valid == false) {
-        return invalidRelation();
-      }
-
-      if (relation.kind != RESULT_RELATION_SOURCE) {
-        return invalidRelation();
-      }
-
-      if (
-        -1 < sourceGlobalOrdinal(
-          source,
-          tokenStarts[relation.leftToken],
-          tokenLengths[relation.leftToken],
-          globalNames,
-          globalCount,
-          globalProductStart,
-          globals
-        )
-      ) {
-        return invalidRelation();
-      }
-
-      return new DirectScalarRelationProduct(
-        RESULT_RELATION_CONSTANT,
-        0,
-        constant.value,
-        0,
-        0,
-        TOKEN_LONG,
-        0,
-        OPCODE_LOCAL_MOVE,
-        OPCODE_LOCAL_MOVE,
-        true
-      );
-    }
-
-    return resolveDirectScalarRelation(
-      source,
-      symbolNames,
-      globalNames,
-      globalCount,
-      globalProductStart,
-      globals,
-      leftToken,
-      tokenCount,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
+    requireSourceGlobalNames(globalNames, globalCount, globalStart, globals);
+    requireWindow(
+      token,
+      count,
       moduleOwner,
       owner,
       ordinal,
       statementCount,
-      statementRows,
-      statementLocalRows,
-      statementPhysicalStarts,
+      statements,
+      locals,
+      physical,
       valueCount,
-      valueRows,
-      symbolCount,
-      symbolOwners,
-      symbolStarts,
-      symbolLengths,
-      symbolTypes,
-      symbolValues,
-      symbolResolved,
+      values
+    );
+    SourceReversibleResultRelation syntax = sourceScalarRelation(
+      source,
+      token,
+      count,
+      kinds,
+      starts,
+      lengths,
       terminator
     );
+    if (syntax.valid == false) {
+      return invalidRelation();
+    }
+
+    if (syntax.kind == RESULT_RELATION_CONSTANT) {
+      return qualified(source, starts, lengths, syntax, constantNames, constants);
+    }
+
+    if (syntax.kind == RESULT_RELATION_LITERAL) {
+      return constant(RESULT_RELATION_LITERAL, syntax.immediate, TOKEN_LONG);
+    }
+
+    long side = 0;
+    if (syntax.kind == RESULT_RELATION_LEFT_LITERAL) {
+      if (terminator != PUNCTUATION_CLOSE_PAREN) {
+        return invalidRelation();
+      }
+
+      side = 1;
+    }
+
+    DirectScalarLocation left = new DirectScalarLocation(
+      OPCODE_LOCAL_CONST,
+      syntax.immediate,
+      TOKEN_LONG,
+      true
+    );
+    DirectScalarLocation right = left;
+    while (side < 2) limit 2 {
+      long selected = syntax.leftToken;
+      if (side == 1) {
+        selected = syntax.rightToken;
+        if (syntax.kind == RESULT_RELATION_SOURCE) {
+          break;
+        }
+
+        if (syntax.kind == RESULT_RELATION_BINARY) {
+          break;
+        }
+      }
+
+      DirectScalarLocation location = operand(
+        source,
+        symbolNames,
+        globalNames,
+        globalCount,
+        globalStart,
+        globals,
+        selected,
+        count,
+        starts,
+        lengths,
+        moduleOwner,
+        owner,
+        ordinal,
+        statementCount,
+        statements,
+        locals,
+        physical,
+        valueCount,
+        values,
+        symbolCount,
+        symbolOwners,
+        symbolStarts,
+        symbolLengths,
+        symbolTypes,
+        symbolValues,
+        symbolResolved
+      );
+      if (location.valid == false) {
+        return invalidRelation();
+      }
+
+      if (side == 0) {
+        left = location;
+      } else {
+        right = location;
+      }
+
+      side += 1;
+    }
+
+    return bound(syntax, left, right);
   }
 }

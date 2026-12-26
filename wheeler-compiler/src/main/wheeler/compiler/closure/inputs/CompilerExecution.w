@@ -2,8 +2,8 @@
 
 module wheeler.compiler.closure.compiler_execution;
 
+import wheeler.compiler.artifact_directory;
 import wheeler.compiler.closure.compiler_inputs;
-import wheeler.compiler.closure.counted_constant_executor;
 import wheeler.compiler.closure.executable_compiler;
 import wheeler.compiler.closure.module_symbols;
 import wheeler.compiler.closure.plan;
@@ -48,7 +48,6 @@ classical class CompilerExecution {
     borrow byteview archive,
     borrow byteview manifest,
     CountedClosurePlan plan,
-    boolean callableDependencies,
     borrow mut words identityStarts,
     borrow mut words targets,
     borrow mut words firstImports,
@@ -113,62 +112,36 @@ classical class CompilerExecution {
       symbol += 1;
     }
 
-    CoreCompilation result = new CoreCompilation(0, 0);
-    if (callableDependencies) {
-      long length = compileExecutableArchive(
-        archive,
-        manifest,
-        plan,
-        identityStarts,
-        targets,
-        firstImports,
-        directCounts,
-        order,
-        starts,
-        lengths,
-        firstSymbols,
-        symbolCounts,
-        moduleStarts,
-        moduleLengths,
-        classStarts,
-        classLengths,
-        names,
-        sizes,
-        visibility,
-        types,
-        values,
-        resolved,
-        output
-      );
+    // The root needs the same callable, effect and claim products even
+    // when its dependencies export only constants or it has no imports.
+    long length = compileExecutableArchive(
+      archive,
+      manifest,
+      plan,
+      identityStarts,
+      targets,
+      firstImports,
+      directCounts,
+      order,
+      starts,
+      lengths,
+      firstSymbols,
+      symbolCounts,
+      moduleStarts,
+      moduleLengths,
+      classStarts,
+      classLengths,
+      names,
+      sizes,
+      visibility,
+      types,
+      values,
+      resolved,
+      output
+    );
 
-      // Section six starts at the offset in the verified code directory row.
-      result = new CoreCompilation(length, readUnsigned(output, 208, 8));
-    } else {
-      CountedConstantExecution scalar = compileCountedConstantRoot(
-        archive,
-        plan.rootModule,
-        1,
-        starts,
-        lengths,
-        firstImports,
-        directCounts,
-        targets,
-        edgeCounts,
-        firstSymbols,
-        symbolCounts,
-        moduleStarts,
-        moduleLengths,
-        names,
-        sizes,
-        visibility,
-        types,
-        values,
-        resolved,
-        output
-      );
-      assert(scalar.attempted);
-      result = new CoreCompilation(scalar.length, scalar.codeStart);
-    }
+    Section code = sectionAt(output, 5);
+    CoreCompilation result = new CoreCompilation(length, code.start);
 
     drop(resolved);
     drop(values);
@@ -208,30 +181,11 @@ classical class CompilerExecution {
     long root = plan.rootModule;
     assert(plan.externalCount == 0);
     assert(executable[root] == 1);
-    if (plan.moduleCount == 1) {
-      return compileSourceRange(archive, starts[root], lengths[root], output);
-    }
-
-    // A dependency with code needs its own descriptor and linked calls.
-    // Select the product path before attempting any scalar substitution.
-    boolean callableDependencies = false;
-    long module = 0;
-    while (module < plan.moduleCount) limit MAX_MODULES {
-      if (module != root) {
-        if (executable[module] == 1) {
-          callableDependencies = true;
-        }
-      }
-
-      module += 1;
-
-    }
 
     return compileModules(
       archive,
       manifest,
       plan,
-      callableDependencies,
       identityStarts,
       targets,
       firstImports,

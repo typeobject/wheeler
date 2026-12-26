@@ -55,6 +55,10 @@ classical class ProductConstantLookup {
     borrow mut words tokenLengths,
     long token
   ) {
+    if (MAX_CONSTANT_NAME_BYTES < tokenLengths[token]) {
+      return false;
+    }
+
     long cursor = 0;
     while (cursor < tokenLengths[token]) limit MAX_CONSTANT_NAME_BYTES {
       long scalar = utf8Scalar(source, tokenStarts[token] + cursor);
@@ -115,6 +119,57 @@ classical class ProductConstantLookup {
     return true;
   }
 
+  /// Locates the final identifier of a qualified scalar. Frame planning
+  /// needs its end token before the body pass has a table of constant values.
+  public long qualifiedConstantSymbol(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long start,
+    long end
+  ) {
+    long part = start;
+    while (part + 3 < end) limit MAX_CONSTANT_NAME_BYTES {
+      if (identifierToken(source, starts, lengths, part) == false) {
+        return -1;
+      }
+
+      long next = starts[part] + lengths[part];
+      if (MAX_CONSTANT_NAME_BYTES < next - starts[start]) {
+        return -1;
+      }
+
+      if (starts[part + 1] != next) {
+        return -1;
+      }
+
+      if (starts[part + 2] != next + 1) {
+        return -1;
+      }
+
+      long separator = utf8Scalar(source, next);
+      if (separator == 58) {
+        if (utf8Scalar(source, next + 1) != 58) {
+          return -1;
+        }
+
+        if (identifierToken(source, starts, lengths, part + 3)) {
+          return part + 3;
+        }
+
+        return -1;
+      }
+
+      if (separator != 46) {
+        return -1;
+      }
+
+      part += 2;
+    }
+
+    return -1;
+  }
+
   /// Resolves one exact `module::name` product expression.
   public ProductConstantExpression lookupQualifiedProductConstant(
     borrow utf8 source,
@@ -125,60 +180,12 @@ classical class ProductConstantLookup {
     borrow byteview importedNames,
     borrow mut words importedRows
   ) {
-    if (identifierToken(source, tokenStarts, tokenLengths, start)) {} else {
+    long symbolToken = qualifiedConstantSymbol(source, tokenStarts, tokenLengths, start, end);
+    if (symbolToken < 0) {
       return new ProductConstantExpression(0, start, false, false, true);
     }
 
-    long cursor = start + 1;
-    long priorEnd = tokenStarts[start] + tokenLengths[start];
-    long moduleEnd = -1;
-    long symbolToken = -1;
-    boolean expectName = false;
-    while (cursor + 2 < end) limit 128 {
-      if (expectName) {
-        if (identifierToken(source, tokenStarts, tokenLengths, cursor)) {} else {
-          return new ProductConstantExpression(0, start, false, false, true);
-        }
-
-        if (tokenStarts[cursor] == priorEnd + 1) {} else {
-          return new ProductConstantExpression(0, start, false, false, true);
-        }
-
-        priorEnd = tokenStarts[cursor] + tokenLengths[cursor];
-        expectName = false;
-        cursor += 1;
-      } else {
-        long scalar = utf8Scalar(source, tokenStarts[cursor]);
-        if (scalar == 46) {
-          if (tokenStarts[cursor] == priorEnd) {} else {
-            return new ProductConstantExpression(0, start, false, false, true);
-          }
-
-          expectName = true;
-          cursor += 1;
-        } else {
-          if (scalar == 58) {
-            if (tokenStarts[cursor] == priorEnd) {
-              if (utf8Scalar(source, tokenStarts[cursor + 1]) == 58) {
-                if (tokenStarts[cursor + 1] == tokenStarts[cursor] + 1) {
-                  if (identifierToken(source, tokenStarts, tokenLengths, cursor + 2)) {
-                    moduleEnd = tokenStarts[cursor];
-                    symbolToken = cursor + 2;
-                  }
-                }
-              }
-            }
-          }
-
-          break;
-        }
-      }
-    }
-
-    if (-1 < symbolToken) {} else {
-      return new ProductConstantExpression(0, start, false, false, true);
-    }
-
+    long moduleEnd = tokenStarts[symbolToken - 2];
     long count = importedRows[0];
     long candidates = 0;
     long selectedType = 0;
