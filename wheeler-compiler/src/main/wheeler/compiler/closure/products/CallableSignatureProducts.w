@@ -147,19 +147,18 @@ classical class CallableSignatureProducts {
         return -1;
       }
 
-      ParameterPrefix prefix = sourceParameterPrefix(
+      long mode = sourceParameterMode(
         source,
         tokenStarts,
         tokenLengths,
         segmentStart,
         nameToken
       );
-      if (prefix.valid == false) {
+      if (mode < 0) {
         return -1;
       }
 
-      long typeToken = prefix.typeToken;
-      long mode = prefix.mode;
+      long typeToken = segmentStart + mode;
       SourceTypeFront type = sourceTypeFront(
         source,
         tokenKinds,

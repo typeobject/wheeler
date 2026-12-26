@@ -38,6 +38,25 @@ final class NativeCompilerSourceCallableFrontsExampleTest {
   }
 
   @Test
+  void spendsOneTypeFrontPerParameterRegardlessOfLoanAndSlotDepth() throws Exception {
+    Program program = program();
+    long empty = recordCount(program, "void take() {}");
+    String parameters = "long value, borrow byteview input, borrow mut words rows, "
+        + "Slot<Slot<long>>[] payload";
+
+    // The VM interns records for the entire run. A per-token intermediate
+    // here consumes space during the declaration pass over every module.
+    assertEquals(empty + 4, recordCount(program, "void take(" + parameters + ") {}"));
+  }
+
+  private static long recordCount(Program program, String source) {
+    var machine = new VirtualMachine(program, source.getBytes(StandardCharsets.UTF_8));
+    machine.run();
+    assertEquals(1, machine.global("accepted"), source);
+    return machine.snapshot().records().size();
+  }
+
+  @Test
   void rejectsUnknownModifiersAndMalformedSignaturesBeforePublishingCoordinates() throws Exception {
     Program program = program();
     for (String source : List.of(
@@ -46,6 +65,8 @@ final class NativeCompilerSourceCallableFrontsExampleTest {
         "void alpha", "void alpha( {}", "void alpha(long) {}", "void alpha(long n,) {}",
         "void alpha(long n, boolean n) {}", "void alpha(long long n) {}",
         "void alpha(borrow long n) {}", "void alpha(borrow mut utf8 n) {}",
+        "void alpha(borrow) {}", "void alpha(borrow mut) {}",
+        "void alpha(borrow byteview x, borrow mut) {}",
         "void alpha(byteview n) {}", "void alpha(borrow mut bytes[] n) {}",
         "void alpha() tags(fast) {}", "test void alpha() tags(fast) cases(1) {}",
         "test void alpha() tags(fast) tags(slow) {}", "test void alpha() tags(fast {}",
@@ -79,12 +100,12 @@ final class NativeCompilerSourceCallableFrontsExampleTest {
 
   private static Program program() throws Exception {
     Map<String, String> sources = new LinkedHashMap<>(CompilerSources.moduleClosure(
-        "wheeler.compiler.source_callable_fronts"));
+        "wheeler.compiler.source_member_fronts"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.module_linker"));
     sources.put("CallableProbe.w", """
         module example.callable_probe;
         import wheeler.compiler.module_linker;
-        import wheeler.compiler.source_callable_fronts;
+        import wheeler.compiler.source_member_fronts;
         classical class CallableProbe {
           state long accepted = 0;
           state long effects = 0;
@@ -105,8 +126,9 @@ final class NativeCompilerSourceCallableFrontsExampleTest {
               set(oldLengths, row, lengths[row]);
               row += 1;
             }
-            CallableFront front = sourceCallableFront(source, kinds, starts, lengths, count, 0);
+            SourceMemberFront front = sourceMemberFront(source, kinds, starts, lengths, count, 0);
             if (front.valid) {
+              assert(front.kind == 0);
               assert(front.nameToken < front.parameterClose);
               assert(front.parameterClose < front.bodyOpen);
               assert(front.bodyOpen < front.nextToken);

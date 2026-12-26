@@ -7,11 +7,9 @@ import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
 
 classical class SourceParameterModes {
-  /// Names the first type token and its explicit value or loan mode.
-  public record ParameterPrefix(long typeToken, long mode, boolean valid) {}
-
-  /// Reads an optional borrow prefix before a nonempty type/name window.
-  public ParameterPrefix sourceParameterPrefix(
+  /// Returns the loan mode and prefix width in tokens. A value uses zero,
+  /// borrow uses one and borrow mut uses two. A missing type returns -1.
+  public long sourceParameterMode(
     borrow utf8 source,
     borrow mut words starts,
     borrow mut words lengths,
@@ -19,39 +17,42 @@ classical class SourceParameterModes {
     long end
   ) {
     if (start < 0) {
-      return new ParameterPrefix(0, 0, false);
+      return -1;
     }
 
     if (end < 1) {
-      return new ParameterPrefix(0, 0, false);
+      return -1;
     }
 
     if (end - 1 < start) {
-      return new ParameterPrefix(0, 0, false);
+      return -1;
     }
 
     if (bufferLength(starts) < end) {
-      return new ParameterPrefix(0, 0, false);
+      return -1;
     }
 
     if (bufferLength(lengths) < end) {
-      return new ParameterPrefix(0, 0, false);
+      return -1;
     }
 
-    long cursor = start;
-    long mode = 0;
-    if (sourceTokenCode(source, starts, lengths, cursor) == TOKEN_BORROW) {
-      mode = 1;
-      cursor += 1;
-      if (cursor < end) {
-        if (sourceTokenCode(source, starts, lengths, cursor) == TOKEN_MUT) {
-          mode = 2;
-          cursor += 1;
-        }
-      }
+    if (sourceTokenCode(source, starts, lengths, start) != TOKEN_BORROW) {
+      return 0;
     }
 
-    return new ParameterPrefix(cursor, mode, cursor < end);
+    if (start + 1 == end) {
+      return -1;
+    }
+
+    if (sourceTokenCode(source, starts, lengths, start + 1) != TOKEN_MUT) {
+      return 1;
+    }
+
+    if (start + 2 == end) {
+      return -1;
+    }
+
+    return 2;
   }
 
   /// Checks the source parameter mode after primitive or nominal type classification.

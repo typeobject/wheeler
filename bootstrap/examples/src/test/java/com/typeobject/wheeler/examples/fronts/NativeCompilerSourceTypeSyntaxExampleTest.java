@@ -52,6 +52,7 @@ final class NativeCompilerSourceTypeSyntaxExampleTest {
     Program program = program();
     for (String type : List.of("", "long[0]", "long[65536]", "long[-1]", "long[",
         "long[]]", "long[1][2]", "words[]", "void[]", "Slot<long[]>",
+        "Slot<Slot<long>[]>", "Slot<Slot<long>[0]>", "Slot<long>[65536]",
         "Slot<bytes>", "Slot<Pair>", "Slot<void>", "Slot<long", "Slot<>",
         "types.Pair", "types::", "types::1", "types:::Pair", "types : : Pair", "types:/**/:Pair",
         "long[9223372036854775808]",
