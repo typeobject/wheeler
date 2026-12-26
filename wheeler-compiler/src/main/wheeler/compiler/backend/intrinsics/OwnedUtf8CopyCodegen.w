@@ -1,31 +1,16 @@
-//! Emits the canonical bounded UTF-8-to-owned-bytes copy loop.
+//! Emits the UTF-8 copy loop into an owned byte buffer.
 
 module wheeler.compiler.owned_utf8_copy_codegen;
 
-import wheeler.compiler.encoding;
+import wheeler.compiler.backend_scalar_encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.owned_utf8_copy_loops;
 import wheeler.compiler.storage_opcodes;
 
 classical class OwnedUtf8CopyCodegen {
-  private const long FORM_UNARY = INSTRUCTION_FORM_UNARY;
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  private const long FORM_TERNARY = INSTRUCTION_FORM_TERNARY;
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
-
-  private long writeMove(
-    borrow mut bytes output,
-    long cursor,
-    long opcode,
-    long destination,
-    long source
-  ) {
-    cursor = writeInstructionHeader(output, cursor, opcode, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, destination, U64);
-    return writeUnsignedLittleEndian(output, cursor, source, U64);
-  }
-
-  /// Emits one resolved owned UTF-8 copy loop, or reports another owner.
+  /// Emits the ownership transfer once. The back edge resumes at the first
+  /// comparison operand so each iteration sees the updated loop cursor.
   public long writeOwnedUtf8CopyLoop(
     borrow mut bytes output,
     long cursor,
@@ -35,7 +20,7 @@ classical class OwnedUtf8CopyCodegen {
     long localBase,
     long instructionBase
   ) {
-    if (ownedUtf8CopyLoop(opcode)) {} else {
+    if (ownedUtf8CopyLoop(opcode) == false) {
       return -1;
     }
 
@@ -44,45 +29,54 @@ classical class OwnedUtf8CopyCodegen {
     long length = secondaryOperand / COPY_LOOP_LIMIT_SCALE;
     long limit = secondaryOperand % COPY_LOOP_LIMIT_SCALE;
     long loopCursor = ownedUtf8CopyCursor(opcode);
+    cursor = writeBinary(output, cursor, OPCODE_OWNED_MOVE, localBase, owner);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, localBase + 1, limit);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, localBase + 2, 0);
 
-    cursor = writeMove(output, cursor, OPCODE_OWNED_MOVE, localBase, owner);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeSignedLittleEndian(output, cursor, limit, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeSignedLittleEndian(output, cursor, /* value= */ 0, U64);
-    cursor = writeMove(output, cursor, OPCODE_LOCAL_MOVE, localBase + 3, loopCursor);
-    cursor = writeMove(output, cursor, OPCODE_LOCAL_MOVE, localBase + 4, length);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LT, FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, instructionBase + 16, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LOOP_CHECK, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeMove(output, cursor, OPCODE_LOCAL_MOVE, localBase + 6, loopCursor);
-    cursor = writeMove(output, cursor, OPCODE_LOCAL_MOVE, localBase + 7, utf8Source);
-    cursor = writeMove(output, cursor, OPCODE_LOCAL_MOVE, localBase + 8, loopCursor);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_UTF8_SCALAR, FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 9, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 7, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 8, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_BYTES_SET, FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 6, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 9, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 10, U64);
-    cursor = writeSignedLittleEndian(output, cursor, /* value= */ 1, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_ADD, FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, loopCursor, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, loopCursor, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 10, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, instructionBase + 3, U64);
+    long target = instructionBase + ownedUtf8CopyInstructionCount(opcode);
+    cursor = writeScalarPair(
+      output,
+      cursor,
+      localBase + 3,
+      OPCODE_LOCAL_MOVE,
+      loopCursor,
+      OPCODE_LOCAL_MOVE,
+      length,
+      OPCODE_LOCAL_LT
+    );
+    cursor = writeBinary(output, cursor, OPCODE_JUMP_IF_ZERO, localBase + 5, target);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_LOOP_CHECK, localBase + 2, localBase + 1);
+
+    // Evaluate the destination index before the source expression.
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase + 6, loopCursor);
+    cursor = writeScalarPair(
+      output,
+      cursor,
+      localBase + 7,
+      OPCODE_LOCAL_MOVE,
+      utf8Source,
+      OPCODE_LOCAL_MOVE,
+      loopCursor,
+      OPCODE_UTF8_SCALAR
+    );
+    cursor = writeTernary(
+      output,
+      cursor,
+      OPCODE_BYTES_SET,
+      localBase,
+      localBase + 6,
+      localBase + 9
+    );
+
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, localBase + 10, 1);
+    cursor = writeTernary(
+      output,
+      cursor,
+      OPCODE_LOCAL_ADD,
+      loopCursor,
+      loopCursor,
+      localBase + 10
+    );
+    return writeUnary(output, cursor, OPCODE_JUMP, instructionBase + 3);
   }
 }

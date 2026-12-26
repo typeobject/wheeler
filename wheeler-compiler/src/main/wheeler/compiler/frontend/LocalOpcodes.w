@@ -6,7 +6,6 @@ import wheeler.compiler.assignment_call_code_widths;
 import wheeler.compiler.assignment_call_instruction_widths;
 import wheeler.compiler.assignment_call_local_widths;
 import wheeler.compiler.borrowed_intrinsic_shapes;
-import wheeler.compiler.call_forms;
 import wheeler.compiler.conditionals;
 import wheeler.compiler.early_comparison_forms;
 import wheeler.compiler.early_utf8_call_forms;
@@ -51,6 +50,28 @@ classical class LocalOpcodes {
   private const long EARLY_FORWARD_LOCAL_COUNT = 6;
   private const long EARLY_FORWARD_CODE_LENGTH = 232;
   private const long EARLY_FORWARD_INSTRUCTION_COUNT = 9;
+
+  /// A declaration evaluates each argument into one local and transfers it
+  /// into another. The call result and the declared local follow both windows.
+  public long scalarCallArity(long opcode) {
+    if (opcode == STATEMENT_LOCAL_BOOLEAN_CALL_NAMED) {
+      return 0;
+    }
+
+    if (opcode == STATEMENT_LOCAL_CALL_NAMED) {
+      return 0;
+    }
+
+    if (oneArgumentCallStatement(opcode)) {
+      return 1;
+    }
+
+    if (twoArgumentCallStatement(opcode)) {
+      return 2;
+    }
+
+    return wideLocalCallArity(opcode);
+  }
 
   /// Returns the typed-local width required by one parsed statement.
   public long statementLocalCount(long opcode) {
@@ -112,26 +133,27 @@ classical class LocalOpcodes {
       return 1;
     }
 
-    if (opcode == STATEMENT_LOCAL_BOOLEAN_CALL_NAMED) {
-      return 2;
+    long arity = scalarCallArity(opcode);
+    if (-1 < arity) {
+      return arity * 2 + 2;
     }
 
-    if (opcode == STATEMENT_LOCAL_CALL_NAMED) {
-      return 2;
+    long returnCallArity = returnHelperCallArity(opcode);
+    if (-1 < returnCallArity) {
+      return returnCallArity * 2 + 1;
     }
 
-    if (oneArgumentCallStatement(opcode)) {
-      return 4;
+    long expression = returnExpressionLocals(opcode);
+    if (-1 < expression) {
+      return expression;
     }
 
-    long wideLocalArity = wideLocalCallArity(opcode);
-    if (-1 < wideLocalArity) {
-      return wideLocalArity * 2 + 2;
-    }
+    return scalarStatementLocals(opcode);
+  }
 
-    if (twoArgumentCallStatement(opcode)) {
-      return 6;
-    }
+  // Return expressions use one slot for a literal or copy, three for a
+  // binary operation and five for a comparison followed by negation.
+  private long returnExpressionLocals(long opcode) {
 
     if (opcode == STATEMENT_RETURN_BOOLEAN) {
       return 1;
@@ -165,11 +187,6 @@ classical class LocalOpcodes {
       return 1;
     }
 
-    long returnCallArity = returnHelperCallArity(opcode);
-    if (-1 < returnCallArity) {
-      return returnCallArity * 2 + 1;
-    }
-
     if (resolvedLocalReturn(opcode)) {
       return 1;
     }
@@ -186,6 +203,10 @@ classical class LocalOpcodes {
       return 3;
     }
 
+    return -1;
+  }
+
+  private long scalarStatementLocals(long opcode) {
     if (localLiteralAssignmentConditional(opcode)) {
       return 4;
     }
@@ -425,8 +446,9 @@ classical class LocalOpcodes {
       return localBase + storageResult;
     }
 
-    if (opcode == STATEMENT_LOCAL_BOOLEAN_CALL_NAMED) {
-      return localBase + 1;
+    long arity = scalarCallArity(opcode);
+    if (-1 < arity) {
+      return localBase + arity * 2 + 1;
     }
 
     if (opcode == STATEMENT_LOCAL_LONG) {
@@ -435,23 +457,6 @@ classical class LocalOpcodes {
 
     if (opcode == STATEMENT_LOCAL_LONG_NAMED) {
       return localBase + 1;
-    }
-
-    if (opcode == STATEMENT_LOCAL_CALL_NAMED) {
-      return localBase + 1;
-    }
-
-    if (oneArgumentCallStatement(opcode)) {
-      return localBase + 3;
-    }
-
-    long wideLocalArity = wideLocalCallArity(opcode);
-    if (-1 < wideLocalArity) {
-      return localBase + wideLocalArity * 2 + 1;
-    }
-
-    if (twoArgumentCallStatement(opcode)) {
-      return localBase + 5;
     }
 
     if (namedLongBinary(opcode)) {
@@ -589,57 +594,9 @@ classical class LocalOpcodes {
       return 56;
     }
 
-    if (opcode == STATEMENT_LOCAL_BOOLEAN_CALL_NAMED) {
-      return 64;
-    }
-
-    if (opcode == STATEMENT_LOCAL_CALL_NAMED) {
-      return 64;
-    }
-
-    if (oneArgumentCallStatement(opcode)) {
-      return 112;
-    }
-
-    long wideLocalArity = wideLocalCallArity(opcode);
-    if (-1 < wideLocalArity) {
-      return wideLocalArity * 48 + 64;
-    }
-
-    if (twoArgumentCallStatement(opcode)) {
-      return 160;
-    }
-
-    if (opcode == STATEMENT_RETURN_BOOLEAN) {
-      return 40;
-    }
-
-    if (opcode == STATEMENT_RETURN_BOOLEAN_NOT_NAMED) {
-      return 96;
-    }
-
-    if (returnBooleanEqualityStatement(opcode)) {
-      return 96;
-    }
-
-    if (returnSignedEqualityStatement(opcode)) {
-      return 96;
-    }
-
-    if (returnSignedLessThanStatement(opcode)) {
-      return 96;
-    }
-
-    if (returnBooleanInequalityStatement(opcode)) {
-      return 152;
-    }
-
-    if (returnSignedInequalityStatement(opcode)) {
-      return 152;
-    }
-
-    if (opcode == STATEMENT_RETURN_LONG) {
-      return 40;
+    long arity = scalarCallArity(opcode);
+    if (-1 < arity) {
+      return arity * 48 + 64;
     }
 
     long returnCallArity = returnHelperCallArity(opcode);
@@ -647,22 +604,17 @@ classical class LocalOpcodes {
       return 56 + returnCallArity * 48;
     }
 
-    if (resolvedLocalReturn(opcode)) {
-      return 40;
+    // The load and return take 40 bytes. Each additional pair of locals
+    // holds one more operand and the result of a three-operand instruction.
+    long expression = returnExpressionLocals(opcode);
+    if (-1 < expression) {
+      return 40 + (expression - 1) / 2 * 56;
     }
 
-    if (opcode == STATEMENT_RETURN_LOCAL_NAMED) {
-      return 40;
-    }
+    return scalarStatementLength(opcode);
+  }
 
-    if (returnLocalBinaryStatement(opcode)) {
-      return 96;
-    }
-
-    if (returnLocalPairStatement(opcode)) {
-      return 96;
-    }
-
+  private long scalarStatementLength(long opcode) {
     if (opcode == STATEMENT_ASSERT_LITERAL_EQ) {
       return 96;
     }
@@ -862,17 +814,9 @@ classical class LocalOpcodes {
       return 2;
     }
 
-    if (oneArgumentCallStatement(opcode)) {
-      return 4;
-    }
-
-    long wideLocalArity = wideLocalCallArity(opcode);
-    if (-1 < wideLocalArity) {
-      return wideLocalArity * 2 + 2;
-    }
-
-    if (twoArgumentCallStatement(opcode)) {
-      return 6;
+    long arity = scalarCallArity(opcode);
+    if (-1 < arity) {
+      return arity * 2 + 2;
     }
 
     long returnCallArity = returnHelperCallArity(opcode);

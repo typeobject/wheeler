@@ -2,7 +2,7 @@
 
 module wheeler.compiler.loop_codegen;
 
-import wheeler.compiler.encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.loop_kinds;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.resolved_local_loop_forms;
@@ -10,10 +10,6 @@ import wheeler.compiler.resolved_local_loop_operands;
 import wheeler.compiler.statement_kinds;
 
 classical class LoopCodegen {
-  private const long FORM_UNARY = INSTRUCTION_FORM_UNARY;
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  private const long FORM_TERNARY = INSTRUCTION_FORM_TERNARY;
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
   private const long LOOP_SOURCE_FORM_COUNT = 2;
   private const long LOOP_UPDATE_FORM_WIDTH = 4;
 
@@ -34,12 +30,8 @@ classical class LoopCodegen {
       limitOpcode = OPCODE_LOCAL_MOVE;
     }
 
-    cursor = writeInstructionHeader(output, cursor, limitOpcode, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeLoopOperand(output, cursor, limitOpcode, secondaryOperand);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeSignedLittleEndian(output, cursor, /* value= */ 0, U64);
+    cursor = writeBinary(output, cursor, limitOpcode, localBase, secondaryOperand);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, localBase + 1, 0);
 
     long leftOpcode = OPCODE_LOCAL_MOVE;
     long leftOperand = target;
@@ -56,25 +48,25 @@ classical class LoopCodegen {
       conditionOperand = target;
     }
 
-    cursor = writeInstructionHeader(output, cursor, leftOpcode, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeLoopOperand(output, cursor, leftOpcode, leftOperand);
-    cursor = writeInstructionHeader(output, cursor, conditionOpcode, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-    cursor = writeLoopOperand(output, cursor, conditionOpcode, conditionOperand);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LT, FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 2, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 3, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP_IF_ZERO, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 4, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, instructionBase + 10, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_LOOP_CHECK, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 1, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_CONST, FORM_BINARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-    cursor = writeSignedLittleEndian(output, cursor, /* value= */ 1, U64);
+    cursor = writeBinary(output, cursor, leftOpcode, localBase + 2, leftOperand);
+    cursor = writeBinary(output, cursor, conditionOpcode, localBase + 3, conditionOperand);
+    cursor = writeTernary(
+      output,
+      cursor,
+      OPCODE_LOCAL_LT,
+      localBase + 4,
+      localBase + 2,
+      localBase + 3
+    );
+    cursor = writeBinary(
+      output,
+      cursor,
+      OPCODE_JUMP_IF_ZERO,
+      localBase + 4,
+      instructionBase + 10
+    );
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_LOOP_CHECK, localBase + 1, localBase);
+    cursor = writeBinary(output, cursor, OPCODE_LOCAL_CONST, localBase + 5, 1);
 
     long updateForm = localWhileUpdateBits(form) / LOOP_UPDATE_FORM_WIDTH * LOOP_UPDATE_FORM_WIDTH;
     long updateOpcode = OPCODE_LOCAL_ADD;
@@ -86,19 +78,7 @@ classical class LoopCodegen {
       updateOpcode = OPCODE_LOCAL_XOR;
     }
 
-    cursor = writeInstructionHeader(output, cursor, updateOpcode, FORM_TERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, target, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, target, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + 5, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_JUMP, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, instructionBase + 2, U64);
-  }
-
-  private long writeLoopOperand(borrow mut bytes output, long cursor, long opcode, long operand) {
-    if (opcode == OPCODE_LOCAL_CONST) {
-      return writeSignedLittleEndian(output, cursor, operand, U64);
-    }
-
-    return writeUnsignedLittleEndian(output, cursor, operand, U64);
+    cursor = writeTernary(output, cursor, updateOpcode, target, target, localBase + 5);
+    return writeUnary(output, cursor, OPCODE_JUMP, instructionBase + 2);
   }
 }

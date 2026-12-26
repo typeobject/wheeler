@@ -2,18 +2,13 @@
 
 module wheeler.compiler.return_call_codegen;
 
-import wheeler.compiler.call_arguments;
-import wheeler.compiler.encoding;
+import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.resolved_return_call_kinds;
+import wheeler.compiler.scalar_value_call_codegen;
 import wheeler.compiler.wide_return_sources;
 
 classical class ReturnCallCodegen {
-  private const long FORM_UNARY = INSTRUCTION_FORM_UNARY;
-  private const long FORM_BINARY = INSTRUCTION_FORM_BINARY;
-  private const long FORM_QUATERNARY = INSTRUCTION_FORM_QUATERNARY;
-  private const long U64 = INSTRUCTION_OPERAND_WIDTH;
-
   private long callSource(long opcode, long operand, long secondaryOperand, long index) {
     if (4 < returnHelperCallArity(opcode)) {
       if (index == 0) {
@@ -88,51 +83,25 @@ classical class ReturnCallCodegen {
     assert(-1 < callFunction);
     long argument = 0;
     while (argument < arity) limit MAX_FORWARDED_SCALAR_ARGUMENTS {
-      cursor = writeInstructionHeader(output, cursor, OPCODE_LOCAL_MOVE, FORM_BINARY);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + argument, U64);
-      cursor = writeUnsignedLittleEndian(
-        output,
-        cursor,
-        callSource(opcode, operand, secondaryOperand, argument),
-        U64
-      );
+      long source = callSource(opcode, operand, secondaryOperand, argument);
+      cursor = writeBinary(output, cursor, OPCODE_LOCAL_MOVE, localBase + argument, source);
       argument += 1;
     }
 
-    argument = 0;
-    while (argument < arity) limit MAX_FORWARDED_SCALAR_ARGUMENTS {
-      long sourceType = callSourceType(
-        argument,
-        firstSourceType,
-        secondSourceType,
-        thirdSourceType,
-        fourthSourceType,
-        fifthSourceType,
-        sixthSourceType,
-        seventhSourceType
-      );
-      cursor = writeInstructionHeader(
-        output,
-        cursor,
-        callArgumentOpcode(sourceType),
-        FORM_BINARY
-      );
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + arity + argument, U64);
-      cursor = writeUnsignedLittleEndian(output, cursor, localBase + argument, U64);
-      argument += 1;
-    }
-
-    cursor = writeInstructionHeader(output, cursor, OPCODE_CALL_VALUE, FORM_QUATERNARY);
-    cursor = writeUnsignedLittleEndian(output, cursor, callFunction, U64);
-    long argumentBase = 0;
-    if (0 < arity) {
-      argumentBase = localBase + arity;
-    }
-
-    cursor = writeUnsignedLittleEndian(output, cursor, argumentBase, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, arity, U64);
-    cursor = writeUnsignedLittleEndian(output, cursor, localBase + arity * 2, U64);
-    cursor = writeInstructionHeader(output, cursor, OPCODE_RETURN_VALUE, FORM_UNARY);
-    return writeUnsignedLittleEndian(output, cursor, localBase + arity * 2, U64);
+    cursor = writeCallTransfers(
+      output,
+      cursor,
+      localBase,
+      arity,
+      firstSourceType,
+      secondSourceType,
+      thirdSourceType,
+      fourthSourceType,
+      fifthSourceType,
+      sixthSourceType,
+      seventhSourceType
+    );
+    cursor = writeValueCall(output, cursor, callFunction, localBase, arity);
+    return writeUnary(output, cursor, OPCODE_RETURN_VALUE, localBase + arity * 2);
   }
 }

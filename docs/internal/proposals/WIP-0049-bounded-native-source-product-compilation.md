@@ -190,6 +190,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   checks each physical owner. The full table test calls the last of 23 helpers
   from the first and the second from the last. It compares the whole artifact
   with stage 0 and rejects a missing target or a duplicate final name.
+- [x] The scalar statement widths, instruction writers and type writers fit
+  256 locals per function. The writers check the opcode form, index signs and
+  output space before writing the header. Tests cover a full output window,
+  negative immediates, failed writes and each physical owner's scanner budget.
 - [x] `retainLocalFunctionProduct` excludes stub and compiler-added function suffixes.
 - [x] Imported call ranges, including qualified spelling, rewrite to `__wheeler_import_<product-row>` stub names. Any local use of the reserved prefix fails before output mutation.
 - [x] `SourceCallProducts.w` resolves unqualified direct dependency calls against packed callable rows and copied WIP-0045 name products. Local shadowing and complete ambiguity validation precede call-row publication. Dependency source is not an argument.

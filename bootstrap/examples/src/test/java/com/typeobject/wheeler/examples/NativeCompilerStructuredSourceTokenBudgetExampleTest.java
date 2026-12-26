@@ -48,6 +48,34 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         helpers + "ScalarHelperPrograms.w");
   }
 
+  @Test
+  void keepsInstructionAndTypeWritersWithinTheScannerAndFrameLimits() throws Exception {
+    String backend = "compiler/backend/";
+    checkFrames(
+        "compiler/frontend/LocalOpcodes.w",
+        backend + "Codegen.w",
+        backend + "LoopCodegen.w",
+        backend + "ProgramCodegen.w",
+        backend + "ReturnCodegen.w",
+        backend + "calls/AssignmentCallCodegen.w",
+        backend + "calls/EarlyUtf8CallCodegen.w",
+        backend + "calls/ReturnCallCodegen.w",
+        backend + "calls/ScalarValueCallCodegen.w",
+        backend + "calls/VoidCallCodegen.w",
+        backend + "intrinsics/BorrowedIntrinsicCodegen.w",
+        backend + "intrinsics/OwnedStorageCodegen.w",
+        backend + "intrinsics/OwnedUtf8CopyCodegen.w",
+        backend + "mutations/MutationCodegen.w",
+        backend + "primitives/InstructionEncoding.w",
+        backend + "primitives/ScalarEncoding.w",
+        backend + "results/ResultSlotCodegen.w",
+        backend + "statements/LocalEncoding.w",
+        backend + "statements/SignedOrderingEncoding.w",
+        backend + "statements/StructuredEncoding.w",
+        backend + "types/HelperCallLocalTypes.w",
+        backend + "types/StatementLocalTypes.w");
+  }
+
   private static void checkFrames(String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.

@@ -358,6 +358,12 @@ same calculation drives the function descriptors. Code offsets count bytes
 and type offsets count words. A helper with a result adds one type word before
 its locals. Each function in `Core.w` fits the interpreter's 256-local frame.
 
+`frontend/LocalOpcodes.w` measures the two argument windows for each scalar
+call. The first holds evaluated arguments. The second holds the values or loans
+that the callee receives. `backend` writes both windows in argument order and
+places the result after them. The instruction writers check each complete
+window against the opcode form and output length before writing its header.
+
 `frontend/helpers` reads each parameter once. Name lookup sees the parameter
 markers before the body statements. Calls and code generation use statement
 indices starting at zero. The entry reuses the start table once the helper owns
