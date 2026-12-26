@@ -55,7 +55,8 @@ final class NativeCompilerAggregateDescriptorRowsExampleTest {
           state long published = 0;
 
           entry void main() {
-            region rows = new region(/* bytes= */ 610304, /* allocations= */ 9);
+            region rows = new region(/* bytes= */ 1134592, /* allocations= */ 10);
+            words members = allocate(rows, /* length= */ 65536);
             words aggregates = allocate(rows, /* length= */ 36864);
             words modulePublished = allocate(rows, /* length= */ 512);
             bytes moduleIdentities = allocateBytes(rows, /* length= */ 16384);
@@ -94,7 +95,7 @@ final class NativeCompilerAggregateDescriptorRowsExampleTest {
               /* aggregateCount= */ 5,
               aggregates,
               modulePublished,
-              moduleIdentities,
+              members,
               finalDescriptors,
               descriptorPublished
             );
@@ -129,6 +130,7 @@ final class NativeCompilerAggregateDescriptorRowsExampleTest {
             drop(moduleIdentities);
             drop(modulePublished);
             drop(aggregates);
+            drop(members);
             drop(rows);
           }
         }

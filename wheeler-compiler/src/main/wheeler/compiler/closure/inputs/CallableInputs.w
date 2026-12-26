@@ -68,6 +68,7 @@ classical class CallableInputs {
     borrow mut words lengths,
     borrow mut words first,
     borrow mut words counts,
+    borrow mut words nominals,
     borrow mut words owners,
     borrow mut words visibility,
     borrow mut words nameStarts,
@@ -110,6 +111,7 @@ classical class CallableInputs {
       counts,
       imports,
       edges,
+      nominals,
       owners,
       visibility,
       sourceNames,
@@ -128,7 +130,7 @@ classical class CallableInputs {
       parameterLengths,
       modes
     );
-    assert(index.primitive);
+    assert(index.executable);
     drop(resultSlots);
     drop(signatureSizes);
     drop(signatures);

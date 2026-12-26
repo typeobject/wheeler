@@ -478,13 +478,58 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void linksNominalPeersWithTheOriginalGlobalsCallsAndProofs() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableCalls("""
+        public record Node(long value, Link next) {}
+        public variant Link { case End(); case More(Node node); }
+        public long answer() { return 42; }
+        theorem Bound proves steps(answer, 8);
+        """, """
+        private record Node(boolean value, Link next) {}
+        private enum Link { case Zebra; case Alpha; }
+        entry void main() { outcome = answer(); }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void keepsLayoutsFromModulesWithoutCallables() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableCalls("""
+        public record Payload(long[4] values) {}
+        enum State { case Empty; case Ready; }
+        """, """
+        record Packet(boolean ok, long [ 4 ] values, boolean[2] flags) {}
+        entry void main() { outcome = 42; }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void rejectsBrokenLayoutsEvenWhenNoBodyReadsThem() throws Exception {
+    var compiler = serializedCompiler();
+    for (String declaration : List.of(
+        "record Peer(Missing value) {}",
+        "record Peer(long value) {} variant Peer { case End(); }",
+        "record Peer(long value) {} public record Exposed(Peer peer) {}",
+        "variant Choice { case Bad(Missing value); }",
+        "record Peer(long[65] values) {}",
+        "record Peer(long value) {} private const long LATE = 42;",
+        "record Peer(long value) {} theorem Bad proves steps(answer, 1);")) {
+      var fixture = NativeCompilerProductFixtures.executableCalls(declaration,
+          "entry void main() { outcome = 42; }");
+      byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void rejectsIncompleteCallableProductsBeforePublication() throws Exception {
     String entry = "entry void main() { outcome = answer(); }";
     String helper = "public long answer() { return 42; }";
     var compiler = serializedCompiler();
     for (var fixture : List.of(
         NativeCompilerProductFixtures.executableCalls("private long answer() { return 42; }", entry),
-        NativeCompilerProductFixtures.executableCalls("record Peer(long value) {} " + helper, entry),
+        NativeCompilerProductFixtures.executableCalls("record Peer(Missing value) {} " + helper, entry),
         NativeCompilerProductFixtures.executableCalls("state long extra = 0; " + helper, entry),
         NativeCompilerProductFixtures.executableCalls(helper, "private void run() {}"),
         NativeCompilerProductFixtures.executableCalls(helper, "entry void main() { outcome = missing(); }"))) {
@@ -517,7 +562,9 @@ final class NativeCompilerBinaryInputExampleTest {
   void rejectsAnArtifactOneByteOverCapacityBeforeWriting() throws Exception {
     var compiler = serializedCompiler();
     for (var fixture : List.of(NativeCompilerProductFixtures.executableQualifiedValues(),
-        NativeCompilerProductFixtures.executableCallChain(2))) {
+        NativeCompilerProductFixtures.executableCallChain(2),
+        NativeCompilerProductFixtures.executableRoot("",
+            "record Pair(long a, long b) {} entry void main() {}"))) {
       byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
       assertRejected(compiler, input, fixture.referenceArtifact().length - 1);
     }

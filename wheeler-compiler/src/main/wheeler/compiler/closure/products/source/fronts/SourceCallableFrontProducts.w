@@ -19,13 +19,80 @@ classical class SourceCallableFrontProducts {
   private const long MAX_SOURCE_BYTES = 32768;
   private const long MAX_SOURCE_COORDINATE = 9223372036854775807;
   private const long CLASS_PREFIX_TOKENS = 4;
+  private const long STATES = 0;
+  private const long CONSTANTS = 1;
+  private const long BODY = 2;
 
-  /// A declaration pass may index nominal peers. A primitive link needs
-  /// evidence that it can also emit every non-callable declaration.
-  public record SourceCallableStage(long count, boolean primitive, boolean rootOnly) {}
+  /// Count type declarations independently of callables. A dependency can
+  /// contribute descriptors even when it has no function window.
+  public record SourceCallableStage(
+    long count,
+    long nominals,
+    boolean executable,
+    boolean rootOnly
+  ) {}
 
   private SourceCallableStage invalidStage() {
-    return new SourceCallableStage(-1, false, false);
+    return new SourceCallableStage(-1, 0, false, false);
+  }
+
+  private record Members(
+    long nominals,
+    long group,
+    boolean claims,
+    boolean executable,
+    boolean rootOnly
+  ) {}
+
+  // The symbol pass reads the initial constant group after state. A later
+  // constant has no binding. Keep the callable index for inspection and
+  // reject the executable before the linker can drop a declaration.
+  private Members classify(Members before, long kind) {
+    long group = before.group;
+    long nominals = before.nominals;
+    boolean executable = before.executable;
+    if (kind == TOKEN_STATE) {
+      if (group == CONSTANTS) {
+        group = BODY;
+      }
+
+      return new Members(nominals, group, before.claims, executable, true);
+    }
+
+    if (kind == TOKEN_CONST) {
+      if (group == BODY) {
+        executable = false;
+      }
+
+      return new Members(nominals, CONSTANTS, before.claims, executable, before.rootOnly);
+    }
+
+    boolean claims = before.claims;
+    if (sourceNominalMember(kind)) {
+      nominals += 1;
+    } else {
+      if (kind == TOKEN_THEOREM) {
+        claims = true;
+      } else {
+        if (kind != 0) {
+          executable = false;
+        }
+      }
+    }
+
+    return new Members(nominals, BODY, claims, executable, before.rootOnly);
+  }
+
+  private SourceCallableStage finish(long count, Members members) {
+    // A module without bodies has no local subject for a claim.
+    boolean executable = members.executable;
+    if (count == 0) {
+      if (members.claims) {
+        executable = false;
+      }
+    }
+
+    return new SourceCallableStage(count, members.nominals, executable, members.rootOnly);
   }
 
   // A wrong initial window must leave even the scanner columns untouched.
@@ -288,15 +355,14 @@ classical class SourceCallableFrontProducts {
       return invalidStage();
     }
 
-    boolean primitive = true;
-    boolean rootOnly = false;
+    Members members = new Members(0, STATES, false, true, false);
     long count = 0;
     while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
       if (
         punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_CLOSE_BRACE)
       ) {
         if (cursor + 1 == tokenCount) {
-          return new SourceCallableStage(count, primitive, rootOnly);
+          return finish(count, members);
         }
 
         return invalidStage();
@@ -353,24 +419,9 @@ classical class SourceCallableFrontProducts {
         }
 
         count += 1;
-      } else {
-        // The symbol pass publishes only the initial constant group.
-        if (front.kind == TOKEN_CONST) {
-          if (0 < count) {
-            primitive = false;
-          }
-        } else {
-          if (front.kind == TOKEN_STATE) {
-            rootOnly = true;
-          } else {
-            // Claims travel with their subject. Only the root owns state.
-            if (front.kind != TOKEN_THEOREM) {
-              primitive = false;
-            }
-          }
-        }
       }
 
+      members = classify(members, front.kind);
       cursor = front.nextToken;
     }
 

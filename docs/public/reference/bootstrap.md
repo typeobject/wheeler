@@ -56,8 +56,10 @@ the complete guarded return. A local constant hides a bare import.
 The root owns the entry and globals. A dependency can declare ordinary functions,
 reversible helpers and claims together. The linker qualifies each dependency
 claim and binds its subject to the final function. Root claims keep their
-source names. External dependencies and nominal layouts still need product
-linking.
+source names. The compiler links record, variant and enum declarations even
+from a module with no functions. A field can name a local type or a fixed
+scalar array. Equal arrays share one descriptor across modules. Imported
+field types, nominal signatures and external dependencies remain open.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.

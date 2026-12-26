@@ -18,7 +18,7 @@ classical class CountedModuleCallables {
   private const long MAX_SOURCE_BYTES = 32768;
   private const long WORD_BYTES = 8;
   private const long TOKEN_COLUMNS = 3;
-  private const long MODULE_PRODUCT_COLUMNS = 3;
+  private const long MODULE_PRODUCT_COLUMNS = 4;
   private const long CALLABLE_PRODUCT_COLUMNS = 14;
   private const long PARAMETER_PRODUCT_COLUMNS = 3;
   private const long MODULE_RANGE_WORDS = 2;
@@ -40,8 +40,19 @@ classical class CountedModuleCallables {
     long parameterCount,
     long peakActiveSources,
     long finalGeneration,
-    boolean primitive
+    boolean executable
   ) {}
+
+  private boolean executableMemberSet(SourceCallableStage local, long module, long root) {
+    assert(-1 < local.count);
+    if (local.rootOnly) {
+      if (module != root) {
+        return false;
+      }
+    }
+
+    return local.executable;
+  }
 
   private CountedModuleCallablePlan stageCallables(
     borrow byteview archive,
@@ -56,6 +67,7 @@ classical class CountedModuleCallables {
     borrow mut words scratchCallableCounts,
     borrow mut words scratchImportedCounts,
     borrow mut words scratchEdgeCounts,
+    borrow mut words scratchNominals,
     borrow mut words scratchOwners,
     borrow mut words scratchVisibilities,
     borrow mut words scratchNameStarts,
@@ -100,7 +112,7 @@ classical class CountedModuleCallables {
     words tokenStarts = allocate(tokenArena, MAX_COMPILER_TOKENS);
     words tokenLengths = allocate(tokenArena, MAX_COMPILER_TOKENS);
 
-    boolean primitive = true;
+    boolean executable = true;
     long callableCount = 0;
     long finalGeneration = 0;
     long position = 0;
@@ -165,19 +177,13 @@ classical class CountedModuleCallables {
         scratchParameterModes,
         parameterTotal
       );
-      assert(-1 < local.count);
-      if (local.primitive == false) {
-        primitive = false;
+      if (executableMemberSet(local, module, plan.rootModule) == false) {
+        executable = false;
       }
 
-      if (local.rootOnly) {
-        if (module != plan.rootModule) {
-          primitive = false;
-        }
-      }
-
+      // stageCallable checks the full destination row before each append.
       callableCount += local.count;
-      assert(callableCount < MAX_CALLABLES + 1);
+      set(scratchNominals, module, local.nominals);
       set(scratchCallableCounts, module, local.count);
       set(scratchImportedCounts, module, importedCount);
       set(processed, module, 1);
@@ -197,7 +203,7 @@ classical class CountedModuleCallables {
       parameterTotal[0],
       /* peakActiveSources= */ 1,
       finalGeneration,
-      primitive
+      executable
     );
 
     drop(tokenLengths);
@@ -234,6 +240,7 @@ classical class CountedModuleCallables {
     borrow mut words scratchCallableCounts,
     borrow mut words scratchImportedCounts,
     borrow mut words scratchEdgeCounts,
+    borrow mut words scratchNominals,
     borrow mut words callableOwners,
     borrow mut words callableVisibilities,
     borrow mut words callableNameStarts,
@@ -294,6 +301,7 @@ classical class CountedModuleCallables {
       scratchCallableCounts,
       scratchImportedCounts,
       scratchEdgeCounts,
+      scratchNominals,
       scratchOwners,
       scratchVisibilities,
       scratchNameStarts,
@@ -374,6 +382,7 @@ classical class CountedModuleCallables {
     borrow mut words moduleCallableCounts,
     borrow mut words moduleImportedCallableCounts,
     borrow mut words edgeCallableCounts,
+    borrow mut words moduleNominalCounts,
     borrow mut words callableOwners,
     borrow mut words callableVisibilities,
     borrow mut words callableNameStarts,
@@ -401,6 +410,7 @@ classical class CountedModuleCallables {
     assert(bufferLength(moduleCallableCounts) == MAX_LOCAL_MODULES);
     assert(bufferLength(moduleImportedCallableCounts) == MAX_LOCAL_MODULES);
     assert(bufferLength(edgeCallableCounts) == MAX_IMPORTS);
+    assert(bufferLength(moduleNominalCounts) == MAX_LOCAL_MODULES);
 
     // Each callable points to one ordered parameter window.
     assert(bufferLength(callableParameterCounts) == MAX_CALLABLES);
@@ -409,11 +419,12 @@ classical class CountedModuleCallables {
     assert(bufferLength(parameterTypeLengths) == MAX_CLOSURE_PARAMETERS);
     assert(bufferLength(parameterModes) == MAX_CLOSURE_PARAMETERS);
 
-    region arena = new region(/* bytes= */ INDEX_BYTES, /* allocations= */ 7);
+    region arena = new region(/* bytes= */ INDEX_BYTES, /* allocations= */ 8);
     words scratchFirstCallables = allocate(arena, MAX_LOCAL_MODULES);
     words scratchCallableCounts = allocate(arena, MAX_LOCAL_MODULES);
     words scratchImportedCounts = allocate(arena, MAX_LOCAL_MODULES);
     words scratchEdgeCounts = allocate(arena, MAX_IMPORTS);
+    words scratchNominals = allocate(arena, MAX_LOCAL_MODULES);
     words scratchParameterTypeStarts = allocate(arena, MAX_CLOSURE_PARAMETERS);
     words scratchParameterTypeLengths = allocate(arena, MAX_CLOSURE_PARAMETERS);
     words scratchParameterModes = allocate(arena, MAX_CLOSURE_PARAMETERS);
@@ -431,6 +442,7 @@ classical class CountedModuleCallables {
       scratchCallableCounts,
       scratchImportedCounts,
       scratchEdgeCounts,
+      scratchNominals,
       callableOwners,
       callableVisibilities,
       callableNameStarts,
@@ -459,6 +471,7 @@ classical class CountedModuleCallables {
     );
 
     publishDeclarationColumn(scratchEdgeCounts, edgeCallableCounts, plan.importCount);
+    publishDeclarationColumn(scratchNominals, moduleNominalCounts, plan.moduleCount);
 
     publishDeclarationColumn(
       scratchParameterTypeStarts,
