@@ -4,7 +4,7 @@ module wheeler.compiler.closure.module_callables;
 
 import wheeler.compiler.closure.active_source_slots;
 import wheeler.compiler.closure.callable_signature_products;
-import wheeler.compiler.closure.manifest_assertions;
+import wheeler.compiler.closure.declaration_inputs;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.closure.source_callable_front_products;
 import wheeler.compiler.compiler_token_limits;
@@ -13,27 +13,25 @@ classical class CountedModuleCallables {
   private const long MAX_CALLABLES = 4096;
   private const long MAX_CALLABLE_NAME_BYTES = 1048576;
   private const long MAX_CALLABLE_NAME_LENGTH = 256;
-  private const long MAX_CALLABLES_PER_MODULE = 64;
-  private const long MAX_DIRECT_IMPORTS = 64;
   private const long MAX_IMPORTS = 3072;
   private const long MAX_LOCAL_MODULES = 512;
   private const long MAX_SOURCE_BYTES = 32768;
   private const long WORD_BYTES = 8;
   private const long TOKEN_COLUMNS = 3;
   private const long MODULE_PRODUCT_COLUMNS = 3;
-  private const long MODULE_WORK_COLUMNS = 1;
   private const long CALLABLE_PRODUCT_COLUMNS = 14;
   private const long PARAMETER_PRODUCT_COLUMNS = 3;
   private const long MODULE_RANGE_WORDS = 2;
   private const long PARAMETER_TOTAL_WORDS = 1;
-  private const long CALLABLE_ARENA_WORDS = MAX_LOCAL_MODULES * (
-    MODULE_PRODUCT_COLUMNS + MODULE_WORK_COLUMNS
-  ) + MAX_IMPORTS + MAX_CALLABLES * CALLABLE_PRODUCT_COLUMNS + MAX_CLOSURE_PARAMETERS
-    * PARAMETER_PRODUCT_COLUMNS + MODULE_RANGE_WORDS + PARAMETER_TOTAL_WORDS;
-  private const long CALLABLE_ARENA_BYTES = CALLABLE_ARENA_WORDS * WORD_BYTES;
-  private const long CALLABLE_ARENA_BUFFERS = MODULE_PRODUCT_COLUMNS + MODULE_WORK_COLUMNS
-    + CALLABLE_PRODUCT_COLUMNS + PARAMETER_PRODUCT_COLUMNS + 1 + 1 + 1;
+  private const long INDEX_BYTES = WORD_BYTES * (
+    MAX_LOCAL_MODULES * MODULE_PRODUCT_COLUMNS + MAX_IMPORTS + MAX_CLOSURE_PARAMETERS
+      * PARAMETER_PRODUCT_COLUMNS
+  );
+  private const long DECLARATION_BYTES = WORD_BYTES * MAX_CALLABLES * CALLABLE_PRODUCT_COLUMNS;
   private const long TOKEN_ARENA_BYTES = MAX_COMPILER_TOKENS * TOKEN_COLUMNS * WORD_BYTES;
+  private const long WORK_BYTES = WORD_BYTES * (
+    PARAMETER_TOTAL_WORDS + MAX_LOCAL_MODULES + MODULE_RANGE_WORDS
+  );
 
   /// Describes one completely published closure-wide callable table.
   public record CountedModuleCallablePlan(
@@ -44,11 +42,185 @@ classical class CountedModuleCallables {
     long finalGeneration
   ) {}
 
-  private boolean columnsValid(
-    borrow mut words moduleFirstCallables,
-    borrow mut words moduleCallableCounts,
-    borrow mut words moduleImportedCallableCounts,
-    borrow mut words edgeCallableCounts,
+  private CountedModuleCallablePlan stageCallables(
+    borrow byteview archive,
+    CountedClosurePlan plan,
+    borrow mut words edgeTargets,
+    borrow mut words firstImports,
+    borrow mut words directImportCounts,
+    borrow mut words leafFirstOrder,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words scratchFirstCallables,
+    borrow mut words scratchCallableCounts,
+    borrow mut words scratchImportedCounts,
+    borrow mut words scratchEdgeCounts,
+    borrow mut words scratchOwners,
+    borrow mut words scratchVisibilities,
+    borrow mut words scratchNameStarts,
+    borrow mut words scratchNameLengths,
+    borrow mut words scratchSignatureStarts,
+    borrow mut words scratchSignatureLengths,
+    borrow mut words scratchBodyStarts,
+    borrow mut words scratchBodyLengths,
+    borrow mut words scratchParameterCounts,
+    borrow mut words scratchFirstParameters,
+    borrow mut words scratchResultTypeStarts,
+    borrow mut words scratchResultTypeLengths,
+    borrow mut words scratchEffects,
+    borrow mut words scratchResultSlotWidths,
+    borrow mut words scratchParameterTypeStarts,
+    borrow mut words scratchParameterTypeLengths,
+    borrow mut words scratchParameterModes
+  ) {
+    region slotArena = new region(
+      /* bytes= */ ACTIVE_SOURCE_SLOT_ARENA_BYTES,
+      /* allocations= */ ACTIVE_SOURCE_SLOT_BUFFERS
+    );
+    bytes storage = allocateBytes(slotArena, ACTIVE_SOURCE_SLOT_BYTES);
+    words owners = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    words generations = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    words activeLengths = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    words live = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
+    assert(initializeActiveSourceSlots(storage, owners, generations, activeLengths, live));
+
+    region work = new region(/* bytes= */ WORK_BYTES, /* allocations= */ 3);
+    words parameterTotal = allocate(work, PARAMETER_TOTAL_WORDS);
+    words processed = allocate(work, MAX_LOCAL_MODULES);
+    words moduleRangeScratch = allocate(work, MODULE_RANGE_WORDS);
+
+    // Each scan overwrites its active token prefix. Keep those columns for
+    // the whole pass so a long chain needs only one set of buffer IDs.
+    region tokenArena = new region(
+      /* bytes= */ TOKEN_ARENA_BYTES,
+      /* allocations= */ TOKEN_COLUMNS
+    );
+    words tokenKinds = allocate(tokenArena, MAX_COMPILER_TOKENS);
+    words tokenStarts = allocate(tokenArena, MAX_COMPILER_TOKENS);
+    words tokenLengths = allocate(tokenArena, MAX_COMPILER_TOKENS);
+
+    long callableCount = 0;
+    long finalGeneration = 0;
+    long position = 0;
+    while (position < plan.moduleCount) limit MAX_LOCAL_MODULES {
+      long module = leafFirstOrder[position];
+      long importedCount = countVisibleDeclarations(
+        plan,
+        module,
+        processed,
+        firstImports,
+        directImportCounts,
+        edgeTargets,
+        scratchFirstCallables,
+        scratchCallableCounts,
+        scratchVisibilities,
+        scratchEdgeCounts
+      );
+
+      long sourceStart = sourceStarts[module];
+      long sourceLength = sourceLengths[module];
+      region sourceArena = new region(/* bytes= */ MAX_SOURCE_BYTES, /* allocations= */ 1);
+      bytes activeBytes = allocateBytes(sourceArena, sourceLength);
+      ActiveSourceHandle selected = stageDeclarationSource(
+        archive,
+        module,
+        sourceStart,
+        storage,
+        owners,
+        generations,
+        activeLengths,
+        live,
+        activeBytes
+      );
+      utf8 activeSource = freezeUtf8(activeBytes);
+
+      set(scratchFirstCallables, module, callableCount);
+      long localCallables = stageSourceCallableProducts(
+        activeSource,
+        sourceStart,
+        module,
+        callableCount,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        moduleRangeScratch,
+        scratchOwners,
+        scratchVisibilities,
+        scratchNameStarts,
+        scratchNameLengths,
+        scratchSignatureStarts,
+        scratchSignatureLengths,
+        scratchBodyStarts,
+        scratchBodyLengths,
+        scratchParameterCounts,
+        scratchFirstParameters,
+        scratchResultTypeStarts,
+        scratchResultTypeLengths,
+        scratchEffects,
+        scratchResultSlotWidths,
+        scratchParameterTypeStarts,
+        scratchParameterTypeLengths,
+        scratchParameterModes,
+        parameterTotal
+      );
+      assert(-1 < localCallables);
+      callableCount += localCallables;
+      assert(callableCount < MAX_CALLABLES + 1);
+      set(scratchCallableCounts, module, localCallables);
+      set(scratchImportedCounts, module, importedCount);
+      set(processed, module, 1);
+
+      finalGeneration = selected.generation;
+      assert(
+        releaseActiveSource(selected, storage, owners, generations, activeLengths, live)
+      );
+      drop(activeSource);
+      drop(sourceArena);
+      position += 1;
+    }
+
+    CountedModuleCallablePlan result = new CountedModuleCallablePlan(
+      plan.moduleCount,
+      callableCount,
+      parameterTotal[0],
+      /* peakActiveSources= */ 1,
+      finalGeneration
+    );
+
+    drop(tokenLengths);
+    drop(tokenStarts);
+    drop(tokenKinds);
+    drop(tokenArena);
+
+    drop(moduleRangeScratch);
+    drop(processed);
+    drop(parameterTotal);
+    drop(work);
+
+    drop(live);
+    drop(activeLengths);
+    drop(generations);
+    drop(owners);
+    drop(storage);
+    drop(slotArena);
+    return result;
+  }
+
+  // Keep the declaration columns private until every dependency and source
+  // passes. The caller then publishes the module and import windows.
+  private CountedModuleCallablePlan indexCallableRows(
+    borrow byteview archive,
+    CountedClosurePlan plan,
+    borrow mut words edgeTargets,
+    borrow mut words firstImports,
+    borrow mut words directImportCounts,
+    borrow mut words leafFirstOrder,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words scratchFirstCallables,
+    borrow mut words scratchCallableCounts,
+    borrow mut words scratchImportedCounts,
+    borrow mut words scratchEdgeCounts,
     borrow mut words callableOwners,
     borrow mut words callableVisibilities,
     borrow mut words callableNameStarts,
@@ -63,91 +235,116 @@ classical class CountedModuleCallables {
     borrow mut words callableResultTypeLengths,
     borrow mut words callableEffects,
     borrow mut words callableResultSlotWidths,
-    borrow mut words parameterTypeStarts,
-    borrow mut words parameterTypeLengths,
-    borrow mut words parameterModes
+    borrow mut words scratchParameterTypeStarts,
+    borrow mut words scratchParameterTypeLengths,
+    borrow mut words scratchParameterModes
   ) {
-    if (bufferLength(moduleFirstCallables) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
+    assert(bufferLength(callableOwners) == MAX_CALLABLES);
+    assert(bufferLength(callableVisibilities) == MAX_CALLABLES);
+    assert(bufferLength(callableNameStarts) == MAX_CALLABLES);
+    assert(bufferLength(callableNameLengths) == MAX_CALLABLES);
+    assert(bufferLength(callableSignatureStarts) == MAX_CALLABLES);
+    assert(bufferLength(callableSignatureLengths) == MAX_CALLABLES);
+    assert(bufferLength(callableBodyStarts) == MAX_CALLABLES);
+    assert(bufferLength(callableBodyLengths) == MAX_CALLABLES);
+    assert(bufferLength(callableResultTypeStarts) == MAX_CALLABLES);
+    assert(bufferLength(callableResultTypeLengths) == MAX_CALLABLES);
+    assert(bufferLength(callableEffects) == MAX_CALLABLES);
+    assert(bufferLength(callableResultSlotWidths) == MAX_CALLABLES);
 
-    if (bufferLength(moduleCallableCounts) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
+    region arena = new region(/* bytes= */ DECLARATION_BYTES, /* allocations= */ 14);
+    words scratchOwners = allocate(arena, MAX_CALLABLES);
+    words scratchVisibilities = allocate(arena, MAX_CALLABLES);
+    words scratchNameStarts = allocate(arena, MAX_CALLABLES);
+    words scratchNameLengths = allocate(arena, MAX_CALLABLES);
+    words scratchSignatureStarts = allocate(arena, MAX_CALLABLES);
+    words scratchSignatureLengths = allocate(arena, MAX_CALLABLES);
+    words scratchBodyStarts = allocate(arena, MAX_CALLABLES);
+    words scratchBodyLengths = allocate(arena, MAX_CALLABLES);
+    words scratchParameterCounts = allocate(arena, MAX_CALLABLES);
+    words scratchFirstParameters = allocate(arena, MAX_CALLABLES);
+    words scratchResultTypeStarts = allocate(arena, MAX_CALLABLES);
+    words scratchResultTypeLengths = allocate(arena, MAX_CALLABLES);
+    words scratchEffects = allocate(arena, MAX_CALLABLES);
+    words scratchResultSlotWidths = allocate(arena, MAX_CALLABLES);
 
-    if (bufferLength(moduleImportedCallableCounts) == MAX_LOCAL_MODULES) {} else {
-      return false;
-    }
+    CountedModuleCallablePlan result = stageCallables(
+      archive,
+      plan,
+      edgeTargets,
+      firstImports,
+      directImportCounts,
+      leafFirstOrder,
+      sourceStarts,
+      sourceLengths,
+      scratchFirstCallables,
+      scratchCallableCounts,
+      scratchImportedCounts,
+      scratchEdgeCounts,
+      scratchOwners,
+      scratchVisibilities,
+      scratchNameStarts,
+      scratchNameLengths,
+      scratchSignatureStarts,
+      scratchSignatureLengths,
+      scratchBodyStarts,
+      scratchBodyLengths,
+      scratchParameterCounts,
+      scratchFirstParameters,
+      scratchResultTypeStarts,
+      scratchResultTypeLengths,
+      scratchEffects,
+      scratchResultSlotWidths,
+      scratchParameterTypeStarts,
+      scratchParameterTypeLengths,
+      scratchParameterModes
+    );
 
-    if (bufferLength(edgeCallableCounts) == MAX_IMPORTS) {} else {
-      return false;
-    }
+    publishDeclarationColumn(scratchOwners, callableOwners, result.callableCount);
+    publishDeclarationColumn(scratchVisibilities, callableVisibilities, result.callableCount);
+    publishDeclarationColumn(scratchNameStarts, callableNameStarts, result.callableCount);
+    publishDeclarationColumn(scratchNameLengths, callableNameLengths, result.callableCount);
+    publishDeclarationColumn(
+      scratchSignatureStarts,
+      callableSignatureStarts,
+      result.callableCount
+    );
+    publishDeclarationColumn(
+      scratchSignatureLengths,
+      callableSignatureLengths,
+      result.callableCount
+    );
+    publishDeclarationColumn(scratchBodyStarts, callableBodyStarts, result.callableCount);
+    publishDeclarationColumn(scratchBodyLengths, callableBodyLengths, result.callableCount);
+    publishDeclarationColumn(
+      scratchParameterCounts,
+      callableParameterCounts,
+      result.callableCount
+    );
+    publishDeclarationColumn(
+      scratchFirstParameters,
+      callableFirstParameters,
+      result.callableCount
+    );
+    publishDeclarationColumn(
+      scratchResultTypeStarts,
+      callableResultTypeStarts,
+      result.callableCount
+    );
+    publishDeclarationColumn(
+      scratchResultTypeLengths,
+      callableResultTypeLengths,
+      result.callableCount
+    );
+    publishDeclarationColumn(scratchEffects, callableEffects, result.callableCount);
+    publishDeclarationColumn(
+      scratchResultSlotWidths,
+      callableResultSlotWidths,
+      result.callableCount
+    );
 
-    if (bufferLength(callableOwners) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableVisibilities) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableNameStarts) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableNameLengths) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableSignatureStarts) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableSignatureLengths) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableBodyStarts) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableBodyLengths) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableParameterCounts) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableFirstParameters) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableResultTypeStarts) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableResultTypeLengths) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableEffects) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(callableResultSlotWidths) == MAX_CALLABLES) {} else {
-      return false;
-    }
-
-    if (bufferLength(parameterTypeStarts) == MAX_CLOSURE_PARAMETERS) {} else {
-      return false;
-    }
-
-    if (bufferLength(parameterTypeLengths) == MAX_CLOSURE_PARAMETERS) {} else {
-      return false;
-    }
-
-    return bufferLength(parameterModes) == MAX_CLOSURE_PARAMETERS;
+    drop(arena);
+    return result;
   }
 
   /// Stages each source once and publishes callable products after the complete pass.
@@ -182,293 +379,87 @@ classical class CountedModuleCallables {
     borrow mut words parameterTypeLengths,
     borrow mut words parameterModes
   ) {
-    requireMetadata(0 < plan.moduleCount);
-    requireMetadata(plan.moduleCount < MAX_LOCAL_MODULES + 1);
-    requireMetadata(plan.importCount < MAX_IMPORTS + 1);
-    requireMetadata(
-      columnsValid(
-        moduleFirstCallables,
-        moduleCallableCounts,
-        moduleImportedCallableCounts,
-        edgeCallableCounts,
-        callableOwners,
-        callableVisibilities,
-        callableNameStarts,
-        callableNameLengths,
-        callableSignatureStarts,
-        callableSignatureLengths,
-        callableBodyStarts,
-        callableBodyLengths,
-        callableParameterCounts,
-        callableFirstParameters,
-        callableResultTypeStarts,
-        callableResultTypeLengths,
-        callableEffects,
-        callableResultSlotWidths,
-        parameterTypeStarts,
-        parameterTypeLengths,
-        parameterModes
-      )
+    assert(0 < plan.moduleCount);
+    assert(plan.moduleCount < MAX_LOCAL_MODULES + 1);
+    assert(-1 < plan.importCount);
+    assert(plan.importCount < MAX_IMPORTS + 1);
+
+    assert(bufferLength(moduleFirstCallables) == MAX_LOCAL_MODULES);
+    assert(bufferLength(moduleCallableCounts) == MAX_LOCAL_MODULES);
+    assert(bufferLength(moduleImportedCallableCounts) == MAX_LOCAL_MODULES);
+    assert(bufferLength(edgeCallableCounts) == MAX_IMPORTS);
+
+    // Each callable points to one ordered parameter window.
+    assert(bufferLength(callableParameterCounts) == MAX_CALLABLES);
+    assert(bufferLength(callableFirstParameters) == MAX_CALLABLES);
+    assert(bufferLength(parameterTypeStarts) == MAX_CLOSURE_PARAMETERS);
+    assert(bufferLength(parameterTypeLengths) == MAX_CLOSURE_PARAMETERS);
+    assert(bufferLength(parameterModes) == MAX_CLOSURE_PARAMETERS);
+
+    region arena = new region(/* bytes= */ INDEX_BYTES, /* allocations= */ 7);
+    words scratchFirstCallables = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchCallableCounts = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchImportedCounts = allocate(arena, MAX_LOCAL_MODULES);
+    words scratchEdgeCounts = allocate(arena, MAX_IMPORTS);
+    words scratchParameterTypeStarts = allocate(arena, MAX_CLOSURE_PARAMETERS);
+    words scratchParameterTypeLengths = allocate(arena, MAX_CLOSURE_PARAMETERS);
+    words scratchParameterModes = allocate(arena, MAX_CLOSURE_PARAMETERS);
+
+    CountedModuleCallablePlan result = indexCallableRows(
+      archive,
+      plan,
+      edgeTargets,
+      firstImports,
+      directImportCounts,
+      leafFirstOrder,
+      sourceStarts,
+      sourceLengths,
+      scratchFirstCallables,
+      scratchCallableCounts,
+      scratchImportedCounts,
+      scratchEdgeCounts,
+      callableOwners,
+      callableVisibilities,
+      callableNameStarts,
+      callableNameLengths,
+      callableSignatureStarts,
+      callableSignatureLengths,
+      callableBodyStarts,
+      callableBodyLengths,
+      callableParameterCounts,
+      callableFirstParameters,
+      callableResultTypeStarts,
+      callableResultTypeLengths,
+      callableEffects,
+      callableResultSlotWidths,
+      scratchParameterTypeStarts,
+      scratchParameterTypeLengths,
+      scratchParameterModes
     );
 
-    region slotArena = new region(
-      /* bytes= */ ACTIVE_SOURCE_SLOT_ARENA_BYTES,
-      /* allocations= */ ACTIVE_SOURCE_SLOT_BUFFERS
+    publishDeclarationColumn(scratchFirstCallables, moduleFirstCallables, plan.moduleCount);
+    publishDeclarationColumn(scratchCallableCounts, moduleCallableCounts, plan.moduleCount);
+    publishDeclarationColumn(
+      scratchImportedCounts,
+      moduleImportedCallableCounts,
+      plan.moduleCount
     );
-    bytes storage = allocateBytes(slotArena, ACTIVE_SOURCE_SLOT_BYTES);
-    words owners = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    words generations = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    words activeLengths = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    words live = allocate(slotArena, ACTIVE_SOURCE_SLOT_COUNT);
-    assert(initializeActiveSourceSlots(storage, owners, generations, activeLengths, live));
-    region callableArena = new region(
-      /* bytes= */ CALLABLE_ARENA_BYTES,
-      /* allocations= */ CALLABLE_ARENA_BUFFERS
+
+    publishDeclarationColumn(scratchEdgeCounts, edgeCallableCounts, plan.importCount);
+
+    publishDeclarationColumn(
+      scratchParameterTypeStarts,
+      parameterTypeStarts,
+      result.parameterCount
     );
-    words scratchFirstCallables = allocate(callableArena, MAX_LOCAL_MODULES);
-    words scratchCallableCounts = allocate(callableArena, MAX_LOCAL_MODULES);
-    words scratchImportedCounts = allocate(callableArena, MAX_LOCAL_MODULES);
-    words scratchEdgeCounts = allocate(callableArena, MAX_IMPORTS);
-    words scratchOwners = allocate(callableArena, MAX_CALLABLES);
-    words scratchVisibilities = allocate(callableArena, MAX_CALLABLES);
-    words scratchNameStarts = allocate(callableArena, MAX_CALLABLES);
-    words scratchNameLengths = allocate(callableArena, MAX_CALLABLES);
-    words scratchSignatureStarts = allocate(callableArena, MAX_CALLABLES);
-    words scratchSignatureLengths = allocate(callableArena, MAX_CALLABLES);
-    words scratchBodyStarts = allocate(callableArena, MAX_CALLABLES);
-    words scratchBodyLengths = allocate(callableArena, MAX_CALLABLES);
-    words scratchParameterCounts = allocate(callableArena, MAX_CALLABLES);
-    words scratchFirstParameters = allocate(callableArena, MAX_CALLABLES);
-    words scratchResultTypeStarts = allocate(callableArena, MAX_CALLABLES);
-    words scratchResultTypeLengths = allocate(callableArena, MAX_CALLABLES);
-    words scratchEffects = allocate(callableArena, MAX_CALLABLES);
-    words scratchResultSlotWidths = allocate(callableArena, MAX_CALLABLES);
-    words scratchParameterTypeStarts = allocate(callableArena, MAX_CLOSURE_PARAMETERS);
-    words scratchParameterTypeLengths = allocate(callableArena, MAX_CLOSURE_PARAMETERS);
-    words scratchParameterModes = allocate(callableArena, MAX_CLOSURE_PARAMETERS);
-    words parameterTotal = allocate(callableArena, PARAMETER_TOTAL_WORDS);
-    words processed = allocate(callableArena, MAX_LOCAL_MODULES);
-    words moduleRangeScratch = allocate(callableArena, MODULE_RANGE_WORDS);
-    long callableCount = 0;
-    long finalGeneration = 0;
-    long position = 0;
-    while (position < plan.moduleCount) limit MAX_LOCAL_MODULES {
-      long module = leafFirstOrder[position];
-      requireMetadata(-1 < module);
-      requireMetadata(module < plan.moduleCount);
-      requireMetadata(processed[module] == 0);
-      long firstImport = firstImports[module];
-      long importCount = directImportCounts[module];
-      requireMetadata(-1 < firstImport);
-      requireMetadata(-1 < importCount);
-      requireMetadata(importCount < MAX_DIRECT_IMPORTS + 1);
-      long importedCount = 0;
-      long rank = 0;
-      while (rank < importCount) limit MAX_DIRECT_IMPORTS {
-        long edge = firstImport + rank;
-        requireMetadata(edge < plan.importCount);
-        long dependency = edgeTargets[edge];
-        long visible = 0;
-        if (-1 < dependency) {
-          requireMetadata(dependency < plan.moduleCount);
-          requireMetadata(processed[dependency] == 1);
-          long dependencyFirst = scratchFirstCallables[dependency];
-          long dependencyCount = scratchCallableCounts[dependency];
-          long dependencyOffset = 0;
-          while (dependencyOffset < dependencyCount) limit MAX_CALLABLES_PER_MODULE {
-            if (scratchVisibilities[dependencyFirst + dependencyOffset] == 1) {
-              visible += 1;
-            }
-
-            dependencyOffset += 1;
-          }
-        }
-
-        set(scratchEdgeCounts, edge, visible);
-        importedCount += visible;
-        rank += 1;
-      }
-
-      ActiveSourceHandle selected = new ActiveSourceHandle(-1, 0, module);
-      ActiveSourceAcquireResult acquired = acquireActiveSourceSlot(
-        module,
-        storage,
-        owners,
-        generations,
-        activeLengths,
-        live
-      );
-      match (acquired) {
-        case ActiveSourceAcquireResult.Value(ActiveSourceHandle handle) {
-          selected = handle;
-        }
-        case ActiveSourceAcquireResult.Full(long failedOwner) {
-          requireMetadata(failedOwner < 0);
-        }
-      }
-
-      requireMetadata(-1 < selected.slot);
-      requireMetadata(
-        publishActiveSource(
-          selected,
-          archive,
-          sourceStarts[module],
-          sourceLengths[module],
-          storage,
-          owners,
-          generations,
-          activeLengths,
-          live
-        )
-      );
-      region sourceArena = new region(/* bytes= */ MAX_SOURCE_BYTES, /* allocations= */ 1);
-      bytes activeBytes = allocateBytes(sourceArena, sourceLengths[module]);
-      requireMetadata(
-        copyActiveSource(
-          selected,
-          storage,
-          owners,
-          generations,
-          activeLengths,
-          live,
-          activeBytes
-        )
-      );
-      utf8 activeSource = freezeUtf8(activeBytes);
-      region tokenArena = new region(
-        /* bytes= */ TOKEN_ARENA_BYTES,
-        /* allocations= */ TOKEN_COLUMNS
-      );
-      words tokenKinds = allocate(tokenArena, MAX_COMPILER_TOKENS);
-      words tokenStarts = allocate(tokenArena, MAX_COMPILER_TOKENS);
-      words tokenLengths = allocate(tokenArena, MAX_COMPILER_TOKENS);
-      set(scratchFirstCallables, module, callableCount);
-      long localCallables = stageSourceCallableProducts(
-        activeSource,
-        sourceStarts[module],
-        module,
-        callableCount,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        moduleRangeScratch,
-        scratchOwners,
-        scratchVisibilities,
-        scratchNameStarts,
-        scratchNameLengths,
-        scratchSignatureStarts,
-        scratchSignatureLengths,
-        scratchBodyStarts,
-        scratchBodyLengths,
-        scratchParameterCounts,
-        scratchFirstParameters,
-        scratchResultTypeStarts,
-        scratchResultTypeLengths,
-        scratchEffects,
-        scratchResultSlotWidths,
-        scratchParameterTypeStarts,
-        scratchParameterTypeLengths,
-        scratchParameterModes,
-        parameterTotal
-      );
-      requireMetadata(-1 < localCallables);
-      callableCount += localCallables;
-      requireMetadata(callableCount < MAX_CALLABLES + 1);
-      set(scratchCallableCounts, module, localCallables);
-      set(scratchImportedCounts, module, importedCount);
-      set(processed, module, 1);
-      finalGeneration = selected.generation;
-      requireMetadata(
-        releaseActiveSource(selected, storage, owners, generations, activeLengths, live)
-      );
-      drop(tokenLengths);
-      drop(tokenStarts);
-      drop(tokenKinds);
-      drop(tokenArena);
-      drop(activeSource);
-      drop(sourceArena);
-      position += 1;
-    }
-
-    CountedModuleCallablePlan result = new CountedModuleCallablePlan(
-      plan.moduleCount,
-      callableCount,
-      parameterTotal[0],
-      /* peakActiveSources= */ 1,
-      finalGeneration
+    publishDeclarationColumn(
+      scratchParameterTypeLengths,
+      parameterTypeLengths,
+      result.parameterCount
     );
-    long publishedModule = 0;
-    while (publishedModule < plan.moduleCount) limit MAX_LOCAL_MODULES {
-      set(moduleFirstCallables, publishedModule, scratchFirstCallables[publishedModule]);
-      set(moduleCallableCounts, publishedModule, scratchCallableCounts[publishedModule]);
-      set(moduleImportedCallableCounts, publishedModule, scratchImportedCounts[publishedModule]);
-      publishedModule += 1;
-    }
+    publishDeclarationColumn(scratchParameterModes, parameterModes, result.parameterCount);
 
-    long publishedEdge = 0;
-    while (publishedEdge < plan.importCount) limit MAX_IMPORTS {
-      set(edgeCallableCounts, publishedEdge, scratchEdgeCounts[publishedEdge]);
-      publishedEdge += 1;
-    }
-
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      set(callableOwners, callable, scratchOwners[callable]);
-      set(callableVisibilities, callable, scratchVisibilities[callable]);
-      set(callableNameStarts, callable, scratchNameStarts[callable]);
-      set(callableNameLengths, callable, scratchNameLengths[callable]);
-      set(callableSignatureStarts, callable, scratchSignatureStarts[callable]);
-      set(callableSignatureLengths, callable, scratchSignatureLengths[callable]);
-      set(callableBodyStarts, callable, scratchBodyStarts[callable]);
-      set(callableBodyLengths, callable, scratchBodyLengths[callable]);
-      set(callableParameterCounts, callable, scratchParameterCounts[callable]);
-      set(callableFirstParameters, callable, scratchFirstParameters[callable]);
-      set(callableResultTypeStarts, callable, scratchResultTypeStarts[callable]);
-      set(callableResultTypeLengths, callable, scratchResultTypeLengths[callable]);
-      set(callableEffects, callable, scratchEffects[callable]);
-      set(callableResultSlotWidths, callable, scratchResultSlotWidths[callable]);
-      callable += 1;
-    }
-
-    long parameter = 0;
-    while (parameter < parameterTotal[0]) limit MAX_CLOSURE_PARAMETERS {
-      set(parameterTypeStarts, parameter, scratchParameterTypeStarts[parameter]);
-      set(parameterTypeLengths, parameter, scratchParameterTypeLengths[parameter]);
-      set(parameterModes, parameter, scratchParameterModes[parameter]);
-      parameter += 1;
-    }
-
-    drop(moduleRangeScratch);
-    drop(processed);
-    drop(parameterTotal);
-    drop(scratchParameterModes);
-    drop(scratchParameterTypeLengths);
-    drop(scratchParameterTypeStarts);
-    drop(scratchResultSlotWidths);
-    drop(scratchEffects);
-    drop(scratchResultTypeLengths);
-    drop(scratchResultTypeStarts);
-    drop(scratchFirstParameters);
-    drop(scratchParameterCounts);
-    drop(scratchBodyLengths);
-    drop(scratchBodyStarts);
-    drop(scratchSignatureLengths);
-    drop(scratchSignatureStarts);
-    drop(scratchNameLengths);
-    drop(scratchNameStarts);
-    drop(scratchVisibilities);
-    drop(scratchOwners);
-    drop(scratchEdgeCounts);
-    drop(scratchImportedCounts);
-    drop(scratchCallableCounts);
-    drop(scratchFirstCallables);
-    drop(callableArena);
-    drop(live);
-    drop(activeLengths);
-    drop(generations);
-    drop(owners);
-    drop(storage);
-    drop(slotArena);
+    drop(arena);
     return result;
   }
 

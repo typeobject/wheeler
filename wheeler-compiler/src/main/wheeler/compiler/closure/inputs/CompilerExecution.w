@@ -45,7 +45,6 @@ classical class CompilerExecution {
 
   private CoreCompilation compileScalarRoot(
     borrow byteview archive,
-    borrow byteview manifest,
     CountedClosurePlan plan,
     borrow mut words targets,
     borrow mut words firstImports,
@@ -76,7 +75,6 @@ classical class CompilerExecution {
 
     CountedModuleSymbolPlan symbols = indexCountedModuleSymbols(
       archive,
-      manifest,
       plan,
       targets,
       firstImports,
@@ -157,7 +155,6 @@ classical class CompilerExecution {
 
   private CoreCompilation compilePlan(
     borrow byteview archive,
-    borrow byteview manifest,
     CountedClosurePlan plan,
     borrow mut words targets,
     borrow mut words starts,
@@ -190,7 +187,6 @@ classical class CompilerExecution {
 
     return compileScalarRoot(
       archive,
-      manifest,
       plan,
       targets,
       firstImports,
@@ -237,7 +233,6 @@ classical class CompilerExecution {
       case CompilerInputResult.Value(CompilerInputPlan plan) {
         compiled = compilePlan(
           archive,
-          manifest,
           plan.closure,
           targets,
           starts,

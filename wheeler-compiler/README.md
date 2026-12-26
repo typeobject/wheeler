@@ -70,7 +70,9 @@ compiler tests and eight-module execution fixture use this path:
    effects, parameter types, and loan modes without keeping dependency source.
    `SourceCallableFrontProducts.w` stages those coordinates through shared member,
    modifier, parameter, and type fronts. Its scratch may change on rejection.
-   `ModuleCallables.w` publishes only after every source in the closure passes.
+   `ModuleSymbols.w` and `ModuleCallables.w` share the lease and import checks
+   in `DeclarationInputs.w`. Each pass reuses one set of scanner columns and
+   publishes only after every source in the closure passes.
 6. Structured compilation lowers selected source bodies into canonical module
    artifacts. Archive emission consumes lexical module and class-name ranges
    from declaration products. Comments do not define another declaration identity.

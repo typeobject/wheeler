@@ -114,6 +114,21 @@ final class NativeCompilerDeclarationNamesExampleTest {
   }
 
   @Test
+  void rejectsAnInvalidImportWindowBeforePublishingTheFirstModule() throws Exception {
+    for (String mutation : new String[] {
+        "set(firstImports, 1, -1);",
+        "set(firstImports, 1, 1);",
+        "set(importCounts, 1, -1);",
+        "set(importCounts, 1, 65);",
+        "set(importRanks, 0, 1);",
+        "set(edgeTargets, 0, -1);",
+        "set(edgeTargets, 0, 1);",
+        "set(order, 1, 0);"}) {
+      assertUnpublished(fixture(RIGHT, 512, 512, mutation));
+    }
+  }
+
+  @Test
   void rejectsNoncanonicalClassColumnCapacitiesBeforePublication() throws Exception {
     for (int[] capacities : new int[][] {{511, 512}, {513, 512}, {512, 511}, {512, 513}}) {
       assertUnpublished(fixture(RIGHT, capacities[0], capacities[1]));
@@ -147,6 +162,11 @@ final class NativeCompilerDeclarationNamesExampleTest {
   }
 
   private static Fixture fixture(String right, int classStarts, int classLengths) throws Exception {
+    return fixture(right, classStarts, classLengths, "");
+  }
+
+  private static Fixture fixture(String right, int classStarts, int classLengths, String mutation)
+      throws Exception {
     String input = PREFIX + LEFT + GAP + right + "\noutside tail\n";
     int words = 1024 + classStarts + classLengths;
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure(
@@ -220,9 +240,11 @@ final class NativeCompilerDeclarationNamesExampleTest {
             set(sourceLengths, 0, LEFT_LENGTH);
             set(sourceStarts, 1, RIGHT_START);
             set(sourceLengths, 1, RIGHT_LENGTH);
+            MUTATION
+
             CountedClosurePlan plan = new CountedClosurePlan(2, 0, 1, 1);
             CountedModuleSymbolPlan indexed = indexCountedModuleSymbols(
-              archive, archive, plan, edgeTargets, firstImports, importCounts,
+              archive, plan, edgeTargets, firstImports, importCounts,
               importRanks, order, sourceStarts, sourceLengths, firstSymbols,
               symbolCounts, moduleStarts, moduleLengths, classStarts, classLengths,
               importedCounts, edgeCounts, owners, starts, lengths, kinds,
@@ -248,6 +270,7 @@ final class NativeCompilerDeclarationNamesExampleTest {
           }
         }
         """.replace("NAME_BYTES", Integer.toString(words * 8))
+        .replace("MUTATION", mutation)
         .replace("CLASS_STARTS", Integer.toString(classStarts))
         .replace("CLASS_LENGTHS", Integer.toString(classLengths))
         .replace("LEFT_START", Integer.toString(PREFIX.length()))

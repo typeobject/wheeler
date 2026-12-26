@@ -215,22 +215,25 @@ final class NativeSourceCallableStagingExampleTest {
     assertEquals(0, machine.global("reportedParameters"));
     assertEquals(1, machine.global("reportedPeak"));
     assertEquals(2, machine.global("reportedGeneration"));
+
+    // Only the exact-length source needs a new owner for each module. Both
+    // scans overwrite the same token columns before publishing any rows.
     int modules = 2;
     int slotBuffers = 5;
-    int callableBuffers = 24;
-    int sourceBuffers = 1;
     int tokenBuffers = TOKEN_COLUMNS.size();
-    assertEquals(slotBuffers + callableBuffers + modules * (sourceBuffers + tokenBuffers),
+    int indexBuffers = 4 + PARAMETER_COLUMNS.size();
+    int workBuffers = 3;
+    int callableBuffers = CALLABLE_COLUMNS.size();
+    assertEquals(slotBuffers + indexBuffers + workBuffers + callableBuffers + tokenBuffers + modules,
         after.buffers().size() - before.buffers().size());
-    assertEquals(2 + modules * 2, after.regions().size() - before.regions().size());
-    long callableArenaWords = MODULES * (3 + 1) + 3072L
-        + CALLABLES * (long) CALLABLE_COLUMNS.size() + PARAMETERS * (long) PARAMETER_COLUMNS.size() + 2 + 1;
-    long callableArenaBytes = callableArenaWords * Long.BYTES;
-    assertEquals(1L, after.regions().stream()
-        .filter(region -> region.maxBytes() == callableArenaBytes && region.maxObjects() == callableBuffers).count());
-    assertEquals((long) modules, after.regions().stream()
-        .filter(region -> region.maxBytes() == (long) RAW_TOKENS * tokenBuffers * Long.BYTES
-            && region.maxObjects() == tokenBuffers).count());
+    assertEquals(5 + modules, after.regions().size() - before.regions().size());
+
+    long indexWords = MODULES * 3L + 3072 + PARAMETERS * (long) PARAMETER_COLUMNS.size();
+    assertArena(after, indexWords, indexBuffers);
+    assertArena(after, MODULES + 3L, workBuffers);
+    assertArena(after, (long) CALLABLES * callableBuffers, callableBuffers);
+    assertArena(after, (long) RAW_TOKENS * tokenBuffers, tokenBuffers);
+
     assertProducts(leaf + root, List.of(dependency, helper, main), 0, 0, 0,
         List.of(0, 1, 1), before, after);
     Map<String, List<Long>> moduleProducts = Map.of(
@@ -261,6 +264,12 @@ final class NativeSourceCallableStagingExampleTest {
     for (String report : List.of("reportedModules", "reportedParameters", "reportedPeak", "reportedGeneration")) {
       assertEquals(0, rejected.global(report), report);
     }
+  }
+
+  private static void assertArena(MachineSnapshot snapshot, long words, int buffers) {
+    assertEquals(1L, snapshot.regions().stream()
+        .filter(region -> region.maxBytes() == words * Long.BYTES && region.maxObjects() == buffers)
+        .count(), words + " words in " + buffers + " buffers");
   }
 
   private static void rejectPreflight(Program program, String source) {
