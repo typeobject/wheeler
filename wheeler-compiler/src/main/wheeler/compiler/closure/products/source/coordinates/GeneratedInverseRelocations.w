@@ -8,69 +8,129 @@ classical class GeneratedInverseRelocations {
   private const long IDENTITY_BYTES = 32;
   private const long MAX_CALLABLES = 64;
   private const long MAX_CALLS = 256;
-  private const long RELOCATION_IDENTITY_BYTES = 8192;
-  private const long RELOCATION_ROWS = 768;
+  private const long MAX_INSTRUCTIONS = 32768;
+  private const long RELOCATION_IDENTITY_BYTES = MAX_CALLS * IDENTITY_BYTES;
+  private const long RELOCATION_ROWS = 3 * MAX_CALLS;
+  private const long STAGING_BYTES = RELOCATION_ROWS * 8 + RELOCATION_IDENTITY_BYTES;
 
   /// Reports one complete inverse relocation product.
   public record GeneratedInverseRelocationPlan(long relocationCount, boolean valid) {}
 
-  private long inverseInstruction(
-    long relocation,
-    borrow mut words callableRows,
-    borrow mut words relocationRows,
-    borrow mut words relocationOwners
+  // Keep the terminal return last. The instruction before it becomes
+  // instruction zero. Check the count before subtracting either offset.
+  private long coordinate(
+    long callableCount,
+    borrow mut words callables,
+    long owner,
+    borrow mut words rows,
+    long row
   ) {
-    long owner = relocationOwners[relocation];
-    return callableRows[CALLABLE_INSTRUCTION_COUNT_ROW + owner] - 2 - relocationRows[relocation];
-  }
-
-  private long nextRelocation(
-    long relocationCount,
-    long priorOwner,
-    long priorInstruction,
-    borrow mut words callableRows,
-    borrow mut words relocationRows,
-    borrow mut words relocationOwners
-  ) {
-    long selected = relocationCount;
-    long selectedOwner = MAX_CALLABLES;
-    long selectedInstruction = 32768;
-    long relocation = 0;
-    while (relocation < relocationCount) limit MAX_CALLS {
-      long owner = relocationOwners[relocation];
-      long instruction = inverseInstruction(
-        relocation,
-        callableRows,
-        relocationRows,
-        relocationOwners
-      );
-      boolean afterPrior = priorOwner < owner;
-      if (owner == priorOwner) {
-        afterPrior = priorInstruction < instruction;
-      }
-
-      if (afterPrior) {
-        if (owner < selectedOwner) {
-          selected = relocation;
-          selectedOwner = owner;
-          selectedInstruction = instruction;
-        } else {
-          if (owner == selectedOwner) {
-            if (instruction < selectedInstruction) {
-              selected = relocation;
-              selectedInstruction = instruction;
-            }
-          }
-        }
-      }
-
-      relocation += 1;
+    if (owner < 0) {
+      return -1;
     }
 
-    return selected;
+    if (callableCount - 1 < owner) {
+      return -1;
+    }
+
+    if (rows[2 * MAX_CALLS + row] != owner) {
+      return -1;
+    }
+
+    long count = callables[CALLABLE_INSTRUCTION_COUNT_ROW + owner];
+    if (count < 2) {
+      return -1;
+    }
+
+    if (MAX_INSTRUCTIONS < count) {
+      return -1;
+    }
+
+    long instruction = rows[row];
+    if (instruction < 0) {
+      return -1;
+    }
+
+    if (count - 2 < instruction) {
+      return -1;
+    }
+
+    return owner * MAX_INSTRUCTIONS + count - 2 - instruction;
   }
 
-  /// Publishes inverse call coordinates while retaining exact targets and identities.
+  // Sort just the coordinates and source indices. Equal keys mean two
+  // relocations claim the same instruction, even if their targets agree.
+  private boolean orderCalls(
+    long callableCount,
+    borrow mut words callables,
+    long count,
+    borrow mut words rows,
+    borrow mut words owners,
+    borrow mut words staged
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_CALLS {
+      long key = coordinate(callableCount, callables, owners[row], rows, row);
+      if (key < 0) {
+        return false;
+      }
+
+      long index = row;
+      while (0 < index) limit MAX_CALLS {
+        long prior = staged[index - 1];
+        if (prior == key) {
+          return false;
+        }
+
+        if (prior < key) {
+          break;
+        }
+
+        set(staged, index, prior);
+        set(staged, MAX_CALLS + index, staged[MAX_CALLS + index - 1]);
+        index -= 1;
+      }
+
+      set(staged, index, key);
+      set(staged, MAX_CALLS + index, row);
+      row += 1;
+    }
+
+    return true;
+  }
+
+  // Once a row has its final rank the source index has served its purpose.
+  // Replace it with the target and split the key into the two output columns.
+  private void gather(
+    long count,
+    borrow mut words rows,
+    borrow byteview identities,
+    borrow mut words staged,
+    borrow mut bytes ordered
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_CALLS {
+      long source = staged[MAX_CALLS + row];
+      long key = staged[row];
+      set(staged, row, key % MAX_INSTRUCTIONS);
+      set(staged, MAX_CALLS + row, rows[MAX_CALLS + source]);
+      set(staged, 2 * MAX_CALLS + row, key / MAX_INSTRUCTIONS);
+
+      long offset = 0;
+      while (offset < IDENTITY_BYTES) limit IDENTITY_BYTES {
+        setByte(
+          ordered,
+          row * IDENTITY_BYTES + offset,
+          identities[source * IDENTITY_BYTES + offset]
+        );
+        offset += 1;
+      }
+
+      row += 1;
+    }
+  }
+
+  /// Publish inverse call coordinates with the original targets and identities.
   public GeneratedInverseRelocationPlan materializeGeneratedInverseRelocations(
     long callableCount,
     borrow mut words callableRows,
@@ -94,136 +154,41 @@ classical class GeneratedInverseRelocations {
     assert(bufferLength(inverseRelocationOwners) == MAX_CALLS);
     assert(bufferLength(inverseRelocationIdentities) == RELOCATION_IDENTITY_BYTES);
 
-    boolean valid = true;
-    long relocation = 0;
-    while (relocation < relocationCount) limit MAX_CALLS {
-      long owner = relocationOwners[relocation];
-      if (owner < 0) {
-        valid = false;
-      }
-
-      if (callableCount - 1 < owner) {
-        valid = false;
-      }
-
-      if (valid) {
-        if (relocationRows[512 + relocation] != owner) {
-          valid = false;
-        }
-
-        long instructionCount = callableRows[CALLABLE_INSTRUCTION_COUNT_ROW + owner];
-        long instruction = relocationRows[relocation];
-        if (instruction < 0) {
-          valid = false;
-        }
-
-        if (instructionCount - 2 < instruction) {
-          valid = false;
-        }
-
-        long prior = 0;
-        while (prior < relocation) limit MAX_CALLS {
-          if (relocationOwners[prior] == owner) {
-            if (relocationRows[prior] == instruction) {
-              valid = false;
-            }
-          }
-
-          prior += 1;
-        }
-      }
-
-      relocation += 1;
-    }
-
-    if (valid == false) {
-      return new GeneratedInverseRelocationPlan(0, false);
-    }
-
-    region staging = new region(/* bytes= */ 18432, /* allocations= */ 3);
-    words stagedRows = allocate(staging, RELOCATION_ROWS);
-    words stagedOwners = allocate(staging, MAX_CALLS);
-    bytes stagedIdentities = allocateBytes(staging, RELOCATION_IDENTITY_BYTES);
-    long priorOwner = -1;
-    long priorInstruction = -1;
+    region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 2);
+    words staged = allocate(staging, RELOCATION_ROWS);
+    boolean valid = orderCalls(
+      callableCount,
+      callableRows,
+      relocationCount,
+      relocationRows,
+      relocationOwners,
+      staged
+    );
     long published = 0;
-    while (published < relocationCount) limit MAX_CALLS {
-      long selected = nextRelocation(
-        relocationCount,
-        priorOwner,
-        priorInstruction,
-        callableRows,
-        relocationRows,
-        relocationOwners
-      );
-      if (selected == relocationCount) {
-        valid = false;
-        published = relocationCount;
-      } else {
-        long selectedOwner = relocationOwners[selected];
-        long selectedInstruction = inverseInstruction(
-          selected,
-          callableRows,
-          relocationRows,
-          relocationOwners
-        );
-        set(stagedRows, published, selectedInstruction);
-        set(stagedRows, 256 + published, relocationRows[256 + selected]);
-        set(stagedRows, 512 + published, selectedOwner);
-        set(stagedOwners, published, selectedOwner);
-        long identityByte = 0;
-        while (identityByte < IDENTITY_BYTES) limit IDENTITY_BYTES {
-          setByte(
-            stagedIdentities,
-            published * IDENTITY_BYTES + identityByte,
-            relocationIdentities[selected * IDENTITY_BYTES + identityByte]
-          );
-          identityByte += 1;
-        }
+    if (valid) {
+      bytes ordered = allocateBytes(staging, RELOCATION_IDENTITY_BYTES);
+      gather(relocationCount, relocationRows, relocationIdentities, staged, ordered);
 
-        priorOwner = selectedOwner;
-        priorInstruction = selectedInstruction;
+      while (published < relocationCount) limit MAX_CALLS {
+        long owner = staged[2 * MAX_CALLS + published];
+        set(inverseRelocationRows, published, staged[published]);
+        set(inverseRelocationRows, MAX_CALLS + published, staged[MAX_CALLS + published]);
+        set(inverseRelocationRows, 2 * MAX_CALLS + published, owner);
+        set(inverseRelocationOwners, published, owner);
         published += 1;
       }
+
+      long offset = 0;
+      while (offset < published * IDENTITY_BYTES) limit RELOCATION_IDENTITY_BYTES {
+        setByte(inverseRelocationIdentities, offset, ordered[offset]);
+        offset += 1;
+      }
+
+      drop(ordered);
     }
 
-    if (valid) {
-      long column = 0;
-      while (column < 3) limit 3 {
-        long relocationRow = 0;
-        while (relocationRow < relocationCount) limit MAX_CALLS {
-          set(
-            inverseRelocationRows,
-            column * MAX_CALLS + relocationRow,
-            stagedRows[column * MAX_CALLS + relocationRow]
-          );
-          relocationRow += 1;
-        }
-
-        column += 1;
-      }
-
-      long ownerRow = 0;
-      while (ownerRow < relocationCount) limit MAX_CALLS {
-        set(inverseRelocationOwners, ownerRow, stagedOwners[ownerRow]);
-        ownerRow += 1;
-      }
-
-      long identityOffset = 0;
-      while (identityOffset < relocationCount * IDENTITY_BYTES) limit RELOCATION_IDENTITY_BYTES {
-        setByte(inverseRelocationIdentities, identityOffset, stagedIdentities[identityOffset]);
-        identityOffset += 1;
-      }
-    }
-
-    drop(stagedIdentities);
-    drop(stagedOwners);
-    drop(stagedRows);
+    drop(staged);
     drop(staging);
-    if (valid == false) {
-      return new GeneratedInverseRelocationPlan(0, false);
-    }
-
-    return new GeneratedInverseRelocationPlan(relocationCount, true);
+    return new GeneratedInverseRelocationPlan(published, valid);
   }
 }
