@@ -8,13 +8,12 @@ import wheeler.compiler.closure.callable_type_products;
 import wheeler.compiler.closure.module_callables;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.compiler_program_limits;
-import wheeler.crypto.sha256;
 
 classical class CallableInputs {
   private const long MAX_PARAMETERS = 16384;
   private const long SCRATCH_BYTES = 8 * (
     512 + 3072 + 8 * MAX_CLOSURE_FUNCTIONS + 2 * MAX_PARAMETERS
-  ) + 32;
+  );
 
   /// The scalar names for each subsequent module start after the callable names.
   public record CallableInputsPlan(long count, long nameBytes) {}
@@ -57,7 +56,8 @@ classical class CallableInputs {
   /// Keeps source ranges private until every signature has a type and identity.
   public CallableInputsPlan indexExecutableCallables(
     borrow byteview archive,
-    borrow byteview manifest,
+    borrow byteview packages,
+    long localModules,
     CountedClosurePlan plan,
     borrow mut words identityStarts,
     borrow mut words targets,
@@ -87,7 +87,7 @@ classical class CallableInputs {
     borrow mut words slots,
     borrow mut words functions
   ) {
-    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 11);
+    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 10);
     words imports = allocate(scratch, /* length= */ 512);
     words edges = allocate(scratch, /* length= */ 3072);
     words sourceNames = allocate(scratch, MAX_CLOSURE_FUNCTIONS);
@@ -156,15 +156,13 @@ classical class CallableInputs {
     );
     assert(types.validCount == count);
 
-    bytes packageId = allocateBytes(scratch, /* length= */ 32);
-    region hash = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256(archive, packageId, hash);
-    drop(hash);
+    // Both WPK and graph ranges address the same immutable input.
     assert(
       publishCallableIdentities(
         archive,
-        manifest,
+        archive,
         plan.moduleCount,
+        localModules,
         count,
         identityStarts,
         owners,
@@ -179,11 +177,10 @@ classical class CallableInputs {
         parameterStarts,
         parameterLengths,
         modes,
-        packageId,
+        packages,
         identities
       )
     );
-    drop(packageId);
     drop(parameterLengths);
     drop(parameterStarts);
     drop(resultLengths);

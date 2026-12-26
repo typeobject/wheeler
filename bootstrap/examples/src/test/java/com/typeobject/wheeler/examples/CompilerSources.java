@@ -176,35 +176,40 @@ public final class CompilerSources {
 
   /** Derives the rooted module evidence for the physical bounded compiler closure. */
   static BootstrapModuleManifest bootstrapModuleManifest() throws Exception {
-    MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-    Map<String, SourceModuleInspection.Header> headers = new LinkedHashMap<>();
     Map<String, byte[]> sources = new LinkedHashMap<>();
     for (String logicalPath : minimalPaths()) {
-      byte[] source = read(logicalPath).getBytes(StandardCharsets.UTF_8);
-      SourceModuleInspection.Header header = SourceModuleInspection.inspect(source);
-      headers.put(logicalPath, header);
-      sources.put(logicalPath, source);
+      sources.put(SOURCE_PREFIX + logicalPath, Files.readAllBytes(path(logicalPath)));
     }
+
+    return moduleManifest("wheeler.compiler.main", sources);
+  }
+
+  /** Derives each package graph from its own physical sources and headers. */
+  static BootstrapModuleManifest moduleManifest(String root, Map<String, byte[]> sources)
+      throws Exception {
+    MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+    Map<String, SourceModuleInspection.Header> headers = new LinkedHashMap<>();
+    sources.forEach((path, source) -> headers.put(path, SourceModuleInspection.inspect(source)));
 
     TreeSet<String> localNames = new TreeSet<>();
     headers.values().forEach(header -> localNames.add(header.name()));
     TreeSet<String> externals = new TreeSet<>();
     List<Module> modules = new ArrayList<>();
-    for (String logicalPath : minimalPaths()) {
+    for (String logicalPath : headers.keySet()) {
       SourceModuleInspection.Header header = headers.get(logicalPath);
       header.imports().stream()
           .filter(imported -> !localNames.contains(imported))
           .forEach(externals::add);
       modules.add(new Module(
           header.name(),
-          "src/main/wheeler/" + logicalPath,
+          logicalPath,
           HexFormat.of().formatHex(sha256.digest(sources.get(logicalPath))),
           header.imports()));
     }
     modules.sort(Comparator.comparing(Module::name));
     return new BootstrapModuleManifest(
         "bootstrap-1",
-        "wheeler.compiler.main",
+        root,
         List.copyOf(externals),
         modules);
   }

@@ -5,7 +5,9 @@ module wheeler.compiler.closure.compiler_execution;
 import wheeler.compiler.artifact_directory;
 import wheeler.compiler.closure.compiler_inputs;
 import wheeler.compiler.closure.executable_compiler;
+import wheeler.compiler.closure.locked_packages;
 import wheeler.compiler.closure.module_symbols;
+import wheeler.compiler.closure.package_frames;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.compiler_core;
 import wheeler.compiler.constant_product_schema;
@@ -15,7 +17,8 @@ classical class CompilerExecution {
   private const long MAX_SOURCE_BYTES = 32768;
   private const long MAX_MODULES = 512;
   private const long MAX_IMPORTS = 3072;
-  private const long PLAN_BYTES = (7 * MAX_MODULES + 2 * MAX_IMPORTS) * 8;
+  private const long PLAN_BYTES = (7 * MAX_MODULES + 2 * MAX_IMPORTS + 2 * INPUT_NAME_ROWS) * 8
+    + 64;
   private const long SYMBOL_BYTES = (7 * MAX_MODULES + MAX_IMPORTS + 8 * MAX_CONSTANT_PRODUCTS) * 8;
 
   private CoreCompilation compileSourceRange(
@@ -46,7 +49,8 @@ classical class CompilerExecution {
 
   private CoreCompilation compileModules(
     borrow byteview archive,
-    borrow byteview manifest,
+    borrow byteview packages,
+    long localModules,
     CountedClosurePlan plan,
     borrow mut words identityStarts,
     borrow mut words targets,
@@ -116,7 +120,8 @@ classical class CompilerExecution {
     // when its dependencies export only constants or it has no imports.
     long length = compileExecutableArchive(
       archive,
-      manifest,
+      packages,
+      localModules,
       plan,
       identityStarts,
       targets,
@@ -163,47 +168,11 @@ classical class CompilerExecution {
     return result;
   }
 
-  private CoreCompilation compilePlan(
-    borrow byteview archive,
-    borrow byteview manifest,
-    CountedClosurePlan plan,
-    borrow mut words identityStarts,
-    borrow mut words targets,
-    borrow mut words starts,
-    borrow mut words lengths,
-    borrow mut words firstImports,
-    borrow mut words directCounts,
-    borrow mut words ranks,
-    borrow mut words order,
-    borrow mut words executable,
-    borrow mut bytes output
-  ) {
-    long root = plan.rootModule;
-    assert(plan.externalCount == 0);
-    assert(executable[root] == 1);
-
-    return compileModules(
-      archive,
-      manifest,
-      plan,
-      identityStarts,
-      targets,
-      firstImports,
-      directCounts,
-      ranks,
-      order,
-      starts,
-      lengths,
-      output
-    );
-  }
-
-  private CoreCompilation compileArchive(
-    borrow byteview archive,
-    borrow byteview manifest,
-    borrow mut bytes output
-  ) {
-    region arena = new region(/* bytes= */ PLAN_BYTES, /* allocations= */ 9);
+  private CoreCompilation compileArchive(borrow byteview input, borrow mut bytes output) {
+    CompilerPackages frame = compilerPackages(input);
+    region arena = new region(/* bytes= */ PLAN_BYTES, /* allocations= */ 12);
+    words names = allocate(arena, INPUT_NAME_ROWS);
+    words sizes = allocate(arena, INPUT_NAME_ROWS);
     words identities = allocate(arena, MAX_MODULES);
     words targets = allocate(arena, MAX_IMPORTS);
     words starts = allocate(arena, MAX_MODULES);
@@ -213,9 +182,11 @@ classical class CompilerExecution {
     words ranks = allocate(arena, MAX_IMPORTS);
     words order = allocate(arena, MAX_MODULES);
     words executable = allocate(arena, MAX_MODULES);
-    CompilerInputResult inputs = openCompilerInputs(
-      archive,
-      manifest,
+    CompilerInputPlan tool = openFramedPackage(
+      input,
+      frame.tool,
+      names,
+      sizes,
       identities,
       targets,
       starts,
@@ -227,33 +198,53 @@ classical class CompilerExecution {
       executable
     );
 
-    CoreCompilation compiled = new CoreCompilation(0, 0);
-    match (inputs) {
-      case CompilerInputResult.Value(CompilerInputPlan plan) {
-        compiled = compilePlan(
-          archive,
-          manifest,
-          plan.closure,
-          identities,
-          targets,
-          starts,
-          lengths,
-          firstImports,
-          directCounts,
-          ranks,
-          order,
-          executable,
-          output
-        );
-      }
-      case CompilerInputResult.Error(long offset) {
-        // Failure offsets are nonnegative. Trap before the caller can
-        // mistake an invalid package for an empty compilation.
-        assert(offset < 0);
-      }
+    assert(executable[tool.closure.rootModule] == 1);
+    drop(executable);
+
+    // Freeze the two package identities before resolving external edges.
+    // Source ranges still address separate WPK windows in the same loan.
+    long bytesUsed = 32;
+    if (0 < frame.library.length) {
+      bytesUsed = 64;
     }
 
-    drop(executable);
+    bytes packages = allocateBytes(arena, bytesUsed);
+    packageIdentities(input, frame, packages);
+    CountedClosurePlan plan = bindLockedPackage(
+      input,
+      frame.library,
+      tool,
+      names,
+      sizes,
+      identities,
+      targets,
+      starts,
+      lengths,
+      firstImports,
+      directCounts,
+      ranks,
+      order
+    );
+    drop(sizes);
+    drop(names);
+
+    CoreCompilation compiled = compileModules(
+      input,
+      packages,
+      tool.closure.moduleCount,
+      plan,
+      identities,
+      targets,
+      firstImports,
+      directCounts,
+      ranks,
+      order,
+      starts,
+      lengths,
+      output
+    );
+
+    drop(packages);
     drop(order);
     drop(ranks);
     drop(directCounts);
@@ -274,16 +265,6 @@ classical class CompilerExecution {
       return compileSourceRange(source, 4, bufferLength(source) - 4, output);
     }
 
-    CompilerInputFrame frame = compilerInputFrame(source);
-    region input = new region(/* bytes= */ COMPILER_INPUT_BYTES, /* allocations= */ 2);
-    bytes archive = allocateBytes(input, frame.archiveLength);
-    bytes manifest = allocateBytes(input, frame.manifestLength);
-    copyCompilerInputs(source, archive, manifest);
-
-    CoreCompilation compiled = compileArchive(archive, manifest, output);
-    drop(manifest);
-    drop(archive);
-    drop(input);
-    return compiled;
+    return compileArchive(source, output);
   }
 }

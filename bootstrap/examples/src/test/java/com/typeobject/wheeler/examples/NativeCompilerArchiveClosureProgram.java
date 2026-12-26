@@ -401,6 +401,7 @@ final class NativeCompilerArchiveClosureProgram {
                   archive,
                   manifest,
                   closure.moduleCount,
+                  closure.moduleCount,
                   callables.callableCount,
                   identityStarts,
                   callableOwners,
@@ -437,6 +438,7 @@ final class NativeCompilerArchiveClosureProgram {
                     boolean invalidCallableIdentity = publishCallableIdentities(
                       archive,
                       manifest,
+                      closure.moduleCount,
                       closure.moduleCount,
                       callables.callableCount,
                       identityStarts,

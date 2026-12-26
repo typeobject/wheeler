@@ -687,7 +687,7 @@ final class NativeCompilerBinaryInputExampleTest {
     }
   }
 
-  private static void assertRejected(Program compiler, byte[] input, int capacity) {
+  static void assertRejected(Program compiler, byte[] input, int capacity) {
     var machine = VirtualMachine.withBinaryInput(compiler, input, capacity);
     assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(machine));
     assertEquals(0, machine.global("verification"));
@@ -696,7 +696,7 @@ final class NativeCompilerBinaryInputExampleTest {
     assertArrayEquals(new byte[capacity], machine.hostOutput());
   }
 
-  private static Program serializedCompiler() throws Exception {
+  static Program serializedCompiler() throws Exception {
     var bytes = new BytecodeWriter().write(CompilerSources.minimalCompilerProgram());
     return new BytecodeReader().read(bytes);
   }
@@ -704,6 +704,10 @@ final class NativeCompilerBinaryInputExampleTest {
   private static Program compile(Fixture fixture) throws Exception {
     byte[] expected = fixture.referenceArtifact();
     byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+    return compile(expected, input, fixture.manifest().root());
+  }
+
+  static Program compile(byte[] expected, byte[] input, String root) throws Exception {
     var machine = VirtualMachine.withBinaryInput(serializedCompiler(), input, expected.length);
     CompilerMachineRunner.runWithoutRewindHistory(machine);
 
@@ -715,7 +719,7 @@ final class NativeCompilerBinaryInputExampleTest {
     assertArrayEquals(expected, machine.hostOutput());
 
     var executable = new BytecodeReader().read(machine.hostOutput());
-    assertEquals(fixture.manifest().root() + "::main",
+    assertEquals(root + "::main",
         executable.function(executable.entryFunctionId()).name());
     return executable;
   }

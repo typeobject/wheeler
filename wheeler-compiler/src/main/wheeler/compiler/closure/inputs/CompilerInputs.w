@@ -11,8 +11,10 @@ import wheeler.compiler.closure.plan;
 import wheeler.core.encoding.binary;
 
 classical class CompilerInputs {
-  private const long MAX_ARCHIVE_BYTES = 16777216;
-  private const long MAX_MANIFEST_BYTES = 262144;
+  /// Each WPK must fit the archive index, including the file checksum.
+  public const long MAX_ARCHIVE_BYTES = 16777216;
+  /// Each graph must fit the parser's input window.
+  public const long MAX_MANIFEST_BYTES = 262144;
   private const long MAX_ARCHIVE_ENTRIES = 1024;
   private const long MAX_MODULES = 512;
   private const long MAX_EXTERNALS = 64;
@@ -24,15 +26,28 @@ classical class CompilerInputs {
   /// Holds the archive and manifest after the host length word is removed.
   public const long COMPILER_INPUT_BYTES = MAX_ARCHIVE_BYTES + MAX_MANIFEST_BYTES;
 
+  /// Each name has a start and length. External names follow local names.
+  public const long INPUT_NAME_ROWS = MAX_MODULES + MAX_EXTERNALS;
+
   /// Holds the two payload sizes after checking the complete binary input.
   public record CompilerInputFrame(long archiveLength, long manifestLength) {}
+
+  /// The selector and graph refer to distinct windows in one host input.
+  public record PackageWindow(
+    long start,
+    long length,
+    long graphStart,
+    long graphLength,
+    boolean library
+  ) {}
 
   /// Keeps the selected package target and root entry alongside the closure.
   public record CompilerInputPlan(
     CountedClosurePlan closure,
     long archiveEntryCount,
     long rootEntry,
-    long compilerTarget
+    long compilerTarget,
+    PackageRelease release
   ) {}
 
   /// Reports the failing archive offset when package or target validation fails.
@@ -79,6 +94,7 @@ classical class CompilerInputs {
   }
 
   private CompilerInputResult bindInputs(
+    boolean library,
     borrow byteview archive,
     ArchiveSourceIndex index,
     borrow byteview manifest,
@@ -105,9 +121,12 @@ classical class CompilerInputs {
     borrow mut words executable,
     BootstrapModuleManifestPlan graph
   ) {
-    CompilerToolTargetResult selected = validateCompilerToolTarget(
+    PackageSelection selected = validatePackageTarget(
+      library,
       archive,
       index,
+      pathStarts,
+      pathLengths,
       manifest,
       graph,
       moduleStarts,
@@ -116,11 +135,13 @@ classical class CompilerInputs {
       sourceLengths
     );
     long target = -1;
+    PackageRelease release = new PackageRelease(0, 0, 0, 0);
     match (selected) {
-      case CompilerToolTargetResult.Value(CompilerToolTarget tool) {
-        target = tool.target;
+      case PackageSelection.Value(long ordinal, PackageRelease selectedRelease) {
+        target = ordinal;
+        release = selectedRelease;
       }
-      case CompilerToolTargetResult.Error(long offset) {
+      case PackageSelection.Error(long offset) {
         return new CompilerInputResult.Error(offset);
       }
     }
@@ -172,14 +193,47 @@ classical class CompilerInputs {
       closure,
       joined.archiveEntryCount,
       entries[joined.rootModule],
-      target
+      target,
+      release
     );
     return new CompilerInputResult.Value(result);
   }
 
-  /// Opens the complete compiler closure before any source product can escape.
-  /// Callers keep the columns private and consume them only on success.
-  public CompilerInputResult openCompilerInputs(
+  // Once the temporary graph copy is gone, identities and names must still
+  // refer to the same bytes in the input. Leave the archive offsets alone.
+  private void recordNames(
+    BootstrapModuleManifestPlan graph,
+    long base,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words externalStarts,
+    borrow mut words externalLengths,
+    borrow mut words identities,
+    borrow mut words names,
+    borrow mut words sizes
+  ) {
+    long row = 0;
+    while (row < graph.moduleCount) limit MAX_MODULES {
+      set(identities, row, base + identities[row]);
+      set(names, row, base + moduleStarts[row]);
+      set(sizes, row, moduleLengths[row]);
+      row += 1;
+    }
+
+    row = 0;
+    while (row < graph.externalCount) limit MAX_EXTERNALS {
+      set(names, MAX_MODULES + row, base + externalStarts[row]);
+      set(sizes, MAX_MODULES + row, externalLengths[row]);
+      row += 1;
+    }
+  }
+
+  /// The parser borrows one exact graph. The archive stays in the host loan.
+  /// All columns are private scratch until both headers and digests agree.
+  public CompilerInputResult openPackageWindow(
+    PackageWindow window,
+    borrow mut words names,
+    borrow mut words sizes,
     borrow byteview archive,
     borrow byteview manifest,
     borrow mut words identityStarts,
@@ -192,6 +246,14 @@ classical class CompilerInputs {
     borrow mut words order,
     borrow mut words executable
   ) {
+    requireMetadata(bufferLength(names) == INPUT_NAME_ROWS);
+    requireMetadata(bufferLength(sizes) == INPUT_NAME_ROWS);
+    requireMetadata(bufferLength(manifest) == window.graphLength);
+    requireMetadata(-1 < window.graphStart);
+    if (0 < window.graphStart) {
+      requireMetadata(window.graphStart < bufferLength(archive) - window.graphLength + 1);
+    }
+
     region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 15);
     words pathStarts = allocate(scratch, MAX_ARCHIVE_ENTRIES);
     words pathLengths = allocate(scratch, MAX_ARCHIVE_ENTRIES);
@@ -209,8 +271,10 @@ classical class CompilerInputs {
     words entries = allocate(scratch, MAX_MODULES);
     bytes expected = allocateBytes(scratch, 256);
 
-    ArchiveSourceIndexResult indexed = indexArchiveSources(
+    ArchiveSourceIndexResult indexed = indexArchiveWindow(
       archive,
+      window.start,
+      window.length,
       pathStarts,
       pathLengths,
       dataStarts,
@@ -236,6 +300,7 @@ classical class CompilerInputs {
           order
         );
         result = bindInputs(
+          window.library,
           archive,
           index,
           manifest,
@@ -262,6 +327,17 @@ classical class CompilerInputs {
           executable,
           graph
         );
+        recordNames(
+          graph,
+          window.graphStart,
+          moduleStarts,
+          moduleLengths,
+          externalStarts,
+          externalLengths,
+          identityStarts,
+          names,
+          sizes
+        );
       }
       case ArchiveSourceIndexResult.Error(long offset) {
         result = new CompilerInputResult.Error(offset);
@@ -283,6 +359,53 @@ classical class CompilerInputs {
     drop(dataStarts);
     drop(pathLengths);
     drop(pathStarts);
+    drop(scratch);
+    return result;
+  }
+
+  /// Separate WPK and graph loans each start at zero for metadata clients.
+  public CompilerInputResult openCompilerInputs(
+    borrow byteview archive,
+    borrow byteview manifest,
+    borrow mut words identityStarts,
+    borrow mut words edgeTargets,
+    borrow mut words archiveStarts,
+    borrow mut words archiveLengths,
+    borrow mut words firstImports,
+    borrow mut words directCounts,
+    borrow mut words ranks,
+    borrow mut words order,
+    borrow mut words executable
+  ) {
+    region scratch = new region(/* bytes= */ 9216, /* allocations= */ 2);
+    words names = allocate(scratch, INPUT_NAME_ROWS);
+    words sizes = allocate(scratch, INPUT_NAME_ROWS);
+    PackageWindow window = new PackageWindow(
+      0,
+      bufferLength(archive),
+      0,
+      bufferLength(manifest),
+      false
+    );
+    CompilerInputResult result = openPackageWindow(
+      window,
+      names,
+      sizes,
+      archive,
+      manifest,
+      identityStarts,
+      edgeTargets,
+      archiveStarts,
+      archiveLengths,
+      firstImports,
+      directCounts,
+      ranks,
+      order,
+      executable
+    );
+
+    drop(sizes);
+    drop(names);
     drop(scratch);
     return result;
   }

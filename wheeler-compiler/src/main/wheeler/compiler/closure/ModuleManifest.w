@@ -15,6 +15,9 @@ classical class BootstrapModuleManifestParser {
   private const long GRAPH_ARENA_BYTES = 12288;
   private const long VISIT_LIMIT = MAX_LOCAL_MODULES + MAX_IMPORTS;
 
+  /// The schema and opening quote precede the first profile byte.
+  public const long MODULE_PROFILE_START = 20;
+
   /// Counts and locates one completely validated bootstrap module closure.
   public record BootstrapModuleManifestPlan(
     long moduleCount,
@@ -125,7 +128,9 @@ classical class BootstrapModuleManifestParser {
     return cursor;
   }
 
-  private long listedIndex(
+  /// Both the manifest binder and package join search sorted module names.
+  /// All ranges in one search must address the same immutable loan.
+  public long listedIndex(
     borrow byteview source,
     borrow mut words starts,
     borrow mut words lengths,
@@ -163,7 +168,7 @@ classical class BootstrapModuleManifestParser {
     setByte(expected, 9, 10);
     writeAscii(expected, 10, "profile: ");
     setByte(expected, 19, 34);
-    long start = consumeMetadata(source, 0, expected, 20);
+    long start = consumeMetadata(source, 0, expected, MODULE_PROFILE_START);
     long cursor = start;
     while (source[cursor] != 34) limit 128 {
       requireMetadata(profileByte(source[cursor], cursor != start, false));
@@ -411,7 +416,9 @@ classical class BootstrapModuleManifestParser {
     }
   }
 
-  private void validateGraph(
+  /// Walk an owner-ordered graph after all names bind. The package linker
+  /// repeats this walk after replacing external edges with library rows.
+  public void orderBootstrapModules(
     BootstrapModuleManifestPlan plan,
     borrow mut words edgeOwners,
     borrow mut words edgeTargets,
@@ -563,7 +570,7 @@ classical class BootstrapModuleManifestParser {
       edgeLengths,
       edgeTargets
     );
-    validateGraph(plan, edgeOwners, edgeTargets, leafFirstOrder);
+    orderBootstrapModules(plan, edgeOwners, edgeTargets, leafFirstOrder);
     return plan;
   }
 }
