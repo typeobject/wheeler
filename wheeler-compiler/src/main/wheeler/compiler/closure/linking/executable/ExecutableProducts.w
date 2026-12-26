@@ -10,12 +10,12 @@ import wheeler.compiler.closure.compiled_global_products;
 import wheeler.compiler.closure.compiled_proof_products;
 import wheeler.compiler.closure.compiled_string_products;
 import wheeler.compiler.closure.counted_function_products;
+import wheeler.compiler.closure.executable_layouts;
 import wheeler.compiler.closure.imported_callable_stubs;
 import wheeler.compiler.closure.linked_container;
 import wheeler.compiler.closure.linked_instruction_code;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.compiler_program_limits;
-import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.type_codes;
 import wheeler.core.encoding.binary;
 
@@ -25,7 +25,7 @@ classical class ExecutableProducts {
   private const long MODULE_BYTES = 32768;
   private const long DECODE_BYTES = (640 + 24576) * 8;
   private const long RANK_BYTES = MAX_STRINGS * 8;
-  private const long EMPTY_LAYOUT_BYTES = (512 + 36864 + 32768 + 65536 + 4096) * 8;
+  private const long LAYOUT_BYTES = (512 + 36864 + 32768 + 65536 + 4096) * 8;
 
   /// A module contributes only its own functions. A library entry or a
   /// verifier stub at the end of its artifact never occupies a final ID.
@@ -176,10 +176,6 @@ classical class ExecutableProducts {
     borrow mut words lengths,
     borrow mut bytes names
   ) {
-    assert(-1 < moduleStart);
-    assert(0 < moduleLength);
-    assert(moduleLength < MAX_QUALIFIED_NAME_BYTES + 1);
-    assert(moduleLength < bufferLength(archive) - moduleStart + 1);
     assert(end - first < MAX_STRINGS - before.count + 1);
 
     long row = before.count;
@@ -189,30 +185,18 @@ classical class ExecutableProducts {
       long local = proofs[PROOF_NAME_ROW + proof];
       assert(-1 < local);
       assert(local < before.count);
-      long start = starts[local];
-      long size = lengths[local];
-      assert(size < MAX_QUALIFIED_NAME_BYTES + 1);
-      long width = moduleLength + 2 + size;
-      assert(width < MAX_NAME_BYTES - cursor + 1);
-
-      long offset = 0;
-      while (offset < moduleLength) limit MAX_QUALIFIED_NAME_BYTES {
-        setByte(names, cursor + offset, archive[moduleStart + offset]);
-        offset += 1;
-      }
-
-      setByte(names, cursor + moduleLength, 58);
-      setByte(names, cursor + moduleLength + 1, 58);
-      offset = 0;
-      while (offset < size) limit MAX_QUALIFIED_NAME_BYTES {
-        setByte(names, cursor + moduleLength + 2 + offset, names[start + offset]);
-        offset += 1;
-      }
-
-      set(starts, row, cursor);
-      set(lengths, row, width);
+      cursor = qualifyExecutableName(
+        archive,
+        moduleStart,
+        moduleLength,
+        local,
+        row,
+        cursor,
+        starts,
+        lengths,
+        names
+      );
       set(proofs, PROOF_NAME_ROW + proof, row);
-      cursor += width;
       row += 1;
       proof += 1;
     }
@@ -344,10 +328,18 @@ classical class ExecutableProducts {
     );
   }
 
-  // Primitive modules have empty layout tables. Allocate these only after
-  // releasing the front end, then let the common emitter own section order.
+  // The layout tables replace the released callable index. Read the
+  // original declarations even for modules without compiled bodies.
   private CanonicalProductSections executableSections(
     ExecutableWindow window,
+    borrow byteview archive,
+    long moduleCount,
+    borrow mut words order,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words nominals,
     long root,
     borrow mut words first,
     borrow mut words counts,
@@ -357,7 +349,7 @@ classical class ExecutableProducts {
     borrow byteview code,
     borrow mut words starts,
     borrow mut words lengths,
-    borrow byteview names,
+    borrow mut bytes names,
     borrow mut words globals,
     borrow mut words proofs,
     borrow mut words sectionTypes,
@@ -365,12 +357,32 @@ classical class ExecutableProducts {
     borrow mut words sectionLengths,
     borrow mut bytes sections
   ) {
-    region layout = new region(/* bytes= */ EMPTY_LAYOUT_BYTES, /* allocations= */ 5);
+    region layout = new region(/* bytes= */ LAYOUT_BYTES, /* allocations= */ 5);
     words bases = allocate(layout, /* length= */ 512);
     words aggregates = allocate(layout, /* length= */ 36864);
     words cases = allocate(layout, /* length= */ 32768);
     words members = allocate(layout, /* length= */ 65536);
     words descriptors = allocate(layout, /* length= */ 4096);
+    ExecutableLayoutPlan linked = linkExecutableLayouts(
+      archive,
+      moduleCount,
+      order,
+      sourceStarts,
+      sourceLengths,
+      moduleStarts,
+      moduleLengths,
+      nominals,
+      window.nameBytes,
+      window.strings,
+      starts,
+      lengths,
+      names,
+      bases,
+      aggregates,
+      cases,
+      members,
+      descriptors
+    );
 
     region ids = new region(/* bytes= */ 163840, /* allocations= */ 2);
     words finalStrings = allocate(ids, MAX_STRINGS);
@@ -381,8 +393,8 @@ classical class ExecutableProducts {
       window.rootBase,
       window.rootStrings,
       names,
-      window.nameBytes,
-      window.strings,
+      linked.nameBytes,
+      linked.strings,
       starts,
       lengths,
       finalStrings,
@@ -390,8 +402,8 @@ classical class ExecutableProducts {
       counts,
       window.globals,
       globals,
-      /* aggregateCount= */ 0,
-      /* caseCount= */ 0,
+      linked.aggregates,
+      linked.cases,
       bases,
       aggregates,
       cases,
@@ -428,6 +440,14 @@ classical class ExecutableProducts {
   /// Only a complete closure can reach the semantic publisher.
   public long publishExecutableProducts(
     ExecutableWindow window,
+    borrow byteview archive,
+    long moduleCount,
+    borrow mut words order,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words nominals,
     long root,
     borrow mut words first,
     borrow mut words counts,
@@ -437,7 +457,7 @@ classical class ExecutableProducts {
     borrow byteview code,
     borrow mut words starts,
     borrow mut words lengths,
-    borrow byteview names,
+    borrow mut bytes names,
     borrow mut words globals,
     borrow mut words proofs,
     borrow mut bytes output
@@ -453,6 +473,14 @@ classical class ExecutableProducts {
     bytes sections = allocateBytes(staging, bufferLength(output));
     CanonicalProductSections emitted = executableSections(
       window,
+      archive,
+      moduleCount,
+      order,
+      sourceStarts,
+      sourceLengths,
+      moduleStarts,
+      moduleLengths,
+      nominals,
       root,
       first,
       counts,

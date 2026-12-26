@@ -221,14 +221,14 @@ final class NativeSourceCallableStagingExampleTest {
     int modules = 2;
     int slotBuffers = 5;
     int tokenBuffers = TOKEN_COLUMNS.size();
-    int indexBuffers = 4 + PARAMETER_COLUMNS.size();
+    int indexBuffers = 5 + PARAMETER_COLUMNS.size();
     int workBuffers = 3;
     int callableBuffers = CALLABLE_COLUMNS.size();
     assertEquals(slotBuffers + indexBuffers + workBuffers + callableBuffers + tokenBuffers + modules,
         after.buffers().size() - before.buffers().size());
     assertEquals(5 + modules, after.regions().size() - before.regions().size());
 
-    long indexWords = MODULES * 3L + 3072 + PARAMETERS * (long) PARAMETER_COLUMNS.size();
+    long indexWords = MODULES * 4L + 3072 + PARAMETERS * (long) PARAMETER_COLUMNS.size();
     assertArena(after, indexWords, indexBuffers);
     assertArena(after, MODULES + 3L, workBuffers);
     assertArena(after, (long) CALLABLES * callableBuffers, callableBuffers);
@@ -238,7 +238,8 @@ final class NativeSourceCallableStagingExampleTest {
         List.of(0, 1, 1), before, after);
     Map<String, List<Long>> moduleProducts = Map.of(
         "moduleFirstCallables", List.of(0L, 1L), "moduleCallableCounts", List.of(1L, 2L),
-        "moduleImportedCallableCounts", List.of(0L, 1L), "edgeCallableCounts", List.of(1L));
+        "moduleImportedCallableCounts", List.of(0L, 1L), "edgeCallableCounts", List.of(1L),
+        "moduleNominalCounts", List.of(0L, 1L));
     List<String> columns = closureColumns();
     for (int column = CALLABLE_COLUMNS.size() + PARAMETER_COLUMNS.size(); column < columns.size(); column++) {
       var expected = new ArrayList<>(before.buffers().get(column + 1).elements());
@@ -480,6 +481,7 @@ final class NativeSourceCallableStagingExampleTest {
     var columns = new ArrayList<>(CALLABLE_COLUMNS);
     columns.addAll(PARAMETER_COLUMNS);
     columns.addAll(List.of("moduleFirstCallables", "moduleCallableCounts", "moduleImportedCallableCounts",
+        "moduleNominalCounts",
         "edgeCallableCounts", "sourceStarts", "sourceLengths", "firstImports", "directImportCounts",
         "leafFirstOrder", "edgeTargets"));
     return columns;
@@ -511,7 +513,7 @@ final class NativeSourceCallableStagingExampleTest {
           private const long EDGES = 3072;
           private const long CALLABLE_COLUMNS = 14;
           private const long PARAMETER_COLUMNS = 3;
-          private const long MODULE_COLUMNS = 3 + 5;
+          private const long MODULE_COLUMNS = 4 + 5;
           private const long EDGE_COLUMNS = 1 + 1;
           private const long WORD_BYTES = 8;
           private const long ARENA_BYTES = (CALLABLES * CALLABLE_COLUMNS
@@ -545,7 +547,7 @@ final class NativeSourceCallableStagingExampleTest {
             CountedModuleCallablePlan plan = indexCountedModuleCallables(
               archive, closure, edgeTargets, firstImports, directImportCounts, leafFirstOrder,
               sourceStarts, sourceLengths, moduleFirstCallables, moduleCallableCounts,
-              moduleImportedCallableCounts, edgeCallableCounts, owners, visibilities,
+              moduleImportedCallableCounts, edgeCallableCounts, moduleNominalCounts, owners, visibilities,
               nameStarts, nameLengths, signatureStarts, signatureLengths, bodyStarts, bodyLengths,
               counts, firstParameters, resultStarts, resultLengths, effects, slotWidths,
               typeStarts, typeLengths, modes);

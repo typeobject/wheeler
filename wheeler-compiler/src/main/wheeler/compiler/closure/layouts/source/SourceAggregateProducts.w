@@ -357,16 +357,7 @@ classical class SourceAggregateProducts {
         return rejected(plan);
       }
 
-      boolean nominal = front.kind == TOKEN_RECORD;
-      if (front.kind == TOKEN_VARIANT) {
-        nominal = true;
-      }
-
-      if (front.kind == TOKEN_ENUM) {
-        nominal = true;
-      }
-
-      if (nominal) {
+      if (sourceNominalMember(front.kind)) {
         plan = declaration(
           source,
           kinds,

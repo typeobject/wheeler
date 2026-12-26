@@ -229,7 +229,11 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
     String instructions = layouts + "source/instructions/";
     checkFrames(
         "compiler/backend/AggregateCodegen.w",
+        "compiler/frontend/members/SourceMemberFronts.w",
         "compiler/frontend/members/SourceNominalFronts.w",
+        "compiler/closure/linking/AggregateDescriptorRows.w",
+        "compiler/closure/linking/LinkedAggregateSections.w",
+        "compiler/closure/linking/executable/ExecutableLayouts.w",
         layouts + "CountedAggregateLayouts.w",
         layouts + "source/SourceAggregateLayouts.w",
         layouts + "source/SourceAggregateProducts.w",

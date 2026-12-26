@@ -191,26 +191,6 @@ classical class ArchiveStructuredSourceModuleCompiler {
     return 0;
   }
 
-  private long copyRange(
-    borrow byteview source,
-    long start,
-    long length,
-    borrow mut bytes output,
-    long outputStart
-  ) {
-    assert(-1 < start);
-    assert(-1 < length);
-    assert(-1 < outputStart);
-    assert(length < bufferLength(output) - outputStart + 1);
-    long offset = 0;
-    while (offset < length) limit 32768 {
-      setByte(output, outputStart + offset, source[start + offset]);
-      offset += 1;
-    }
-
-    return outputStart + length;
-  }
-
   /// Publishes one local-call archive source from closed name, value, and callable products.
   /// An empty module-name window selects unqualified callable names.
   public SourceProductArtifactPlan compileStructuredArchiveModule(
@@ -369,7 +349,7 @@ classical class ArchiveStructuredSourceModuleCompiler {
     words starts = allocate(empty, MAX_CLOSURE_CALLABLES);
     words lengths = allocate(empty, MAX_CLOSURE_CALLABLES);
     bytes sourceBytes = allocateBytes(empty, sourceLength);
-    assert(copyRange(archive, sourceStart, sourceLength, sourceBytes, 0) == sourceLength);
+    copyArchiveSource(archive, sourceStart, sourceBytes);
     utf8 source = freezeUtf8(sourceBytes);
     words nameProducts = allocate(empty, SOURCE_MODULE_NAME_ROWS);
     SourceModuleNamePlan names = materializeSourceModuleNames(
@@ -546,14 +526,7 @@ classical class ArchiveStructuredSourceModuleCompiler {
 
     region sourceArena = new region(/* bytes= */ ARTIFACT_BYTES, /* allocations= */ 1);
     bytes sourceBytes = allocateBytes(sourceArena, sourceLength);
-    long copiedSourceLength = copyRange(
-      archive,
-      sourceStart,
-      sourceLength,
-      sourceBytes,
-      /* outputStart= */ 0
-    );
-    assert(copiedSourceLength == sourceLength);
+    copyArchiveSource(archive, sourceStart, sourceBytes);
     utf8 source = freezeUtf8(sourceBytes);
     region metadata = new region(/* bytes= */ METADATA_BYTES, /* allocations= */ METADATA_BUFFERS);
     words symbolOwners = allocate(metadata, MAX_CONSTANT_PRODUCTS);

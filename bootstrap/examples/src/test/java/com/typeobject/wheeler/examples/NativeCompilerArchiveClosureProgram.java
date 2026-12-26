@@ -192,7 +192,7 @@ final class NativeCompilerArchiveClosureProgram {
             bytes manifest = allocateBytes(inputArena, frame.manifestLength);
             copyCompilerInputs(source, archive, manifest);
 
-            region columns = new region(/* bytes= */ 6573864, /* allocations= */ 86);
+            region columns = new region(/* bytes= */ 6577960, /* allocations= */ 87);
             words identityStarts = allocate(columns, MAX_MODULES);
             words edgeTargets = allocate(columns, MAX_IMPORTS);
             words archiveSourceStarts = allocate(columns, MAX_MODULES);
@@ -223,6 +223,7 @@ final class NativeCompilerArchiveClosureProgram {
             words moduleFirstCallables = allocate(columns, MAX_MODULES);
             words moduleCallableCounts = allocate(columns, MAX_MODULES);
             words moduleImportedCallableCounts = allocate(columns, MAX_MODULES);
+            words moduleNominalCounts = allocate(columns, MAX_MODULES);
             words edgeCallableCounts = allocate(columns, MAX_IMPORTS);
             words callableOwners = allocate(columns, /* length= */ 4096);
             words callableVisibilities = allocate(columns, /* length= */ 4096);
@@ -332,6 +333,7 @@ final class NativeCompilerArchiveClosureProgram {
                   moduleCallableCounts,
                   moduleImportedCallableCounts,
                   edgeCallableCounts,
+                  moduleNominalCounts,
                   callableOwners,
                   callableVisibilities,
                   callableNameStarts,
@@ -765,6 +767,7 @@ final class NativeCompilerArchiveClosureProgram {
             drop(callableVisibilities);
             drop(callableOwners);
             drop(edgeCallableCounts);
+            drop(moduleNominalCounts);
             drop(moduleImportedCallableCounts);
             drop(moduleCallableCounts);
             drop(moduleFirstCallables);
