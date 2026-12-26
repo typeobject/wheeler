@@ -41,8 +41,10 @@ Generated `vendor/` trees belong to exported offline bundles, not source control
 
 ## Counted archive route
 
-Production closure work starts with one immutable package archive, not a list of
-special-case source topologies:
+`CompilerInputs.w` reads a four-byte little-endian archive length, the exact
+package archive and the canonical module manifest. The caller keeps its columns
+private until `openCompilerInputs` succeeds. Both the physical compiler tests
+and the eight-module execution fixture use this path:
 
 1. `ArchiveSources.w` validates sorted paths, the outer identity, and every entry
    digest before publishing path and data ranges. It admits 1,024 archive entries.
@@ -52,8 +54,9 @@ special-case source topologies:
 3. `ArchiveModuleSources.w` joins each module's source path and identity to an
    exact archive range. `PackageTarget.w` binds the package's `compiler` tool
    target to the bootstrap root before closure publication.
-4. `ClosurePlan.w` records source ranges, import windows, dependency ranks,
-   leaf-first order, and executable-owner bits. `ActiveSourceSlots.w` provides
+4. `ClosurePlan.w` checks each source header against the module name and every
+   import in the manifest. It keeps the manifest walk's dependency order,
+   records the import windows and classifies executable owners. `ActiveSourceSlots.w` provides
    eight generation-checked 32,768-byte leases and destroys bytes on release.
 5. `ModuleSymbols.w` and the symbol owners publish scalar declarations and
    direct-import values. Callable products retain exact signatures, body ranges,

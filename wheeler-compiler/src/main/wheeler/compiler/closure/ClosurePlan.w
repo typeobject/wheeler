@@ -1,4 +1,4 @@
-//! Materializes counted closure columns from validated manifest and archive facts.
+//! Joins the manifest's dependency order to physical sources and their headers.
 
 module wheeler.compiler.closure.plan;
 
@@ -6,15 +6,13 @@ import wheeler.compiler.closure.manifest_assertions;
 import wheeler.compiler.closure.module_manifest;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.graphs.executable_owner_kinds;
+import wheeler.compiler.module_headers;
 
 classical class ClosurePlans {
   private const long MAX_LOCAL_MODULES = 512;
-  private const long MAX_EXTERNAL_MODULES = 64;
   private const long MAX_IMPORTS = 3072;
   private const long MAX_ARCHIVE_ENTRIES = 1024;
   private const long MAX_SOURCE_BYTES = 32768;
-  private const long PLAN_ARENA_BYTES = 53248;
-  private const long SOURCE_ARENA_BYTES = 32768;
   private const long CLASSIFICATION_ARENA_BYTES = MAX_LOCAL_MODULES * 8
     + EXECUTABLE_KIND_ARENA_BYTES;
 
@@ -26,6 +24,94 @@ classical class ClosurePlans {
     long rootModule
   ) {}
 
+  // The manifest parser already checked the root and every dependency.
+  // Preserve its postorder. A second topological sort can change function IDs.
+  private void checkSourceRanges(
+    borrow byteview archive,
+    long count,
+    borrow mut words entries,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    long module = 0;
+    while (module < count) limit MAX_LOCAL_MODULES {
+      long entry = entries[module];
+      requireMetadata(-1 < entry);
+      requireMetadata(entry < MAX_ARCHIVE_ENTRIES);
+      long start = starts[entry];
+      long length = lengths[entry];
+      requireMetadata(-1 < start);
+      requireMetadata(0 < length);
+      requireMetadata(length < MAX_SOURCE_BYTES + 1);
+      requireMetadata(start < bufferLength(archive) - length + 1);
+      module += 1;
+
+    }
+  }
+
+  /// Publishes source ranges and import ranks from a validated manifest.
+  /// The manifest's order stays in the caller's original order column.
+  public CountedClosurePlan planClosureStructure(
+    borrow byteview archive,
+    BootstrapModuleManifestPlan manifestPlan,
+    borrow mut words edgeOwners,
+    borrow mut words moduleArchiveEntries,
+    borrow mut words archiveDataStarts,
+    borrow mut words archiveDataLengths,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words firstImports,
+    borrow mut words directImportCounts,
+    borrow mut words importRanks
+  ) {
+    long modules = manifestPlan.moduleCount;
+    long imports = manifestPlan.importCount;
+    requireMetadata(0 < modules);
+    requireMetadata(modules < MAX_LOCAL_MODULES + 1);
+    requireMetadata(-1 < imports);
+    requireMetadata(imports < MAX_IMPORTS + 1);
+    requireMetadata(-1 < manifestPlan.rootModule);
+    requireMetadata(manifestPlan.rootModule < modules);
+    checkSourceRanges(
+      archive,
+      modules,
+      moduleArchiveEntries,
+      archiveDataStarts,
+      archiveDataLengths
+    );
+
+    // The parser groups edges by owner, so each header rank is just
+    // the distance from that owner's first edge, including externals.
+    long edge = 0;
+    long module = 0;
+    while (module < modules) limit MAX_LOCAL_MODULES {
+      long entry = moduleArchiveEntries[module];
+      set(sourceStarts, module, archiveDataStarts[entry]);
+      set(sourceLengths, module, archiveDataLengths[entry]);
+      set(firstImports, module, edge);
+      long first = edge;
+      while (edge < imports) limit MAX_IMPORTS {
+        if (edgeOwners[edge] != module) {
+          break;
+        }
+
+        set(importRanks, edge, edge - first);
+        edge += 1;
+      }
+
+      set(directImportCounts, module, edge - first);
+      module += 1;
+
+    }
+
+    return new CountedClosurePlan(
+      modules,
+      manifestPlan.externalCount,
+      imports,
+      manifestPlan.rootModule
+    );
+  }
+
   private boolean sameModuleName(
     borrow byteview manifest,
     long manifestStart,
@@ -34,13 +120,13 @@ classical class ClosurePlans {
     long sourceStart,
     long sourceLength
   ) {
-    if (manifestLength == sourceLength) {} else {
+    if (manifestLength != sourceLength) {
       return false;
     }
 
     long index = 0;
     while (index < manifestLength) limit 128 {
-      if (manifest[manifestStart + index] == utf8Scalar(source, sourceStart + index)) {} else {
+      if (manifest[manifestStart + index] != utf8Scalar(source, sourceStart + index)) {
         return false;
       }
 
@@ -50,174 +136,48 @@ classical class ClosurePlans {
     return true;
   }
 
-  /// Publishes source ranges, import ranks, and deterministic leaf-first order.
-  ///
-  /// Every caller column remains unchanged until the complete plan validates.
-  public CountedClosurePlan planClosureStructure(
-    borrow byteview archive,
+  // The classifier has already parsed the header. Walk only its qualified
+  // names to prove that each edge describes the corresponding source import.
+  private long matchImports(
+    borrow utf8 source,
+    long body,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
     borrow byteview manifest,
-    BootstrapModuleManifestPlan manifestPlan,
+    long owner,
+    long first,
+    long count,
     borrow mut words edgeOwners,
-    borrow mut words edgeTargets,
-    borrow mut words moduleArchiveEntries,
-    borrow mut words archiveDataStarts,
-    borrow mut words archiveDataLengths,
-    borrow mut words sourceStarts,
-    borrow mut words sourceLengths,
-    borrow mut words firstImports,
-    borrow mut words directImportCounts,
-    borrow mut words importRanks,
-    borrow mut words leafFirstOrder
+    borrow mut words edgeStarts,
+    borrow mut words edgeLengths
   ) {
-    requireMetadata(0 < manifestPlan.moduleCount);
-    requireMetadata(manifestPlan.moduleCount < MAX_LOCAL_MODULES + 1);
-    requireMetadata(manifestPlan.externalCount < MAX_EXTERNAL_MODULES + 1);
-    requireMetadata(manifestPlan.importCount < MAX_IMPORTS + 1);
-    requireMetadata(-1 < manifestPlan.rootModule);
-    requireMetadata(manifestPlan.rootModule < manifestPlan.moduleCount);
-    region scratchArena = new region(/* bytes= */ PLAN_ARENA_BYTES, /* allocations= */ 8);
-    words scratchSourceStarts = allocate(scratchArena, MAX_LOCAL_MODULES);
-    words scratchSourceLengths = allocate(scratchArena, MAX_LOCAL_MODULES);
-    words scratchFirstImports = allocate(scratchArena, MAX_LOCAL_MODULES);
-    words scratchDirectCounts = allocate(scratchArena, MAX_LOCAL_MODULES);
-    words scratchRanks = allocate(scratchArena, MAX_IMPORTS);
-    words scratchOrder = allocate(scratchArena, MAX_LOCAL_MODULES);
-    words remainingDependencies = allocate(scratchArena, MAX_LOCAL_MODULES);
-    words removed = allocate(scratchArena, MAX_LOCAL_MODULES);
-
-    long module = 0;
-    while (module < manifestPlan.moduleCount) limit MAX_LOCAL_MODULES {
-      long entry = moduleArchiveEntries[module];
-      requireMetadata(-1 < entry);
-      requireMetadata(entry < MAX_ARCHIVE_ENTRIES);
-      long sourceStart = archiveDataStarts[entry];
-      long sourceLength = archiveDataLengths[entry];
-      requireMetadata(-1 < sourceStart);
-      requireMetadata(-1 < sourceLength);
-      requireMetadata(sourceLength < MAX_SOURCE_BYTES + 1);
-      requireMetadata(sourceStart < bufferLength(archive) + 1);
-      requireMetadata(sourceLength < bufferLength(archive) - sourceStart + 1);
-      set(scratchSourceStarts, module, sourceStart);
-      set(scratchSourceLengths, module, sourceLength);
-      module += 1;
-
-    }
-
-    long edge = 0;
-    module = 0;
-
-    while (module < manifestPlan.moduleCount) limit MAX_LOCAL_MODULES {
-      set(scratchFirstImports, module, edge);
-      long rank = 0;
-      boolean more = edge < manifestPlan.importCount;
-      if (more) {
-        requireMetadata(module < edgeOwners[edge] + 1);
-        more = edgeOwners[edge] == module;
-      }
-
-      while (more) limit 64 {
-        long target = edgeTargets[edge];
-        if (-1 < target) {
-          requireMetadata(target < manifestPlan.moduleCount);
-          set(remainingDependencies, module, remainingDependencies[module] + 1);
-        } else {
-          long externalTarget = 0 - target - 1;
-          requireMetadata(-1 < externalTarget);
-          requireMetadata(externalTarget < manifestPlan.externalCount);
-        }
-
-        set(scratchRanks, edge, rank);
-        rank += 1;
-        edge += 1;
-        more = edge < manifestPlan.importCount;
-        if (more) {
-          more = edgeOwners[edge] == module;
-        }
-      }
-
-      set(scratchDirectCounts, module, rank);
-      module += 1;
-
-    }
-
-    requireMetadata(edge == manifestPlan.importCount);
-
-    long ordered = 0;
-    while (ordered < manifestPlan.moduleCount) limit MAX_LOCAL_MODULES {
-      long candidate = -1;
-      module = 0;
-
-      while (module < manifestPlan.moduleCount) limit MAX_LOCAL_MODULES {
-        if (removed[module] == 0) {
-          if (remainingDependencies[module] == 0) {
-            if (candidate < 0) {
-              candidate = module;
-            }
-          }
-        }
-
-        module += 1;
-
-      }
-
-      requireMetadata(-1 < candidate);
-      set(scratchOrder, ordered, candidate);
-      set(removed, candidate, 1);
-      edge = 0;
-      while (edge < manifestPlan.importCount) limit MAX_IMPORTS {
-        if (edgeTargets[edge] == candidate) {
-          long owner = edgeOwners[edge];
-          set(remainingDependencies, owner, remainingDependencies[owner] - 1);
-        }
-
-        edge += 1;
-      }
-
-      ordered += 1;
-    }
-
-    requireMetadata(scratchOrder[manifestPlan.moduleCount - 1] == manifestPlan.rootModule);
-
-    module = 0;
-
-    while (module < manifestPlan.moduleCount) limit MAX_LOCAL_MODULES {
-      set(sourceStarts, module, scratchSourceStarts[module]);
-      set(sourceLengths, module, scratchSourceLengths[module]);
-      set(firstImports, module, scratchFirstImports[module]);
-      set(directImportCounts, module, scratchDirectCounts[module]);
-      set(leafFirstOrder, module, scratchOrder[module]);
-      module += 1;
-
-    }
-
-    edge = 0;
-    while (edge < manifestPlan.importCount) limit MAX_IMPORTS {
-      set(importRanks, edge, scratchRanks[edge]);
+    long cursor = qualifiedNameEnd(source, kinds, starts, lengths, 1, body) + 1;
+    requireMetadata(0 < cursor);
+    long edge = first;
+    while (cursor < body) limit 64 {
+      requireMetadata(edge < count);
+      requireMetadata(edgeOwners[edge] == owner);
+      long end = qualifiedNameEnd(source, kinds, starts, lengths, cursor + 1, body);
+      requireMetadata(cursor + 1 < end);
+      long start = starts[cursor + 1];
+      long length = starts[end - 1] + lengths[end - 1] - start;
+      requireMetadata(
+        sameModuleName(manifest, edgeStarts[edge], edgeLengths[edge], source, start, length)
+      );
+      cursor = end + 1;
       edge += 1;
     }
 
-    CountedClosurePlan result = new CountedClosurePlan(
-      manifestPlan.moduleCount,
-      manifestPlan.externalCount,
-      manifestPlan.importCount,
-      manifestPlan.rootModule
-    );
-    drop(removed);
-    drop(remainingDependencies);
-    drop(scratchOrder);
-    drop(scratchRanks);
-    drop(scratchDirectCounts);
-    drop(scratchFirstImports);
-    drop(scratchSourceLengths);
-    drop(scratchSourceStarts);
-    drop(scratchArena);
-    return result;
+    if (edge < count) {
+      requireMetadata(owner < edgeOwners[edge]);
+    }
+
+    return edge;
   }
 
-  /// Classifies each module from its validated immutable archive source range.
-  ///
-  /// The caller's executable-owner column changes only after every source validates.
-  /// One private token arena serves the entire pass without consuming new buffer IDs per module.
+  /// Reuses one token arena to validate the module and import names of every
+  /// source. Only a complete match publishes the executable-owner column.
   public void classifyClosureExecutableOwners(
     borrow byteview archive,
     borrow byteview manifest,
@@ -226,6 +186,9 @@ classical class ClosurePlans {
     borrow mut words moduleNameLengths,
     borrow mut words sourceStarts,
     borrow mut words sourceLengths,
+    borrow mut words edgeOwners,
+    borrow mut words edgeStarts,
+    borrow mut words edgeLengths,
     borrow mut words executableOwners
   ) {
     region resultArena = new region(/* bytes= */ CLASSIFICATION_ARENA_BYTES, /* allocations= */ 5);
@@ -234,12 +197,14 @@ classical class ClosurePlans {
     words tokenStarts = allocate(resultArena, MAX_COMPILER_TOKENS);
     words tokenLengths = allocate(resultArena, MAX_COMPILER_TOKENS);
     words moduleName = allocate(resultArena, 2);
+
+    long edge = 0;
     long module = 0;
     while (module < plan.moduleCount) limit MAX_LOCAL_MODULES {
       long sourceStart = sourceStarts[module];
       long sourceLength = sourceLengths[module];
       requireMetadata(sourceLength < MAX_SOURCE_BYTES + 1);
-      region sourceArena = new region(/* bytes= */ SOURCE_ARENA_BYTES, /* allocations= */ 1);
+      region sourceArena = new region(/* bytes= */ MAX_SOURCE_BYTES, /* allocations= */ 1);
       bytes sourceBytes = allocateBytes(sourceArena, sourceLength);
       long cursor = 0;
       while (cursor < sourceLength) limit MAX_SOURCE_BYTES {
@@ -266,18 +231,31 @@ classical class ClosurePlans {
           kind.moduleLength
         )
       );
-      long executable = 0;
+      edge = matchImports(
+        source,
+        kind.bodyToken,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        manifest,
+        module,
+        edge,
+        plan.importCount,
+        edgeOwners,
+        edgeStarts,
+        edgeLengths
+      );
       if (kind.executable) {
-        executable = 1;
+        set(scratchOwners, module, 1);
       }
 
-      set(scratchOwners, module, executable);
       drop(source);
       drop(sourceArena);
       module += 1;
 
     }
 
+    requireMetadata(edge == plan.importCount);
     module = 0;
 
     while (module < plan.moduleCount) limit MAX_LOCAL_MODULES {

@@ -48,6 +48,18 @@ final class NativeBootstrapGraphWindowExampleTest {
   }
 
   @Test
+  void rejectsADetachedOwnerThatSharesALeafWithTheRoot() throws Exception {
+    // Reaching m000 through the root says nothing about m001. Adding
+    // m001 to the root reaches both owners and visits their leaf once.
+    rejectsGraph(unchecked(2, List.of(module(0, List.of()),
+        module(1, List.of(name(0))), module(2, List.of(name(0))))));
+
+    var connected = List.of(module(0, List.of()), module(1, List.of(name(0))),
+        module(2, List.of(name(0), name(1))));
+    accepts(new BootstrapModuleManifest("bootstrap-1", name(2), List.of(), connected), true);
+  }
+
+  @Test
   void rejectsCyclesAndDetachedComponentsBeforeIdentityPublicationAndRewinds() throws Exception {
     rejectsGraph(unchecked(1, List.of(module(0, List.of()), module(1, List.of()))));
     rejectsGraph(unchecked(0, List.of(module(0, List.of(name(1))),

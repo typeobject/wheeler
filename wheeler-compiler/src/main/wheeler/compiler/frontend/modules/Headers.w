@@ -19,7 +19,9 @@ classical class ModuleHeaders {
     boolean valid
   ) {}
 
-  private long qualifiedNameEnd(
+  /// Returns the semicolon token of a module or import name. Callers can
+  /// compare a validated header with the manifest without scanning it again.
+  public long qualifiedNameEnd(
     borrow utf8 source,
     borrow mut words tokenKinds,
     borrow mut words tokenStarts,

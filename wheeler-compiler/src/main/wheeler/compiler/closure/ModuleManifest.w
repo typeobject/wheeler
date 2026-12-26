@@ -1,4 +1,4 @@
-//! Parses one canonical, rooted bootstrap module manifest into counted scratch columns.
+//! Parses the canonical bootstrap module manifest and binds its rooted graph.
 
 module wheeler.compiler.closure.module_manifest;
 
@@ -13,6 +13,7 @@ classical class BootstrapModuleManifestParser {
   private const long MAX_IMPORTS = 3072;
   private const long MAX_MANIFEST_BYTES = 262144;
   private const long GRAPH_ARENA_BYTES = 12288;
+  private const long VISIT_LIMIT = MAX_LOCAL_MODULES + MAX_IMPORTS;
 
   /// Counts and locates one completely validated bootstrap module closure.
   public record BootstrapModuleManifestPlan(
@@ -22,37 +23,39 @@ classical class BootstrapModuleManifestParser {
     long rootModule
   ) {}
 
+  private record NameList(long cursor, long end) {}
+
+  private record ModuleCounts(long modules, long imports) {}
+
   private boolean moduleByte(long scalar, boolean first) {
-    boolean valid = false;
     if (64 < scalar) {
-      valid = scalar < 91;
+      if (scalar < 91) {
+        return true;
+      }
     }
 
     if (96 < scalar) {
-      valid = scalar < 123;
-    }
-
-    if (scalar == 95) {
-      valid = true;
+      if (scalar < 123) {
+        return true;
+      }
     }
 
     if (first == false) {
       if (47 < scalar) {
         if (scalar < 58) {
-          valid = true;
+          return true;
         }
       }
     }
 
-    return valid;
+    return scalar == 95;
   }
 
   private long consumeModuleName(borrow byteview source, long cursor) {
     long start = cursor;
     boolean first = true;
-    requireMetadata(cursor < bufferLength(source));
-    long scalar = source[cursor];
-    while (scalar != 34) limit 128 {
+    while (source[cursor] != 34) limit 128 {
+      long scalar = source[cursor];
       if (scalar == 46) {
         requireMetadata(first == false);
         first = true;
@@ -62,136 +65,63 @@ classical class BootstrapModuleManifestParser {
       }
 
       cursor += 1;
-      requireMetadata(cursor < bufferLength(source));
-      scalar = source[cursor];
     }
 
-    requireMetadata(start < cursor);
     requireMetadata(first == false);
     requireMetadata(cursor - start < 129);
-    requireMetadata(source[cursor] == 34);
     return cursor;
   }
 
-  private boolean sameText(
+  private long compareNames(
     borrow byteview source,
     long left,
     long leftLength,
     long right,
     long rightLength
   ) {
-    if (leftLength == rightLength) {} else {
-      return false;
+    long common = leftLength;
+    if (rightLength < common) {
+      common = rightLength;
     }
 
     long index = 0;
-    while (index < leftLength) limit 256 {
-      if ((source[left + index] == source[right + index]) == false) {
-        return false;
+    while (index < common) limit 256 {
+      long difference = source[left + index] - source[right + index];
+      if (difference != 0) {
+        return difference;
       }
 
       index += 1;
     }
 
-    return true;
-  }
-
-  private long compareModuleNames(
-    borrow byteview source,
-    long previous,
-    long previousLength,
-    long current,
-    long currentLength
-  ) {
-    long common = previousLength;
-    if (currentLength < common) {
-      common = currentLength;
-    }
-
-    long index = 0;
-    while (index < common) limit 128 {
-      long previousByte = source[previous + index];
-      long currentByte = source[current + index];
-      if (previousByte < currentByte) {
-        return -1;
-      }
-
-      if (currentByte < previousByte) {
-        return 1;
-      }
-
-      index += 1;
-    }
-
-    if (previousLength < currentLength) {
-      return -1;
-    }
-
-    if (currentLength < previousLength) {
-      return 1;
-    }
-
-    return 0;
+    return leftLength - rightLength;
   }
 
   private long consumeSourcePath(borrow byteview source, long cursor) {
     long start = cursor;
     boolean separator = true;
-    while (cursor < bufferLength(source)) limit 256 {
+    while (source[cursor] != 34) limit 256 {
       long scalar = source[cursor];
-      if (scalar == 34) {
-        break;
-      }
-
-      boolean ordinary = scalar == 45;
-      if (scalar == 95) {
-        ordinary = true;
-      }
-
-      if (47 < scalar) {
-        if (scalar < 58) {
-          ordinary = true;
-        }
-      }
-
-      if (64 < scalar) {
-        if (scalar < 91) {
-          ordinary = true;
-        }
-      }
-
-      if (96 < scalar) {
-        if (scalar < 123) {
-          ordinary = true;
-        }
-      }
-
-      boolean punctuation = false;
-      if (scalar == 46) {
-        requireMetadata(separator == false);
-        separator = true;
-        punctuation = true;
-      }
-
+      boolean boundary = scalar == 46;
       if (scalar == 47) {
+        boundary = true;
+      }
+
+      if (boundary) {
         requireMetadata(separator == false);
-        separator = true;
-        punctuation = true;
+      } else {
+        if (scalar != 45) {
+          requireMetadata(moduleByte(scalar, false));
+        }
       }
 
-      if (punctuation == false) {
-        requireMetadata(ordinary);
-        separator = false;
-      }
-
+      separator = boundary;
       cursor += 1;
     }
 
     requireMetadata(start + 2 < cursor);
-    requireMetadata(separator == false);
     requireMetadata(source[cursor - 2] == 46);
     requireMetadata(source[cursor - 1] == 119);
-    requireMetadata(source[cursor] == 34);
     return cursor;
   }
 
@@ -207,7 +137,7 @@ classical class BootstrapModuleManifestParser {
     long high = count;
     while (low < high) limit MAX_LOCAL_MODULES {
       long middle = (low + high) / 2;
-      long order = compareModuleNames(
+      long order = compareNames(
         source,
         starts[middle],
         lengths[middle],
@@ -228,94 +158,338 @@ classical class BootstrapModuleManifestParser {
     return -1;
   }
 
-  // Parsing appends each owner's imports contiguously, in increasing owner order.
-  private long firstOwnerEdge(long owner, long importCount, borrow mut words edgeOwners) {
-    long low = 0;
-    long high = importCount;
-    while (low < high) limit MAX_IMPORTS {
-      long middle = (low + high) / 2;
-      if (edgeOwners[middle] < owner) {
-        low = middle + 1;
-      } else {
-        high = middle;
+  private long header(borrow byteview source, borrow mut bytes expected) {
+    writeAscii(expected, 0, "schema: 1");
+    setByte(expected, 9, 10);
+    writeAscii(expected, 10, "profile: ");
+    setByte(expected, 19, 34);
+    long start = consumeMetadata(source, 0, expected, 20);
+    long cursor = start;
+    while (source[cursor] != 34) limit 128 {
+      requireMetadata(profileByte(source[cursor], cursor != start, false));
+      cursor += 1;
+    }
+
+    requireMetadata(start < cursor);
+    setByte(expected, 0, 34);
+    setByte(expected, 1, 10);
+    writeAscii(expected, 2, "root: ");
+    setByte(expected, 8, 34);
+    return consumeMetadata(source, cursor, expected, 9);
+  }
+
+  // Every name list has its own ordering domain. The first import of a
+  // module may sort before the last import of the previous module.
+  private long appendName(
+    borrow byteview source,
+    long start,
+    long first,
+    long row,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    long end = consumeModuleName(source, start);
+    long length = end - start;
+    if (first < row) {
+      requireMetadata(
+        compareNames(source, starts[row - 1], lengths[row - 1], start, length) < 0
+      );
+    }
+
+    set(starts, row, start);
+    set(lengths, row, length);
+    requireMetadata(source[end + 1] == 10);
+    return end + 2;
+  }
+
+  // The input cursor follows the colon. External names start after two
+  // spaces. An import has four more spaces inside the owning module.
+  private NameList names(
+    borrow byteview source,
+    long cursor,
+    borrow mut bytes expected,
+    boolean external,
+    long first,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    if (source[cursor] == 32) {
+      writeAscii(expected, 0, " []");
+      setByte(expected, 3, 10);
+      return new NameList(consumeMetadata(source, cursor, expected, 4), first);
+    }
+
+    requireMetadata(source[cursor] == 10);
+    cursor += 1;
+    long prefix = 9;
+    long capacity = MAX_IMPORTS;
+    long perList = MAX_IMPORTS_PER_MODULE;
+    if (external) {
+      prefix = 5;
+      capacity = MAX_EXTERNAL_MODULES;
+      perList = MAX_EXTERNAL_MODULES;
+      writeAscii(expected, 0, "  - ");
+    } else {
+      writeAscii(expected, 0, "      - ");
+    }
+
+    setByte(expected, prefix - 1, 34);
+    long row = first;
+    boolean more = true;
+    while (more) limit 64 {
+      requireMetadata(row < capacity);
+      requireMetadata(row - first < perList);
+      long start = consumeMetadata(source, cursor, expected, prefix);
+      cursor = appendName(source, start, first, row, starts, lengths);
+      row += 1;
+
+      long indent = cursor + 2;
+      if (external) {
+        indent = cursor;
+      }
+
+      more = false;
+      if (indent < bufferLength(source)) {
+        more = source[indent] == 32;
       }
     }
 
-    return low;
+    return new NameList(cursor, row);
+  }
+
+  private long modulePath(
+    borrow byteview source,
+    long cursor,
+    borrow mut bytes expected,
+    long module,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words identityStarts
+  ) {
+    writeAscii(expected, 0, "    source: ");
+    setByte(expected, 12, 34);
+    long start = consumeMetadata(source, cursor, expected, 13);
+    long end = consumeSourcePath(source, start);
+    long length = end - start;
+    long prior = 0;
+    while (prior < module) limit MAX_LOCAL_MODULES {
+      if (lengths[prior] == length) {
+        requireMetadata(compareNames(source, starts[prior], length, start, length) != 0);
+      }
+
+      prior += 1;
+    }
+
+    set(starts, module, start);
+    set(lengths, module, length);
+    setByte(expected, 0, 34);
+    setByte(expected, 1, 10);
+    writeAscii(expected, 2, "    identity: ");
+    cursor = consumeMetadata(source, end, expected, 16);
+    set(identityStarts, module, cursor + 1);
+    cursor = consumeQuotedIdentity(source, cursor);
+
+    setByte(expected, 0, 10);
+    writeAscii(expected, 1, "    imports:");
+    return consumeMetadata(source, cursor, expected, 13);
+  }
+
+  private ModuleCounts modules(
+    borrow byteview source,
+    long cursor,
+    borrow mut bytes expected,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words sourceStarts,
+    borrow mut words sourceLengths,
+    borrow mut words identityStarts,
+    borrow mut words edgeOwners,
+    borrow mut words edgeStarts,
+    borrow mut words edgeLengths
+  ) {
+    writeAscii(expected, 0, "modules:");
+    setByte(expected, 8, 10);
+    cursor = consumeMetadata(source, cursor, expected, 9);
+    long parsedModules = 0;
+    long parsedImports = 0;
+    while (cursor < bufferLength(source)) limit MAX_LOCAL_MODULES {
+      requireMetadata(parsedModules < MAX_LOCAL_MODULES);
+      writeAscii(expected, 0, "  - name: ");
+      setByte(expected, 10, 34);
+      long start = consumeMetadata(source, cursor, expected, 11);
+      cursor = appendName(source, start, 0, parsedModules, moduleStarts, moduleLengths);
+      cursor = modulePath(
+        source,
+        cursor,
+        expected,
+        parsedModules,
+        sourceStarts,
+        sourceLengths,
+        identityStarts
+      );
+
+      NameList imports = names(
+        source,
+        cursor,
+        expected,
+        false,
+        parsedImports,
+        edgeStarts,
+        edgeLengths
+      );
+      while (parsedImports < imports.end) limit MAX_IMPORTS_PER_MODULE {
+        set(edgeOwners, parsedImports, parsedModules);
+        parsedImports += 1;
+      }
+
+      cursor = imports.cursor;
+      parsedModules += 1;
+    }
+
+    requireMetadata(cursor == bufferLength(source));
+    requireMetadata(0 < parsedModules);
+    return new ModuleCounts(parsedModules, parsedImports);
+  }
+
+  private void bindImports(
+    borrow byteview source,
+    BootstrapModuleManifestPlan plan,
+    borrow mut words externalStarts,
+    borrow mut words externalLengths,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words edgeOwners,
+    borrow mut words edgeStarts,
+    borrow mut words edgeLengths,
+    borrow mut words edgeTargets
+  ) {
+    // A root must be local. Checking that every external is absent from
+    // the local table also rules out an external with the root's name.
+    long external = 0;
+    while (external < plan.externalCount) limit MAX_EXTERNAL_MODULES {
+      requireMetadata(
+        listedIndex(
+          source,
+          moduleStarts,
+          moduleLengths,
+          plan.moduleCount,
+          externalStarts[external],
+          externalLengths[external]
+        ) < 0
+      );
+      external += 1;
+    }
+
+    long edge = 0;
+    while (edge < plan.importCount) limit MAX_IMPORTS {
+      long start = edgeStarts[edge];
+      long length = edgeLengths[edge];
+      long target = listedIndex(
+        source,
+        moduleStarts,
+        moduleLengths,
+        plan.moduleCount,
+        start,
+        length
+      );
+      if (target < 0) {
+        long index = listedIndex(
+          source,
+          externalStarts,
+          externalLengths,
+          plan.externalCount,
+          start,
+          length
+        );
+        requireMetadata(-1 < index);
+        target = 0 - index - 1;
+      }
+
+      requireMetadata(target != edgeOwners[edge]);
+      set(edgeTargets, edge, target);
+      edge += 1;
+    }
   }
 
   private void validateGraph(
-    long moduleCount,
-    long rootModule,
-    long importCount,
+    BootstrapModuleManifestPlan plan,
     borrow mut words edgeOwners,
-    borrow mut words edgeTargets
+    borrow mut words edgeTargets,
+    borrow mut words order
   ) {
     region graphArena = new region(/* bytes= */ GRAPH_ARENA_BYTES, /* allocations= */ 3);
-    words incoming = allocate(graphArena, MAX_LOCAL_MODULES);
-    words removed = allocate(graphArena, MAX_LOCAL_MODULES);
-    words reachable = allocate(graphArena, MAX_LOCAL_MODULES);
+    words parents = allocate(graphArena, MAX_LOCAL_MODULES);
+    words ends = allocate(graphArena, MAX_LOCAL_MODULES);
+    words next = allocate(graphArena, MAX_LOCAL_MODULES);
+
+    // Edges of each owner are contiguous. Empty windows have the same
+    // exclusive end as the previous owner, including at the last module.
+    long module = 0;
     long edge = 0;
-    while (edge < importCount) limit MAX_IMPORTS {
-      long target = edgeTargets[edge];
-      if (-1 < target) {
-        set(incoming, target, incoming[target] + 1);
-      }
-
-      edge += 1;
-    }
-
-    set(reachable, rootModule, 1);
-    long processed = 0;
-    while (processed < moduleCount) limit MAX_LOCAL_MODULES {
-      long candidate = -1;
-      long module = 0;
-      while (module < moduleCount) limit MAX_LOCAL_MODULES {
-        if (removed[module] == 0) {
-          if (incoming[module] == 0) {
-            candidate = module;
-            break;
-          }
-        }
-
-        module += 1;
-
-      }
-
-      requireMetadata(-1 < candidate);
-      set(removed, candidate, 1);
-      edge = firstOwnerEdge(candidate, importCount, edgeOwners);
-      long edgeEnd = firstOwnerEdge(candidate + 1, importCount, edgeOwners);
-      while (edge < edgeEnd) limit MAX_IMPORTS_PER_MODULE {
-        long dependency = edgeTargets[edge];
-        if (-1 < dependency) {
-          set(incoming, dependency, incoming[dependency] - 1);
-          if (reachable[candidate] == 1) {
-            set(reachable, dependency, 1);
-          }
+    while (module < plan.moduleCount) limit MAX_LOCAL_MODULES {
+      while (edge < plan.importCount) limit MAX_IMPORTS {
+        if (edgeOwners[edge] != module) {
+          break;
         }
 
         edge += 1;
       }
 
-      processed += 1;
+      set(ends, module, edge);
+      module += 1;
+
     }
 
-    long reached = 0;
-    while (reached < moduleCount) limit MAX_LOCAL_MODULES {
-      requireMetadata(reachable[reached] == 1);
-      reached += 1;
+    // Follow the root's imports in header order. A lowest-ready sort
+    // also puts dependencies first, but gives siblings different IDs
+    // from the source linker. Each visit consumes one edge or one exit.
+    long count = 0;
+    module = plan.rootModule;
+
+    set(parents, module, -1);
+    while (-1 < module) limit VISIT_LIMIT {
+      // Zero means unseen. An active module keeps a one-based resume
+      // position, including when its first edge is row zero.
+      if (next[module] == 0) {
+        long first = 0;
+        if (0 < module) {
+          first = ends[module - 1];
+        }
+
+        set(next, module, first + 1);
+      }
+
+      edge = next[module] - 1;
+      if (edge < ends[module]) {
+        set(next, module, edge + 2);
+        long target = edgeTargets[edge];
+        if (-1 < target) {
+          requireMetadata(next[target] < 1);
+          if (next[target] == 0) {
+            set(parents, target, module);
+            module = target;
+
+          }
+        }
+      } else {
+        set(order, count, module);
+        count += 1;
+        set(next, module, -1);
+        module = parents[module];
+
+      }
     }
 
-    drop(reachable);
-    drop(removed);
-    drop(incoming);
+    // A disconnected component cannot contribute an exit.
+    requireMetadata(count == plan.moduleCount);
+    drop(next);
+    drop(ends);
+    drop(parents);
     drop(graphArena);
   }
 
-  /// Validates canonical syntax, names, binding, acyclicity, and rooted reachability.
-  ///
-  /// All columns are scratch. A publication owner copies them only after this returns.
+  /// Validates canonical syntax, names, binding, acyclicity and rooted reachability.
+  /// All columns are scratch until this returns a complete plan.
   public BootstrapModuleManifestPlan parseBootstrapModuleManifest(
     borrow byteview source,
     borrow mut bytes expected,
@@ -329,272 +503,67 @@ classical class BootstrapModuleManifestParser {
     borrow mut words edgeOwners,
     borrow mut words edgeStarts,
     borrow mut words edgeLengths,
-    borrow mut words edgeTargets
+    borrow mut words edgeTargets,
+    borrow mut words leafFirstOrder
   ) {
     requireMetadata(bufferLength(source) < MAX_MANIFEST_BYTES + 1);
-    writeAscii(expected, 0, "schema: 1");
-    setByte(expected, 9, 10);
-    writeAscii(expected, 10, "profile: ");
-    setByte(expected, 19, 34);
-    long cursor = consumeMetadata(source, 0, expected, 20);
-    long profileStart = cursor;
-    while (cursor < bufferLength(source)) limit 128 {
-      if (source[cursor] == 34) {
-        break;
-      }
-
-      requireMetadata(profileByte(source[cursor], cursor != profileStart, /* valid= */ false));
-      cursor += 1;
-    }
-
-    requireMetadata(profileStart < cursor);
-    requireMetadata(cursor - profileStart < 129);
-    setByte(expected, 0, 34);
-    setByte(expected, 1, 10);
-    writeAscii(expected, 2, "root: ");
-    setByte(expected, 8, 34);
-    cursor = consumeMetadata(source, cursor, expected, 9);
-    long rootStart = cursor;
-    cursor = consumeModuleName(source, cursor);
-    long rootLength = cursor - rootStart;
+    long rootStart = header(source, expected);
+    long rootEnd = consumeModuleName(source, rootStart);
     setByte(expected, 0, 34);
     setByte(expected, 1, 10);
     writeAscii(expected, 2, "externals:");
-    cursor = consumeMetadata(source, cursor, expected, 12);
+    long cursor = consumeMetadata(source, rootEnd, expected, 12);
+    NameList external = names(
+      source,
+      cursor,
+      expected,
+      true,
+      0,
+      externalStarts,
+      externalLengths
+    );
+    ModuleCounts local = modules(
+      source,
+      external.cursor,
+      expected,
+      moduleStarts,
+      moduleLengths,
+      sourceStarts,
+      sourceLengths,
+      identityStarts,
+      edgeOwners,
+      edgeStarts,
+      edgeLengths
+    );
 
-    long parsedExternals = 0;
-    if (source[cursor] == 32) {
-      writeAscii(expected, 0, " []");
-      setByte(expected, 3, 10);
-      cursor = consumeMetadata(source, cursor, expected, 4);
-    } else {
-      setByte(expected, 0, 10);
-      writeAscii(expected, 1, "  - ");
-      setByte(expected, 5, 34);
-      cursor = consumeMetadata(source, cursor, expected, 6);
-      boolean moreExternals = true;
-      while (moreExternals) limit MAX_EXTERNAL_MODULES {
-        requireMetadata(parsedExternals < MAX_EXTERNAL_MODULES);
-        long nameStart = cursor;
-        cursor = consumeModuleName(source, cursor);
-        long nameLength = cursor - nameStart;
-        requireMetadata(
-          sameText(source, rootStart, rootLength, nameStart, nameLength) == false
-        );
-        if (0 < parsedExternals) {
-          requireMetadata(
-            compareModuleNames(
-              source,
-              externalStarts[parsedExternals - 1],
-              externalLengths[parsedExternals - 1],
-              nameStart,
-              nameLength
-            ) < 0
-          );
-        }
-
-        set(externalStarts, parsedExternals, nameStart);
-        set(externalLengths, parsedExternals, nameLength);
-        parsedExternals += 1;
-        setByte(expected, 0, 34);
-        setByte(expected, 1, 10);
-        cursor = consumeMetadata(source, cursor, expected, 2);
-        moreExternals = source[cursor] == 32;
-        if (moreExternals) {
-          writeAscii(expected, 0, "  - ");
-          setByte(expected, 4, 34);
-          cursor = consumeMetadata(source, cursor, expected, 5);
-        }
-      }
-    }
-
-    writeAscii(expected, 0, "modules:");
-    setByte(expected, 8, 10);
-    writeAscii(expected, 9, "  - name: ");
-    setByte(expected, 19, 34);
-    cursor = consumeMetadata(source, cursor, expected, 20);
-    long parsedModules = 0;
-    long parsedImports = 0;
-    boolean moreModules = true;
-    while (moreModules) limit MAX_LOCAL_MODULES {
-      requireMetadata(parsedModules < MAX_LOCAL_MODULES);
-      long moduleStart = cursor;
-      cursor = consumeModuleName(source, cursor);
-      long moduleLength = cursor - moduleStart;
-      if (0 < parsedModules) {
-        requireMetadata(
-          compareModuleNames(
-            source,
-            moduleStarts[parsedModules - 1],
-            moduleLengths[parsedModules - 1],
-            moduleStart,
-            moduleLength
-          ) < 0
-        );
-      }
-
-      set(moduleStarts, parsedModules, moduleStart);
-      set(moduleLengths, parsedModules, moduleLength);
-      setByte(expected, 0, 34);
-      setByte(expected, 1, 10);
-      writeAscii(expected, 2, "    source: ");
-      setByte(expected, 14, 34);
-      cursor = consumeMetadata(source, cursor, expected, 15);
-      long sourceStart = cursor;
-      cursor = consumeSourcePath(source, cursor);
-      long sourceLength = cursor - sourceStart;
-      long previousSource = 0;
-      while (previousSource < parsedModules) limit MAX_LOCAL_MODULES {
-        requireMetadata(
-          sameText(
-            source,
-            sourceStarts[previousSource],
-            sourceLengths[previousSource],
-            sourceStart,
-            sourceLength
-          ) == false
-        );
-        previousSource += 1;
-      }
-
-      set(sourceStarts, parsedModules, sourceStart);
-      set(sourceLengths, parsedModules, sourceLength);
-      setByte(expected, 0, 34);
-      setByte(expected, 1, 10);
-      writeAscii(expected, 2, "    identity: ");
-      cursor = consumeMetadata(source, cursor, expected, 16);
-      set(identityStarts, parsedModules, cursor + 1);
-      cursor = consumeQuotedIdentity(source, cursor);
-      setByte(expected, 0, 10);
-      writeAscii(expected, 1, "    imports:");
-      cursor = consumeMetadata(source, cursor, expected, 13);
-
-      long moduleImportCount = 0;
-      if (source[cursor] == 32) {
-        writeAscii(expected, 0, " []");
-        setByte(expected, 3, 10);
-        cursor = consumeMetadata(source, cursor, expected, 4);
-      } else {
-        setByte(expected, 0, 10);
-        writeAscii(expected, 1, "      - ");
-        setByte(expected, 9, 34);
-        cursor = consumeMetadata(source, cursor, expected, 10);
-        boolean moreImports = true;
-        while (moreImports) limit MAX_IMPORTS_PER_MODULE {
-          requireMetadata(moduleImportCount < MAX_IMPORTS_PER_MODULE);
-          requireMetadata(parsedImports < MAX_IMPORTS);
-          long importStart = cursor;
-          cursor = consumeModuleName(source, cursor);
-          long importLength = cursor - importStart;
-          if (0 < moduleImportCount) {
-            requireMetadata(
-              compareModuleNames(
-                source,
-                edgeStarts[parsedImports - 1],
-                edgeLengths[parsedImports - 1],
-                importStart,
-                importLength
-              ) < 0
-            );
-          }
-
-          set(edgeOwners, parsedImports, parsedModules);
-          set(edgeStarts, parsedImports, importStart);
-          set(edgeLengths, parsedImports, importLength);
-          parsedImports += 1;
-          moduleImportCount += 1;
-          setByte(expected, 0, 34);
-          setByte(expected, 1, 10);
-          cursor = consumeMetadata(source, cursor, expected, 2);
-          moreImports = false;
-          if (cursor + 2 < bufferLength(source)) {
-            moreImports = source[cursor + 2] == 32;
-          }
-
-          if (moreImports) {
-            writeAscii(expected, 0, "      - ");
-            setByte(expected, 8, 34);
-            cursor = consumeMetadata(source, cursor, expected, 9);
-          }
-        }
-      }
-
-      parsedModules += 1;
-      moreModules = cursor < bufferLength(source);
-      if (moreModules) {
-        writeAscii(expected, 0, "  - name: ");
-        setByte(expected, 10, 34);
-        cursor = consumeMetadata(source, cursor, expected, 11);
-      }
-    }
-
-    requireMetadata(0 < parsedModules);
-    long rootModule = listedIndex(
+    long root = listedIndex(
       source,
       moduleStarts,
       moduleLengths,
-      parsedModules,
+      local.modules,
       rootStart,
-      rootLength
+      rootEnd - rootStart
     );
-    requireMetadata(-1 < rootModule);
-    long external = 0;
-    while (external < parsedExternals) limit MAX_EXTERNAL_MODULES {
-      requireMetadata(
-        listedIndex(
-          source,
-          moduleStarts,
-          moduleLengths,
-          parsedModules,
-          externalStarts[external],
-          externalLengths[external]
-        ) < 0
-      );
-      external += 1;
-    }
-
-    long edge = 0;
-    while (edge < parsedImports) limit MAX_IMPORTS {
-      long localTarget = listedIndex(
-        source,
-        moduleStarts,
-        moduleLengths,
-        parsedModules,
-        edgeStarts[edge],
-        edgeLengths[edge]
-      );
-      long externalTarget = -1;
-      boolean resolved = -1 < localTarget;
-      if (resolved == false) {
-        externalTarget = listedIndex(
-          source,
-          externalStarts,
-          externalLengths,
-          parsedExternals,
-          edgeStarts[edge],
-          edgeLengths[edge]
-        );
-        resolved = -1 < externalTarget;
-      }
-
-      requireMetadata(resolved);
-      requireMetadata((localTarget == edgeOwners[edge]) == false);
-      long resolvedTarget = localTarget;
-      if (resolvedTarget < 0) {
-        resolvedTarget = 0 - externalTarget - 1;
-      }
-
-      set(edgeTargets, edge, resolvedTarget);
-      edge += 1;
-    }
-
-    requireMetadata(cursor == bufferLength(source));
-    validateGraph(parsedModules, rootModule, parsedImports, edgeOwners, edgeTargets);
-    return new BootstrapModuleManifestPlan(
-      parsedModules,
-      parsedExternals,
-      parsedImports,
-      rootModule
+    requireMetadata(-1 < root);
+    BootstrapModuleManifestPlan plan = new BootstrapModuleManifestPlan(
+      local.modules,
+      external.end,
+      local.imports,
+      root
     );
+    bindImports(
+      source,
+      plan,
+      externalStarts,
+      externalLengths,
+      moduleStarts,
+      moduleLengths,
+      edgeOwners,
+      edgeStarts,
+      edgeLengths,
+      edgeTargets
+    );
+    validateGraph(plan, edgeOwners, edgeTargets, leafFirstOrder);
+    return plan;
   }
 }

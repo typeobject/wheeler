@@ -63,8 +63,7 @@ final class NativeBootstrapGraphFixture {
     boolean[] graphFunctions = new boolean[program.functions().size()];
     for (int function = 0; function < graphFunctions.length; function++) {
       String name = program.function(function).name();
-      graphFunctions[function] = name.endsWith("module_manifest::validateGraph")
-          || name.endsWith("module_manifest::firstOwnerEdge");
+      graphFunctions[function] = name.endsWith("module_manifest::validateGraph");
     }
     long[] transitions = {0, 0};
     var machine = VirtualMachine.withBinaryInput(program, source, OUTPUT_BYTES, transition -> {

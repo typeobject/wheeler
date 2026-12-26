@@ -90,6 +90,20 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         loops + "LoopLocalTypeProducts.w");
   }
 
+  @Test
+  void keepsCompilerInputBindingWithinTheScannerAndFrameLimits() throws Exception {
+    String closure = "compiler/closure/";
+    checkFrames(
+        "compiler/Driver.w",
+        "compiler/frontend/modules/Headers.w",
+        "compiler/graphs/plans/ExecutableOwnerKinds.w",
+        closure + "ArchiveSources.w",
+        closure + "ClosurePlan.w",
+        closure + "inputs/CompilerInputs.w",
+        closure + "ModuleManifest.w",
+        closure + "PackageTarget.w");
+  }
+
   private static void checkFrames(String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.
