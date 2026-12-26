@@ -7,6 +7,7 @@ import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -57,11 +58,54 @@ final class NativeCompilerQualifiedSourceCallProductsExampleTest {
     assertEquals(77, machine.global("target"));
   }
 
+  @Test
+  void rejectsPartialQualifiersAndCallsOutsideTheBodyWindow() throws Exception {
+    var whole = program();
+    for (String source : List.of("Xzeta::run(value)", "wrong. zeta::run(value)",
+        "zeta:run(value)", "zeta:::run(value)", "zeta::run(one) missing::run(two)")) {
+      assertRejected(machine(whole, source), source);
+    }
+
+    String source = "zeta::run(value)";
+    assertRejected(machine(program("1", "bufferLength(input) - 1"), source), "prefix");
+    assertRejected(machine(program("0", "bufferLength(input) - 1"), source), "close");
+  }
+
+  @Test
+  void publishesAllNestedCallsInSourceOrderAndRejectsOneMore() throws Exception {
+    var whole = program();
+    var nested = machine(whole, "alpha.beta::run(zeta::run(value))");
+    nested.run();
+    assertEquals(2, nested.global("callCount"));
+    assertEquals(1, nested.global("target"));
+    assertEquals(2, nested.global("second"));
+
+    String call = "zeta::run(value) ";
+    var full = machine(whole, call.repeat(256));
+    CompilerMachineRunner.runWithoutRewindHistory(full);
+    assertEquals(1, full.global("valid"));
+    assertEquals(256, full.global("callCount"));
+    assertEquals(2, full.global("last"));
+    assertRejected(machine(whole, call.repeat(257)), "excess");
+  }
+
+  private static void assertRejected(VirtualMachine machine, String label) {
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertEquals(0, machine.global("valid"), label);
+    assertEquals(0, machine.global("callCount"), label);
+    assertEquals(77, machine.global("target"), label);
+    assertEquals(78, machine.global("last"), label);
+  }
+
   private static VirtualMachine machine(Program program, String source) {
     return new VirtualMachine(program, source.getBytes(StandardCharsets.UTF_8));
   }
 
   private static Program program() throws Exception {
+    return program("0", "bufferLength(input)");
+  }
+
+  private static Program program(String start, String length) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.qualified_source_call_products"));
@@ -74,6 +118,8 @@ final class NativeCompilerQualifiedSourceCallProductsExampleTest {
           state long valid = 0;
           state long callCount = 0;
           state long target = 0;
+          state long second = 0;
+          state long last = 0;
 
           entry void main(borrow utf8 input) {
             region products = new region(/* bytes= */ 1277958, /* allocations= */ 8);
@@ -106,10 +152,11 @@ final class NativeCompilerQualifiedSourceCallProductsExampleTest {
             region output = new region(/* bytes= */ 8192, /* allocations= */ 1);
             words calls = allocate(output, /* length= */ 1024);
             set(calls, 768, 77);
+            set(calls, 1023, 78);
             QualifiedSourceCallPlan plan = resolveQualifiedSourceCallProducts(
               input,
-              /* bodyStart= */ 0,
-              bufferLength(input),
+              /* bodyStart= */ %s,
+              %s,
               callableNames,
               /* firstImportedCallable= */ 1,
               /* importedCallableCount= */ 2,
@@ -128,6 +175,8 @@ final class NativeCompilerQualifiedSourceCallProductsExampleTest {
             }
             callCount = plan.callCount;
             target = calls[768];
+            second = calls[769];
+            last = calls[1023];
             drop(calls);
             drop(output);
             drop(callableRanks);
@@ -143,7 +192,7 @@ final class NativeCompilerQualifiedSourceCallProductsExampleTest {
             drop(products);
           }
         }
-        """);
+        """.formatted(start, length));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.qualified_source_call_products");
   }

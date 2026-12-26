@@ -25,35 +25,31 @@ classical class SourceCallProducts {
   /// Reports one exact call-to-statement join.
   public record SourceCallStatementPlan(long callCount, boolean valid) {}
 
-  private long closingParen(
-    borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    long open,
-    long tokenCount
+  /// Every scanner stages the same source span, arity and selected target.
+  public void stageSourceCall(
+    borrow mut words calls,
+    long row,
+    long start,
+    long length,
+    long arity,
+    long target
   ) {
-    long depth = 1;
-    long cursor = open + 1;
-    while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_OPEN_PAREN)
-      ) {
-        depth += 1;
-      }
+    set(calls, row, start);
+    set(calls, 256 + row, length);
+    set(calls, 512 + row, arity);
+    set(calls, 768 + row, target);
+  }
 
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_CLOSE_PAREN)
-      ) {
-        depth -= 1;
-        if (depth == 0) {
-          return cursor;
-        }
-      }
-
-      cursor += 1;
-    }
-
-    return -1;
+  /// Keep all four columns aligned when merging and publishing call rows.
+  public void copySourceCall(borrow mut words from, long row, borrow mut words to, long target) {
+    stageSourceCall(
+      to,
+      target,
+      from[row],
+      from[256 + row],
+      from[512 + row],
+      from[768 + row]
+    );
   }
 
   private boolean sameName(
@@ -83,7 +79,8 @@ classical class SourceCallProducts {
     return bodyCursor == bodyEnd;
   }
 
-  private boolean sameProductName(
+  /// Compare a scanner name with a closed callable or qualifier name.
+  public boolean sameCallProductName(
     borrow utf8 body,
     long bodyStart,
     long bodyLength,
@@ -95,8 +92,20 @@ classical class SourceCallProducts {
       return false;
     }
 
+    if (nameStart < 0) {
+      return false;
+    }
+
+    if (bufferLength(names) - nameStart < nameLength) {
+      return false;
+    }
+
+    if (MAX_QUALIFIED_NAME_BYTES < nameLength) {
+      return false;
+    }
+
     long offset = 0;
-    while (offset < bodyLength) limit 256 {
+    while (offset < bodyLength) limit MAX_QUALIFIED_NAME_BYTES {
       if (utf8Scalar(body, bodyStart + offset) != names[nameStart + offset]) {
         return false;
       }
@@ -125,7 +134,7 @@ classical class SourceCallProducts {
       long callable = firstCallable + offset;
       if (callableParameterCounts[callable] == arity) {
         if (
-          sameProductName(
+          sameCallProductName(
             body,
             bodyNameStart,
             bodyNameLength,
@@ -466,6 +475,48 @@ classical class SourceCallProducts {
     return new SourceCallStatementPlan(callCount, true);
   }
 
+  // The dependency table holds callable indices. Missing exports have a
+  // negative index. Two visible matches are ambiguous even at equal rank.
+  private long importedTarget(
+    borrow utf8 body,
+    long start,
+    long length,
+    long arity,
+    borrow byteview names,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words arities,
+    long count,
+    borrow mut words dependencies
+  ) {
+    long target = -1;
+    long row = 0;
+    while (row < count) limit MAX_CALLABLES {
+      long candidate = dependencies[MAX_CALLABLES + row];
+      if (-1 < candidate) {
+        if (arities[candidate] == arity) {
+          if (
+            sameCallProductName(
+              body,
+              start,
+              length,
+              names,
+              starts[candidate],
+              lengths[candidate]
+            )
+          ) {
+            assert(target == -1);
+            target = candidate;
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return target;
+  }
+
   private long resolveSelectedUtf8ProductSourceCallProducts(
     boolean includeLocal,
     boolean includeImported,
@@ -508,91 +559,59 @@ classical class SourceCallProducts {
     assert(-1 < tokenCount);
     long callCount = 0;
     long token = 0;
+    long end = bodyStart + bodyLength;
     while (token + 1 < tokenCount) limit MAX_COMPILER_TOKENS {
-      long selectedStart = tokenStarts[token];
-      if (bodyStart - 1 < selectedStart) {
-        if (selectedStart < bodyStart + bodyLength) {
-          if (tokenKinds[token] == 1) {
-            boolean unqualifiedCall = true;
-            if (1 < token) {
-              if (
-                punctuationAt(body, tokenKinds, tokenStarts, token - 1, PUNCTUATION_COLON)
-              ) {
-                if (
-                  punctuationAt(body, tokenKinds, tokenStarts, token - 2, PUNCTUATION_COLON)
-                ) {
-                  unqualifiedCall = false;
-                }
-              }
-            }
+      if (sourceCallKind(body, tokenKinds, tokenStarts, token, bodyStart, end) == 1) {
+        long arity = sourceCallArity(
+          body,
+          tokenKinds,
+          tokenStarts,
+          token + 1,
+          tokenCount,
+          end
+        );
+        assert(-1 < arity);
+        long start = tokenStarts[token];
+        long length = tokenLengths[token];
+        long target = matchingProductCallable(
+          body,
+          start,
+          length,
+          arity,
+          names,
+          firstLocalCallable,
+          localCallableCount,
+          callableNameStarts,
+          callableNameLengths,
+          callableParameterCounts
+        );
 
-            if (unqualifiedCall) {
-              if (
-                punctuationAt(body, tokenKinds, tokenStarts, token + 1, PUNCTUATION_OPEN_PAREN)
-              ) {
-                long close = closingParen(body, tokenKinds, tokenStarts, token + 1, tokenCount);
-                assert(-1 < close);
-                long arity = parameterCount(body, tokenKinds, tokenStarts, token + 1, close);
-                assert(-1 < arity);
-                long local = matchingProductCallable(
-                  body,
-                  tokenStarts[token],
-                  tokenLengths[token],
-                  arity,
-                  names,
-                  firstLocalCallable,
-                  localCallableCount,
-                  callableNameStarts,
-                  callableNameLengths,
-                  callableParameterCounts
-                );
-                long selectedTarget = -1;
-                if (-1 < local) {
-                  if (includeLocal) {
-                    selectedTarget = local;
-                  }
-                } else {
-                  if (includeImported) {
-                    long imported = -1;
-                    long product = 0;
-                    while (product < dependencyCount) limit MAX_CALLABLES {
-                      long candidate = dependencyRows[4096 + product];
-                      if (-1 < candidate) {
-                        if (callableParameterCounts[candidate] == arity) {
-                          if (
-                            sameProductName(
-                              body,
-                              tokenStarts[token],
-                              tokenLengths[token],
-                              names,
-                              callableNameStarts[candidate],
-                              callableNameLengths[candidate]
-                            )
-                          ) {
-                            assert(imported == -1);
-                            imported = candidate;
-                          }
-                        }
-                      }
-
-                      product += 1;
-                    }
-
-                    selectedTarget = imported;
-                  }
-                }
-
-                if (-1 < selectedTarget) {
-                  assert(callCount < MAX_CALLS_PER_BODY);
-                  set(stagedCalls, callCount, tokenStarts[token]);
-                  set(stagedCalls, 256 + callCount, tokenLengths[token]);
-                  set(stagedCalls, 512 + callCount, arity);
-                  set(stagedCalls, 768 + callCount, selectedTarget);
-                  callCount += 1;
-                }
-              }
-            }
+        // Local declarations shadow imports even for the imported-only view.
+        if (target < 0) {
+          if (includeImported) {
+            target = importedTarget(
+              body,
+              start,
+              length,
+              arity,
+              names,
+              callableNameStarts,
+              callableNameLengths,
+              callableParameterCounts,
+              dependencyCount,
+              dependencyRows
+            );
           }
+        } else {
+          if (includeLocal == false) {
+            target = -1;
+          }
+        }
+
+        if (-1 < target) {
+          assert(callCount < MAX_CALLS_PER_BODY);
+          stageSourceCall(stagedCalls, callCount, start, length, arity, target);
+          callCount += 1;
         }
       }
 
@@ -601,10 +620,7 @@ classical class SourceCallProducts {
 
     long call = 0;
     while (call < callCount) limit MAX_CALLS_PER_BODY {
-      set(callRows, call, stagedCalls[call]);
-      set(callRows, 256 + call, stagedCalls[256 + call]);
-      set(callRows, 512 + call, stagedCalls[512 + call]);
-      set(callRows, 768 + call, stagedCalls[768 + call]);
+      copySourceCall(stagedCalls, call, callRows, call);
       call += 1;
     }
 
@@ -832,9 +848,14 @@ classical class SourceCallProducts {
         if (
           punctuationAt(body, tokenKinds, tokenStarts, token + 1, PUNCTUATION_OPEN_PAREN)
         ) {
-          long close = closingParen(body, tokenKinds, tokenStarts, token + 1, tokenCount);
-          assert(-1 < close);
-          long arity = parameterCount(body, tokenKinds, tokenStarts, token + 1, close);
+          long arity = sourceCallArity(
+            body,
+            tokenKinds,
+            tokenStarts,
+            token + 1,
+            tokenCount,
+            bufferLength(body)
+          );
           assert(-1 < arity);
           long local = matchingCallable(
             body,
@@ -863,10 +884,14 @@ classical class SourceCallProducts {
             );
             if (-1 < imported) {
               assert(callCount < MAX_CALLS_PER_BODY);
-              set(callRows, callCount, tokenStarts[token]);
-              set(callRows, 256 + callCount, tokenLengths[token]);
-              set(callRows, 512 + callCount, arity);
-              set(callRows, 768 + callCount, imported);
+              stageSourceCall(
+                callRows,
+                callCount,
+                tokenStarts[token],
+                tokenLengths[token],
+                arity,
+                imported
+              );
               callCount += 1;
             }
           }

@@ -1,9 +1,10 @@
-//! Resolves canonically qualified imported calls from closed target products.
+//! Resolves qualified calls from the names and ranks of direct imports.
 
 module wheeler.compiler.closure.qualified_source_call_products;
 
 import wheeler.compiler.closure.callable_signature_products;
 import wheeler.compiler.closure.source_call_argument_layouts;
+import wheeler.compiler.closure.source_call_products;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.module_linker;
 import wheeler.compiler.source_scalars;
@@ -14,151 +15,163 @@ classical class QualifiedSourceCallProducts {
   private const long MAX_CALLABLES = 4096;
   private const long MAX_CALLS = SOURCE_CALL_COUNT_LIMIT;
   private const long MAX_NAME_BYTES = 1048576;
-  private const long PUNCTUATION_UNDERSCORE = 95;
-  private const long TOKEN_ARENA_BYTES = 98320;
+  private const long STAGING_BYTES = (3 * MAX_COMPILER_TOKENS + CALL_ROWS) * 8;
 
-  /// Reports one atomically published qualified-call table.
+  /// Reports one complete qualified-call table.
   public record QualifiedSourceCallPlan(long callCount, boolean valid) {}
 
-  private long closingParen(
+  // Walk whole tokens back from the separator. A byte walk can stop at an
+  // uppercase letter and silently resolve the remaining lowercase suffix.
+  private long qualifierStart(
     borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    long open,
-    long tokenCount
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token,
+    long bodyStart
   ) {
-    long depth = 1;
-    long cursor = open + 1;
-    while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_OPEN_PAREN)
-      ) {
-        depth += 1;
+    if (token < 3) {
+      return -1;
+    }
+
+    long end = starts[token] - 2;
+    if (punctuationAt(source, kinds, starts, token - 2, PUNCTUATION_COLON) == false) {
+      return -1;
+    }
+
+    if (starts[token - 2] != end) {
+      return -1;
+    }
+
+    long segment = token - 3;
+    while (-1 < segment) limit MAX_COMPILER_TOKENS {
+      if (kinds[segment] != 1) {
+        return -1;
       }
 
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_CLOSE_PAREN)
-      ) {
-        depth -= 1;
-        if (depth == 0) {
-          return cursor;
+      long first = starts[segment];
+      if (first < bodyStart) {
+        return -1;
+      }
+
+      if (MAX_QUALIFIED_NAME_BYTES < end - first) {
+        return -1;
+      }
+
+      if (first + lengths[segment] != starts[segment + 1]) {
+        return -1;
+      }
+
+      // The scanner already checked the identifier. Module segments here
+      // admit lowercase ASCII, digits after the first byte and underscores.
+      long cursor = first;
+      while (cursor < starts[segment + 1]) limit MAX_QUALIFIED_NAME_BYTES {
+        long scalar = utf8Scalar(source, cursor);
+        if (64 < scalar) {
+          if (scalar < 91) {
+            return -1;
+          }
         }
+
+        if (127 < scalar) {
+          return -1;
+        }
+
+        cursor += 1;
       }
 
-      cursor += 1;
+      if (segment == 0) {
+        return first;
+      }
+
+      long previous = segment - 1;
+      if (punctuationAt(source, kinds, starts, previous, PUNCTUATION_DOT) == false) {
+        if (punctuationAt(source, kinds, starts, previous, PUNCTUATION_COLON)) {
+          return -1;
+        }
+
+        if (kinds[previous] == 2) {
+          if (starts[previous] + lengths[previous] == first) {
+            return -1;
+          }
+        }
+
+        return first;
+      }
+
+      if (starts[previous] + 1 != first) {
+        return -1;
+      }
+
+      segment -= 2;
     }
 
     return -1;
   }
 
-  private boolean sameBytes(
+  // The qualifier and dependency rank are relative to the import view.
+  // Callable names and parameters use absolute rows in the joined table.
+  private long selectTarget(
     borrow utf8 source,
-    long sourceStart,
-    long sourceLength,
-    borrow byteview product,
-    long productStart,
-    long productLength
+    long qualifier,
+    long name,
+    long length,
+    long arity,
+    borrow byteview names,
+    long first,
+    long count,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words arities,
+    borrow byteview modules,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words moduleRanks,
+    borrow mut words ranks
   ) {
-    if (sourceLength != productLength) {
-      return false;
-    }
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_CALLABLES {
+      long target = first + row;
+      if (moduleRanks[row] == ranks[row]) {
+        if (arities[target] == arity) {
+          if (
+            sameCallProductName(
+              source,
+              name,
+              length,
+              names,
+              starts[target],
+              lengths[target]
+            )
+          ) {
+            if (
+              sameCallProductName(
+                source,
+                qualifier,
+                name - 2 - qualifier,
+                modules,
+                moduleStarts[row],
+                moduleLengths[row]
+              )
+            ) {
+              if (-1 < selected) {
+                return -1;
+              }
 
-    long offset = 0;
-    while (offset < sourceLength) limit 256 {
-      if (utf8Scalar(source, sourceStart + offset) != product[productStart + offset]) {
-        return false;
-      }
-
-      offset += 1;
-    }
-
-    return true;
-  }
-
-  private boolean qualifierScalar(long scalar) {
-    boolean accepted = PUNCTUATION_DOT == scalar;
-    if (PUNCTUATION_UNDERSCORE == scalar) {
-      accepted = true;
-    }
-
-    if (96 < scalar) {
-      if (scalar < 123) {
-        accepted = true;
-      }
-    }
-
-    if (47 < scalar) {
-      if (scalar < 58) {
-        accepted = true;
-      }
-    }
-
-    return accepted;
-  }
-
-  private long qualifierStart(borrow utf8 source, long end) {
-    long cursor = end;
-    while (0 < cursor) limit 256 {
-      long scalar = utf8Scalar(source, cursor - 1);
-      if (qualifierScalar(scalar)) {
-        cursor -= 1;
-      } else {
-        return cursor;
-      }
-    }
-
-    return cursor;
-  }
-
-  private boolean canonicalQualifier(borrow utf8 source, long start, long length) {
-    if (length < 1) {
-      return false;
-    }
-
-    if (256 < length) {
-      return false;
-    }
-
-    boolean segmentStart = true;
-    long offset = 0;
-    while (offset < length) limit 256 {
-      long scalar = utf8Scalar(source, start + offset);
-      if (scalar == PUNCTUATION_DOT) {
-        if (segmentStart) {
-          return false;
-        }
-
-        segmentStart = true;
-      } else {
-        boolean first = 96 < scalar;
-        if (122 < scalar) {
-          first = false;
-        }
-
-        if (scalar == PUNCTUATION_UNDERSCORE) {
-          first = true;
-        }
-
-        if (segmentStart) {
-          if (first == false) {
-            return false;
-          }
-        } else {
-          if (qualifierScalar(scalar) == false) {
-            return false;
+              selected = target;
+            }
           }
         }
-
-        segmentStart = false;
       }
 
-      offset += 1;
+      row += 1;
     }
 
-    return segmentStart == false;
+    return selected;
   }
 
-  /// Resolves qualified calls against target-aligned module names and direct ranks.
+  /// Resolve qualified calls against target-aligned module names and direct ranks.
   public QualifiedSourceCallPlan resolveQualifiedSourceCallProducts(
     borrow utf8 source,
     long bodyStart,
@@ -192,171 +205,78 @@ classical class QualifiedSourceCallProducts {
     assert(MAX_CALLABLES - 1 < bufferLength(importedDependencyRanks));
     assert(bufferLength(callRows) == CALL_ROWS);
 
-    region tokens = new region(/* bytes= */ TOKEN_ARENA_BYTES, /* allocations= */ 3);
-    words tokenKinds = allocate(tokens, MAX_COMPILER_TOKENS);
-    words tokenStarts = allocate(tokens, MAX_COMPILER_TOKENS);
-    words tokenLengths = allocate(tokens, MAX_COMPILER_TOKENS);
-    region staging = new region(/* bytes= */ 8192, /* allocations= */ 1);
-    words stagedCalls = allocate(staging, CALL_ROWS);
-    long tokenCount = scanSemanticTokens(source, tokenKinds, tokenStarts, tokenLengths);
-    boolean valid = -1 < tokenCount;
-    long callCount = 0;
+    region tokens = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 4);
+    words kinds = allocate(tokens, MAX_COMPILER_TOKENS);
+    words starts = allocate(tokens, MAX_COMPILER_TOKENS);
+    words lengths = allocate(tokens, MAX_COMPILER_TOKENS);
+    words staged = allocate(tokens, CALL_ROWS);
+    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    boolean valid = -1 < count;
+    long end = bodyStart + bodyLength;
+    long calls = 0;
     long token = 0;
-    while (token + 1 < tokenCount) limit MAX_COMPILER_TOKENS {
-      long callStart = tokenStarts[token];
-      if (bodyStart - 1 < callStart) {
-        if (callStart < bodyStart + bodyLength) {
-          if (tokenKinds[token] == 1) {
-            if (
-              punctuationAt(source, tokenKinds, tokenStarts, token + 1, PUNCTUATION_OPEN_PAREN)
-            ) {
-              boolean qualifiedTokens = false;
-              if (1 < token) {
-                if (
-                  punctuationAt(source, tokenKinds, tokenStarts, token - 1, PUNCTUATION_COLON)
-                ) {
-                  if (
-                    punctuationAt(
-                      source,
-                      tokenKinds,
-                      tokenStarts,
-                      token - 2,
-                      PUNCTUATION_COLON
-                    )
-                  ) {
-                    qualifiedTokens = true;
-                  }
-                }
-              }
-
-              if (qualifiedTokens) {
-                if (1 < callStart) {
-                  if (utf8Scalar(source, callStart - 1) == PUNCTUATION_COLON) {
-                    if (utf8Scalar(source, callStart - 2) == PUNCTUATION_COLON) {} else {
-                      valid = false;
-                    }
-                  } else {
-                    valid = false;
-                  }
-                } else {
-                  valid = false;
-                }
-              }
-
-              if (1 < callStart) {
-                if (utf8Scalar(source, callStart - 1) == PUNCTUATION_COLON) {
-                  if (utf8Scalar(source, callStart - 2) == PUNCTUATION_COLON) {
-                    long qualifierEnd = callStart - 2;
-                    long qualifierBegin = qualifierStart(source, qualifierEnd);
-                    long qualifierLength = qualifierEnd - qualifierBegin;
-                    if (canonicalQualifier(source, qualifierBegin, qualifierLength)) {} else {
-                      valid = false;
-                    }
-
-                    long close = closingParen(
-                      source,
-                      tokenKinds,
-                      tokenStarts,
-                      token + 1,
-                      tokenCount
-                    );
-                    if (-1 < close) {} else {
-                      valid = false;
-                    }
-
-                    long arity = -1;
-                    if (-1 < close) {
-                      arity = parameterCount(source, tokenKinds, tokenStarts, token + 1, close);
-                    }
-
-                    if (-1 < arity) {} else {
-                      valid = false;
-                    }
-
-                    long selected = -1;
-                    long imported = 0;
-                    while (imported < importedCallableCount) limit MAX_CALLABLES {
-                      long callable = firstImportedCallable + imported;
-                      if (
-                        qualifierDependencyRanks[imported] == importedDependencyRanks[imported]
-                      ) {
-                        if (callableParameterCounts[callable] == arity) {
-                          if (
-                            sameBytes(
-                              source,
-                              qualifierBegin,
-                              qualifierLength,
-                              qualifierNames,
-                              qualifierNameStarts[imported],
-                              qualifierNameLengths[imported]
-                            )
-                          ) {
-                            if (
-                              sameBytes(
-                                source,
-                                callStart,
-                                tokenLengths[token],
-                                callableNames,
-                                callableNameStarts[callable],
-                                callableNameLengths[callable]
-                              )
-                            ) {
-                              if (selected < 0) {
-                                selected = callable;
-                              } else {
-                                valid = false;
-                              }
-                            }
-                          }
-                        }
-                      }
-
-                      imported += 1;
-                    }
-
-                    if (selected < 0) {
-                      valid = false;
-                    }
-
-                    if (callCount < MAX_CALLS) {} else {
-                      valid = false;
-                    }
-
-                    if (valid) {
-                      set(stagedCalls, callCount, callStart);
-                      set(stagedCalls, 256 + callCount, tokenLengths[token]);
-                      set(stagedCalls, 512 + callCount, arity);
-                      set(stagedCalls, 768 + callCount, selected);
-                      callCount += 1;
-                    }
-                  }
-                }
-              }
-            }
-          }
+    while (token + 1 < count) limit MAX_COMPILER_TOKENS {
+      if (sourceCallKind(source, kinds, starts, token, bodyStart, end) == 2) {
+        long first = qualifierStart(source, kinds, starts, lengths, token, bodyStart);
+        long arity = sourceCallArity(source, kinds, starts, token + 1, count, end);
+        if (first < 0) {
+          valid = false;
+          break;
         }
+
+        if (arity < 0) {
+          valid = false;
+          break;
+        }
+
+        long target = selectTarget(
+          source,
+          first,
+          starts[token],
+          lengths[token],
+          arity,
+          callableNames,
+          firstImportedCallable,
+          importedCallableCount,
+          callableNameStarts,
+          callableNameLengths,
+          callableParameterCounts,
+          qualifierNames,
+          qualifierNameStarts,
+          qualifierNameLengths,
+          qualifierDependencyRanks,
+          importedDependencyRanks
+        );
+        if (target < 0) {
+          valid = false;
+          break;
+        }
+
+        if (calls == MAX_CALLS) {
+          valid = false;
+          break;
+        }
+
+        stageSourceCall(staged, calls, starts[token], lengths[token], arity, target);
+        calls += 1;
       }
 
       token += 1;
     }
 
+    long published = 0;
     if (valid) {
-      long call = 0;
-      while (call < callCount) limit MAX_CALLS {
-        set(callRows, call, stagedCalls[call]);
-        set(callRows, 256 + call, stagedCalls[256 + call]);
-        set(callRows, 512 + call, stagedCalls[512 + call]);
-        set(callRows, 768 + call, stagedCalls[768 + call]);
-        call += 1;
+      while (published < calls) limit MAX_CALLS {
+        copySourceCall(staged, published, callRows, published);
+        published += 1;
       }
     }
 
-    drop(stagedCalls);
-    drop(staging);
-    drop(tokenLengths);
-    drop(tokenStarts);
-    drop(tokenKinds);
+    drop(staged);
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
     drop(tokens);
-    return new QualifiedSourceCallPlan(callCount, valid);
+    return new QualifiedSourceCallPlan(published, valid);
   }
 }

@@ -58,6 +58,134 @@ final class NativeCompilerSourceModuleCallProductsExampleTest {
     assertEquals(78, machine.global("firstStatement"));
   }
 
+  @Test
+  void mergesBothRunsWithoutSeparatingTheirStatements() throws Exception {
+    var machine = merged(2, 0, 17);
+    var initial = machine.snapshot();
+    machine.run();
+
+    assertEquals(1, machine.global("valid"));
+    assertEquals(3, machine.global("count"));
+    assertEquals(0, machine.global("first"));
+    assertEquals(10, machine.global("middle"));
+    assertEquals(17, machine.global("last"));
+    assertEquals(1, machine.global("target"));
+    assertEquals(1, machine.global("statement"));
+    assertEquals(2, machine.global("endStatement"));
+
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(initial, machine.snapshot());
+  }
+
+  @Test
+  void rejectsDuplicateOutOfOrderAndExcessiveMergedCallsAtomically() throws Exception {
+    for (int[] run : new int[][] {{2, 0, 10}, {2, 17, 0}, {256, 0, 17}}) {
+      var machine = merged(run[0], run[1], run[2]);
+      CompilerMachineRunner.runWithoutRewindHistory(machine);
+
+      assertEquals(0, machine.global("valid"));
+      assertEquals(0, machine.global("count"));
+      assertEquals(run[1], machine.global("first"));
+      assertEquals(run[2], machine.global("middle"));
+      assertEquals(77, machine.global("last"));
+      assertEquals(2, machine.global("statement"));
+      assertEquals(78, machine.global("endStatement"));
+    }
+  }
+
+  private static VirtualMachine merged(int count, int first, int second) throws Exception {
+    var sources = new LinkedHashMap<>(CompilerSources.moduleClosure(
+        "wheeler.compiler.closure.source_module_call_products"));
+    sources.put("MergedCalls.w", """
+        module example.merged_calls;
+
+        import wheeler.compiler.closure.source_module_call_products;
+
+        classical class MergedCalls {
+          state long valid = 0;
+          state long count = 0;
+          state long first = 0;
+          state long middle = 0;
+          state long last = 0;
+          state long target = 0;
+          state long statement = 0;
+          state long endStatement = 0;
+
+          entry void main(borrow utf8 input) {
+            region arena = new region(1700000, 15);
+            words bodies = allocate(arena, 4096);
+            words sizes = allocate(arena, 4096);
+            words starts = allocate(arena, 4096);
+            words lengths = allocate(arena, 4096);
+            words arities = allocate(arena, 4096);
+            words moduleStarts = allocate(arena, 4096);
+            words moduleLengths = allocate(arena, 4096);
+            words moduleRanks = allocate(arena, 4096);
+            words ranks = allocate(arena, 4096);
+            bytes names = allocateBytes(arena, 3);
+            bytes modules = allocateBytes(arena, 1048576);
+            words statements = allocate(arena, 28672);
+            words calls = allocate(arena, 1024);
+            words owners = allocate(arena, 256);
+
+            set(bodies, 7, 42);
+            set(sizes, 7, bufferLength(input));
+            writeAscii(names, 0, "bar");
+            writeAscii(modules, 0, "ab");
+            set(lengths, 1, 3);
+            set(moduleLengths, 0, 2);
+            set(statements, 12289, 6);
+            set(statements, 16385, 10);
+            set(calls, 0, %d);
+            set(calls, 1, %d);
+            set(calls, 2, 77);
+            set(calls, 256, 3);
+            set(calls, 257, 3);
+            set(owners, 1, 2);
+            set(owners, 2, 78);
+
+            SourceModuleCallPlan plan = appendQualifiedSourceModuleCallProducts(
+              input, 42, 7, 1, bodies, sizes, names, starts, lengths, arities,
+              1, 1, modules, moduleStarts, moduleLengths, moduleRanks, ranks,
+              3, statements, %d, calls, owners
+            );
+            if (plan.valid) {
+              valid = 1;
+            }
+
+            count = plan.callCount;
+            first = calls[0];
+            middle = calls[1];
+            last = calls[2];
+            target = calls[769];
+            statement = owners[1];
+            endStatement = owners[2];
+
+            drop(owners);
+            drop(calls);
+            drop(statements);
+            drop(modules);
+            drop(names);
+            drop(ranks);
+            drop(moduleRanks);
+            drop(moduleLengths);
+            drop(moduleStarts);
+            drop(arities);
+            drop(lengths);
+            drop(starts);
+            drop(sizes);
+            drop(bodies);
+            drop(arena);
+          }
+        }
+        """.formatted(first, second, count));
+    var program = new WheelerCompiler().compileModuleFiles(sources, "example.merged_calls");
+    return new VirtualMachine(program, "foo() ab::bar()  foo()".getBytes(StandardCharsets.UTF_8));
+  }
+
   private static Program program(boolean detached) throws Exception {
     return program(detached, false);
   }

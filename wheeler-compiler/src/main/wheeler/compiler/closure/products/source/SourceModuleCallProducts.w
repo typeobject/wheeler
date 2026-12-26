@@ -1,4 +1,4 @@
-//! Collects source-ordered local calls across one retained module.
+//! Collects source-ordered calls across one module.
 
 module wheeler.compiler.closure.source_module_call_products;
 
@@ -11,11 +11,160 @@ classical class SourceModuleCallProducts {
   private const long MAX_CALLABLES = 64;
   private const long MAX_PRODUCT_CALLABLES = 4096;
   private const long STATEMENT_ROWS = 28672;
+  private const long STAGING_BYTES = 2 * (CALL_ROWS + CALL_COUNT_LIMIT) * 8;
 
   /// Reports one complete module-local call and statement product set.
   public record SourceModuleCallPlan(long callCount, boolean valid) {}
 
-  /// Adds qualified imported calls and republishes all calls in source order.
+  // The graph stores absolute archive offsets. Both scanners read the same
+  // module-relative body windows. Check them before subtracting the base.
+  private boolean validBodies(
+    long length,
+    long base,
+    long first,
+    long count,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long statementCount,
+    borrow mut words statements,
+    borrow mut words calls,
+    borrow mut words owners
+  ) {
+    assert(-1 < base);
+    assert(-1 < first);
+    assert(-1 < count);
+    assert(count < MAX_CALLABLES + 1);
+    assert(count < MAX_PRODUCT_CALLABLES - first + 1);
+    assert(bufferLength(starts) == MAX_PRODUCT_CALLABLES);
+    assert(bufferLength(lengths) == MAX_PRODUCT_CALLABLES);
+    assert(-1 < statementCount);
+    assert(statementCount < 4097);
+    assert(bufferLength(statements) == STATEMENT_ROWS);
+    assert(bufferLength(calls) == CALL_ROWS);
+    assert(bufferLength(owners) == CALL_COUNT_LIMIT);
+
+    long row = first;
+    while (row < first + count) limit MAX_CALLABLES {
+      if (starts[row] < base) {
+        return false;
+      }
+
+      if (lengths[row] < 1) {
+        return false;
+      }
+
+      if (length - (starts[row] - base) < lengths[row]) {
+        return false;
+      }
+
+      row += 1;
+    }
+
+    return true;
+  }
+
+  private void copyCalls(
+    long count,
+    borrow mut words calls,
+    borrow mut words owners,
+    long first,
+    borrow mut words destination,
+    borrow mut words statements
+  ) {
+    long row = 0;
+    while (row < count) limit CALL_COUNT_LIMIT {
+      copySourceCall(calls, row, destination, first + row);
+      set(statements, first + row, owners[row]);
+      row += 1;
+    }
+  }
+
+  // Every call takes its owner from the narrowest containing statement.
+  // Do this before a body joins the module so both scans use local rows.
+  private long appendBody(
+    long local,
+    long count,
+    long first,
+    long statementCount,
+    borrow mut words statements,
+    borrow mut words calls,
+    borrow mut words owners,
+    borrow mut words staged,
+    borrow mut words stagedOwners
+  ) {
+    if (CALL_COUNT_LIMIT - first < count) {
+      return -1;
+    }
+
+    SourceCallStatementPlan plan = bindSourceCallStatements(
+      count,
+      /* callSourceBase= */ 0,
+      local,
+      statementCount,
+      statements,
+      calls,
+      owners
+    );
+    if (plan.valid == false) {
+      return -1;
+    }
+
+    copyCalls(count, calls, owners, first, staged, stagedOwners);
+    return first + count;
+  }
+
+  // Each scan already visits call sites in source order. Merge the two
+  // runs into the expired body scratch and reject repeated coordinates.
+  private boolean merge(
+    long length,
+    long bareCount,
+    borrow mut words bare,
+    borrow mut words bareOwners,
+    long qualifiedCount,
+    borrow mut words qualified,
+    borrow mut words qualifiedOwners,
+    borrow mut words result,
+    borrow mut words owners
+  ) {
+    long left = 0;
+    long right = 0;
+    long prior = -1;
+    long count = bareCount + qualifiedCount;
+    while (left + right < count) limit CALL_COUNT_LIMIT {
+      long row = left + right;
+      boolean takeLeft = right == qualifiedCount;
+      if (left < bareCount) {
+        if (right < qualifiedCount) {
+          takeLeft = bare[left] < qualified[right];
+        }
+      }
+
+      if (takeLeft) {
+        copySourceCall(bare, left, result, row);
+        set(owners, row, bareOwners[left]);
+        left += 1;
+      } else {
+        copySourceCall(qualified, right, result, row);
+        set(owners, row, qualifiedOwners[right]);
+        right += 1;
+      }
+
+      long start = result[row];
+      if (start < prior + 1) {
+        return false;
+      }
+
+      if (length - 1 < start) {
+        return false;
+      }
+
+      prior = start;
+    }
+
+    return true;
+  }
+
+  /// Add qualified imported calls and publish all calls in source order.
   public SourceModuleCallPlan appendQualifiedSourceModuleCallProducts(
     borrow utf8 source,
     long archiveSourceStart,
@@ -42,34 +191,35 @@ classical class SourceModuleCallProducts {
   ) {
     assert(-1 < unqualifiedCallCount);
     assert(unqualifiedCallCount < CALL_COUNT_LIMIT + 1);
-    assert(bufferLength(callRows) == CALL_ROWS);
-    assert(bufferLength(callStatements) == CALL_COUNT_LIMIT);
-    region staging = new region(/* bytes= */ 20480, /* allocations= */ 4);
-    words combinedCalls = allocate(staging, CALL_ROWS);
-    words combinedStatements = allocate(staging, CALL_COUNT_LIMIT);
-    words bodyCalls = allocate(staging, CALL_ROWS);
-    words bodyStatements = allocate(staging, CALL_COUNT_LIMIT);
-    long initial = 0;
-    while (initial < unqualifiedCallCount) limit CALL_COUNT_LIMIT {
-      set(combinedCalls, initial, callRows[initial]);
-      set(combinedCalls, 256 + initial, callRows[256 + initial]);
-      set(combinedCalls, 512 + initial, callRows[512 + initial]);
-      set(combinedCalls, 768 + initial, callRows[768 + initial]);
-      set(combinedStatements, initial, callStatements[initial]);
-      initial += 1;
+    boolean valid = validBodies(
+      bufferLength(source),
+      archiveSourceStart,
+      firstCallable,
+      callableCount,
+      bodyStarts,
+      bodyLengths,
+      statementCount,
+      statementRows,
+      callRows,
+      callStatements
+    );
+    if (valid == false) {
+      return new SourceModuleCallPlan(0, false);
     }
 
-    boolean valid = true;
-    long combinedCount = unqualifiedCallCount;
-    long localCallable = 0;
-    while (localCallable < callableCount) limit MAX_CALLABLES {
-      long sourceCallable = firstCallable + localCallable;
-      long bodyStart = bodyStarts[sourceCallable] - archiveSourceStart;
-      long bodyLength = bodyLengths[sourceCallable];
-      QualifiedSourceCallPlan qualifiedPlan = resolveQualifiedSourceCallProducts(
+    region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 4);
+    words qualified = allocate(staging, CALL_ROWS);
+    words owners = allocate(staging, CALL_COUNT_LIMIT);
+    words bodyCalls = allocate(staging, CALL_ROWS);
+    words bodyStatements = allocate(staging, CALL_COUNT_LIMIT);
+    long count = 0;
+    long local = 0;
+    while (local < callableCount) limit MAX_CALLABLES {
+      long row = firstCallable + local;
+      QualifiedSourceCallPlan plan = resolveQualifiedSourceCallProducts(
         source,
-        bodyStart,
-        bodyLength,
+        bodyStarts[row] - archiveSourceStart,
+        bodyLengths[row],
         names,
         firstImportedCallable,
         importedCallableCount,
@@ -83,103 +233,64 @@ classical class SourceModuleCallProducts {
         importedDependencyRanks,
         bodyCalls
       );
-      if (qualifiedPlan.valid == false) {
+      if (plan.valid == false) {
         valid = false;
+        break;
       }
 
-      if (CALL_COUNT_LIMIT - combinedCount < qualifiedPlan.callCount) {
+      count = appendBody(
+        local,
+        plan.callCount,
+        count,
+        statementCount,
+        statementRows,
+        bodyCalls,
+        bodyStatements,
+        qualified,
+        owners
+      );
+      if (count < 0) {
         valid = false;
+        break;
       }
 
-      if (valid) {
-        SourceCallStatementPlan statementPlan = bindSourceCallStatements(
-          qualifiedPlan.callCount,
-          /* callSourceBase= */ 0,
-          localCallable,
-          statementCount,
-          statementRows,
-          bodyCalls,
-          bodyStatements
-        );
-        if (statementPlan.valid == false) {
-          valid = false;
-        }
-      }
-
-      long bodyCall = 0;
-      while (bodyCall < qualifiedPlan.callCount) limit CALL_COUNT_LIMIT {
-        if (valid) {
-          long target = combinedCount + bodyCall;
-          set(combinedCalls, target, bodyCalls[bodyCall]);
-          set(combinedCalls, 256 + target, bodyCalls[256 + bodyCall]);
-          set(combinedCalls, 512 + target, bodyCalls[512 + bodyCall]);
-          set(combinedCalls, 768 + target, bodyCalls[768 + bodyCall]);
-          set(combinedStatements, target, bodyStatements[bodyCall]);
-        }
-
-        bodyCall += 1;
-      }
-
-      combinedCount += qualifiedPlan.callCount;
-      localCallable += 1;
-    }
-
-    long published = 0;
-    while (published < combinedCount) limit CALL_COUNT_LIMIT {
-      long selected = -1;
-      long selectedStart = 32769;
-      long candidate = 0;
-      while (candidate < combinedCount) limit CALL_COUNT_LIMIT {
-        long candidateStart = combinedCalls[candidate];
-        if (candidateStart < selectedStart) {
-          selected = candidate;
-          selectedStart = candidateStart;
-        }
-
-        candidate += 1;
-      }
-
-      if (selected < 0) {
+      if (CALL_COUNT_LIMIT - unqualifiedCallCount < count) {
         valid = false;
+        break;
       }
 
-      if (valid) {
-        set(bodyCalls, published, combinedCalls[selected]);
-        set(bodyCalls, 256 + published, combinedCalls[256 + selected]);
-        set(bodyCalls, 512 + published, combinedCalls[512 + selected]);
-        set(bodyCalls, 768 + published, combinedCalls[768 + selected]);
-        set(bodyStatements, published, combinedStatements[selected]);
-        set(combinedCalls, selected, 32769);
-      }
-
-      published += 1;
+      local += 1;
     }
 
     if (valid) {
-      published = 0;
-      while (published < combinedCount) limit CALL_COUNT_LIMIT {
-        set(callRows, published, bodyCalls[published]);
-        set(callRows, 256 + published, bodyCalls[256 + published]);
-        set(callRows, 512 + published, bodyCalls[512 + published]);
-        set(callRows, 768 + published, bodyCalls[768 + published]);
-        set(callStatements, published, bodyStatements[published]);
-        published += 1;
-      }
+      valid = merge(
+        bufferLength(source),
+        unqualifiedCallCount,
+        callRows,
+        callStatements,
+        count,
+        qualified,
+        owners,
+        bodyCalls,
+        bodyStatements
+      );
+    }
+
+    long published = 0;
+    if (valid) {
+      published = unqualifiedCallCount + count;
+      copyCalls(published, bodyCalls, bodyStatements, 0, callRows, callStatements);
     }
 
     drop(bodyStatements);
     drop(bodyCalls);
-    drop(combinedStatements);
-    drop(combinedCalls);
+    drop(owners);
+    drop(qualified);
     drop(staging);
-    if (valid == false) {
-      return new SourceModuleCallPlan(0, false);
-    }
-
-    return new SourceModuleCallPlan(combinedCount, true);
+    return new SourceModuleCallPlan(published, valid);
   }
 
-  /// Resolves each callable body and publishes absolute call ranges atomically.
+  /// Resolve each callable body and publish module-relative call ranges atomically.
   public SourceModuleCallPlan materializeSourceModuleCallProducts(
     borrow utf8 source,
     long archiveSourceStart,
@@ -198,13 +309,6 @@ classical class SourceModuleCallProducts {
     borrow mut words callRows,
     borrow mut words callStatements
   ) {
-    assert(-1 < archiveSourceStart);
-    assert(-1 < firstCallable);
-    assert(-1 < callableCount);
-    assert(callableCount < MAX_CALLABLES + 1);
-    assert(callableCount < MAX_PRODUCT_CALLABLES - firstCallable + 1);
-    assert(bufferLength(bodyStarts) == MAX_PRODUCT_CALLABLES);
-    assert(bufferLength(bodyLengths) == MAX_PRODUCT_CALLABLES);
     assert(bufferLength(callableNameStarts) == MAX_PRODUCT_CALLABLES);
     assert(bufferLength(callableNameLengths) == MAX_PRODUCT_CALLABLES);
     assert(bufferLength(callableParameterCounts) == MAX_PRODUCT_CALLABLES);
@@ -214,112 +318,87 @@ classical class SourceModuleCallProducts {
       assert(bufferLength(dependencyRows) == 8192);
     }
 
-    assert(-1 < statementCount);
-    assert(statementCount < 4097);
-    assert(bufferLength(statementRows) == STATEMENT_ROWS);
-    assert(bufferLength(callRows) == CALL_ROWS);
-    assert(bufferLength(callStatements) == CALL_COUNT_LIMIT);
+    boolean valid = validBodies(
+      bufferLength(source),
+      archiveSourceStart,
+      firstCallable,
+      callableCount,
+      bodyStarts,
+      bodyLengths,
+      statementCount,
+      statementRows,
+      callRows,
+      callStatements
+    );
+    if (valid == false) {
+      return new SourceModuleCallPlan(0, false);
+    }
 
-    region staging = new region(/* bytes= */ 20480, /* allocations= */ 4);
+    region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 4);
     words stagedCalls = allocate(staging, CALL_ROWS);
     words stagedStatements = allocate(staging, CALL_COUNT_LIMIT);
     words bodyCalls = allocate(staging, CALL_ROWS);
     words bodyStatements = allocate(staging, CALL_COUNT_LIMIT);
-    boolean valid = true;
-    long callCount = 0;
-    long localCallable = 0;
-    while (localCallable < callableCount) limit MAX_CALLABLES {
-      long sourceCallable = firstCallable + localCallable;
-      long bodyStart = bodyStarts[sourceCallable] - archiveSourceStart;
-      long bodyLength = bodyLengths[sourceCallable];
-      if (bodyStart < 0) {
-        valid = false;
-      }
-
-      if (bodyLength < 1) {
-        valid = false;
-      }
-
-      long bodyCallCount = 0;
-      if (valid) {
-        if (0 < dependencyCount) {
-          bodyCallCount = resolveUtf8ProductSourceCallProducts(
-            source,
-            bodyStart,
-            bodyLength,
-            names,
-            /* firstLocalCallable= */ 0,
-            callableCount,
-            callableNameStarts,
-            callableNameLengths,
-            callableParameterCounts,
-            dependencyCount,
-            dependencyRows,
-            bodyCalls
-          );
-        } else {
-          bodyCallCount = resolveLocalUtf8ProductSourceCallProducts(
-            source,
-            bodyStart,
-            bodyLength,
-            names,
-            /* firstLocalCallable= */ 0,
-            callableCount,
-            callableNameStarts,
-            callableNameLengths,
-            callableParameterCounts,
-            bodyCalls
-          );
-        }
-
-        if (CALL_COUNT_LIMIT - callCount < bodyCallCount) {
-          valid = false;
-        }
-      }
-
-      if (valid) {
-        SourceCallStatementPlan statementPlan = bindSourceCallStatements(
-          bodyCallCount,
-          /* callSourceBase= */ 0,
-          localCallable,
-          statementCount,
-          statementRows,
-          bodyCalls,
-          bodyStatements
+    long count = 0;
+    long local = 0;
+    while (local < callableCount) limit MAX_CALLABLES {
+      long row = firstCallable + local;
+      long start = bodyStarts[row] - archiveSourceStart;
+      long length = bodyLengths[row];
+      long calls = 0;
+      if (0 < dependencyCount) {
+        calls = resolveUtf8ProductSourceCallProducts(
+          source,
+          start,
+          length,
+          names,
+          /* firstLocalCallable= */ 0,
+          callableCount,
+          callableNameStarts,
+          callableNameLengths,
+          callableParameterCounts,
+          dependencyCount,
+          dependencyRows,
+          bodyCalls
         );
-        if (statementPlan.valid == false) {
-          valid = false;
-        }
+      } else {
+        calls = resolveLocalUtf8ProductSourceCallProducts(
+          source,
+          start,
+          length,
+          names,
+          /* firstLocalCallable= */ 0,
+          callableCount,
+          callableNameStarts,
+          callableNameLengths,
+          callableParameterCounts,
+          bodyCalls
+        );
       }
 
-      long bodyCall = 0;
-      while (bodyCall < bodyCallCount) limit CALL_COUNT_LIMIT {
-        if (valid) {
-          long targetCall = callCount + bodyCall;
-          set(stagedCalls, targetCall, bodyCalls[bodyCall]);
-          set(stagedCalls, 256 + targetCall, bodyCalls[256 + bodyCall]);
-          set(stagedCalls, 512 + targetCall, bodyCalls[512 + bodyCall]);
-          set(stagedCalls, 768 + targetCall, bodyCalls[768 + bodyCall]);
-          set(stagedStatements, targetCall, bodyStatements[bodyCall]);
-        }
-
-        bodyCall += 1;
+      count = appendBody(
+        local,
+        calls,
+        count,
+        statementCount,
+        statementRows,
+        bodyCalls,
+        bodyStatements,
+        stagedCalls,
+        stagedStatements
+      );
+      if (count < 0) {
+        valid = false;
+        break;
       }
 
-      callCount += bodyCallCount;
-      localCallable += 1;
+      local += 1;
     }
 
+    long published = 0;
     if (valid) {
-      long call = 0;
-      while (call < callCount) limit CALL_COUNT_LIMIT {
-        set(callRows, call, stagedCalls[call]);
-        set(callRows, 256 + call, stagedCalls[256 + call]);
-        set(callRows, 512 + call, stagedCalls[512 + call]);
-        set(callRows, 768 + call, stagedCalls[768 + call]);
-        set(callStatements, call, stagedStatements[call]);
-        call += 1;
-      }
+      published = count;
+      copyCalls(count, stagedCalls, stagedStatements, 0, callRows, callStatements);
     }
 
     drop(bodyStatements);
@@ -327,10 +406,6 @@ classical class SourceModuleCallProducts {
     drop(stagedStatements);
     drop(stagedCalls);
     drop(staging);
-    if (valid == false) {
-      return new SourceModuleCallPlan(0, false);
-    }
-
-    return new SourceModuleCallPlan(callCount, true);
+    return new SourceModuleCallPlan(published, valid);
   }
 }

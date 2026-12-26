@@ -26,7 +26,10 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   @Test
   void bindsSourceCallTargetsWithinTheScannerAndFrameLimits() throws Exception {
     String source = "compiler/closure/products/source/";
-    checkFrames(source + "ArchiveStructuredSourceModuleCompiler.w",
+    checkFrames("compiler/closure/bodies/SourceCallProducts.w",
+        source + "ArchiveStructuredSourceModuleCompiler.w",
+        source + "SourceModuleCallProducts.w",
+        source + "imports/QualifiedSourceCallProducts.w",
         source + "entries/SourceEntryProducts.w",
         source + "imports/ImportedSourceCallTargets.w",
         source + "imports/SourceCallTargetTable.w",
