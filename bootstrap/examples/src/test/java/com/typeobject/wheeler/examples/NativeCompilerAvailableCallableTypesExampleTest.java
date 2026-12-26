@@ -41,7 +41,101 @@ final class NativeCompilerAvailableCallableTypesExampleTest {
     assertEquals(0, machine.global("firstPrimitive"));
   }
 
+  @Test
+  void rejectsPrimitiveLookupsOutsideTheSourceLoan() throws Exception {
+    var machine = run("longPairlongMystery", """
+        firstResultType = sourcePrimitiveType(source, 9223372036854775807, 4);
+        firstParameterType = sourcePrimitiveType(source, -1, 4);
+        secondPrimitive = sourcePrimitiveType(source, 16, 4);
+        thirdPrimitive = sourcePrimitiveType(source, 8, 4);
+        """);
+    assertEquals(-1, machine.global("firstResultType"));
+    assertEquals(-1, machine.global("firstParameterType"));
+    assertEquals(-1, machine.global("secondPrimitive"));
+    assertEquals(1, machine.global("thirdPrimitive"));
+  }
+
+  @Test
+  void publishesVoidResultsAndLeavesIncompleteSignaturesUntouched() throws Exception {
+    var machine = run("voidPairlongMystery", """
+        set(resultTypes, 1, 93);
+        set(parameterTypes, 1, 94);
+        set(primitiveCallables, 1, 95);
+        %s
+        secondResultType = resultTypes[1];
+        secondParameterType = parameterTypes[1];
+        """.formatted(AVAILABLE));
+    assertEquals(1, machine.global("validCount"));
+    assertEquals(0, machine.global("firstResultType"));
+    assertEquals(1, machine.global("firstPrimitive"));
+    assertEquals(93, machine.global("secondResultType"));
+    assertEquals(94, machine.global("secondParameterType"));
+    assertEquals(95, machine.global("secondPrimitive"));
+  }
+
+  @Test
+  void checksEveryTypeAndParameterWindowBeforeStrictPublication() throws Exception {
+    String strict = """
+        set(resultTypes, 0, 89);
+        set(parameterTypes, 0, 90);
+        %s
+        CallableTypeProductPlan plan = materializePrimitiveCallableTypes(
+          source, 3, 2, resultStarts, resultLengths, firstParameters, parameterCounts,
+          parameterStarts, parameterLengths, parameterModes, resultTypes, parameterTypes
+        );
+        if (plan.valid) {
+          validCount = 1;
+        }
+        firstResultType = resultTypes[0];
+        firstParameterType = parameterTypes[0];
+        secondParameterType = parameterTypes[1];
+        """;
+    var exact = run("voidDonelongboolean", strict.formatted(""));
+    assertEquals(1, exact.global("validCount"));
+    assertEquals(0, exact.global("firstResultType"));
+    assertEquals(1, exact.global("firstParameterType"));
+    assertEquals(2, exact.global("secondParameterType"));
+
+    for (String change : new String[] {
+        "set(parameterStarts, 1, 13);", "set(parameterLengths, 1, -1);",
+        "set(firstParameters, 2, 9223372036854775807);", "set(parameterModes, 1, 3);",
+        "set(parameterStarts, 1, 0); set(parameterLengths, 1, 4);",
+        "set(resultLengths, 2, 9223372036854775807);"
+    }) {
+      var rejected = run("voidDonelongboolean", strict.formatted(change));
+      assertEquals(0, rejected.global("validCount"), change);
+      assertEquals(89, rejected.global("firstResultType"), change);
+      assertEquals(90, rejected.global("firstParameterType"), change);
+    }
+  }
+
+  private static VirtualMachine run(String text, String action) throws Exception {
+    var source = text.getBytes(StandardCharsets.US_ASCII);
+    var machine = VirtualMachine.withBinaryInput(program(action), source, 1);
+    machine.run();
+    return machine;
+  }
+
+  private static final String AVAILABLE = """
+      AvailablePrimitiveCallableTypePlan types = materializeAvailablePrimitiveCallableTypes(
+        source, 3, 2, resultStarts, resultLengths, firstParameters, parameterCounts,
+        parameterStarts, parameterLengths, parameterModes, resultTypes, parameterTypes,
+        primitiveCallables
+      );
+      callableCount = types.callableCount;
+      validCount = types.validCount;
+      firstResultType = resultTypes[0];
+      firstParameterType = parameterTypes[0];
+      firstPrimitive = primitiveCallables[0];
+      secondPrimitive = primitiveCallables[1];
+      thirdPrimitive = primitiveCallables[2];
+      """;
+
   private static Program program(boolean invalid) throws Exception {
+    return program((invalid ? "set(resultLengths, 2, 100);" : "") + AVAILABLE);
+  }
+
+  private static Program program(String action) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_type_products"));
@@ -58,6 +152,8 @@ final class NativeCompilerAvailableCallableTypesExampleTest {
           state long firstPrimitive = 0;
           state long secondPrimitive = 0;
           state long thirdPrimitive = 0;
+          state long secondResultType = 0;
+          state long secondParameterType = 0;
 
           entry void main(borrow byteview source, borrow mut bytes output) {
             region rows = new region(/* bytes= */ 720896, /* allocations= */ 10);
@@ -80,36 +176,14 @@ final class NativeCompilerAvailableCallableTypesExampleTest {
             set(firstParameters, 1, 1);
             set(parameterCounts, 1, 0);
             set(resultStarts, 2, 8);
-            set(resultLengths, 2, THIRD_RESULT_LENGTH);
+            set(resultLengths, 2, 4);
             set(firstParameters, 2, 1);
             set(parameterCounts, 2, 1);
             set(parameterStarts, 0, 8);
             set(parameterLengths, 0, 4);
             set(parameterStarts, 1, 12);
             set(parameterLengths, 1, 7);
-            AvailablePrimitiveCallableTypePlan types =
-              materializeAvailablePrimitiveCallableTypes(
-                source,
-                /* callableCount= */ 3,
-                /* parameterCount= */ 2,
-                resultStarts,
-                resultLengths,
-                firstParameters,
-                parameterCounts,
-                parameterStarts,
-                parameterLengths,
-                parameterModes,
-                resultTypes,
-                parameterTypes,
-                primitiveCallables
-              );
-            callableCount = types.callableCount;
-            validCount = types.validCount;
-            firstResultType = resultTypes[0];
-            firstParameterType = parameterTypes[0];
-            firstPrimitive = primitiveCallables[0];
-            secondPrimitive = primitiveCallables[1];
-            thirdPrimitive = primitiveCallables[2];
+            %s
             setOutputLength(output, 0);
             drop(primitiveCallables);
             drop(parameterTypes);
@@ -124,7 +198,7 @@ final class NativeCompilerAvailableCallableTypesExampleTest {
             drop(rows);
           }
         }
-        """.replace("THIRD_RESULT_LENGTH", invalid ? "100" : "4"));
+        """.formatted(action));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.available_callable_types");
   }

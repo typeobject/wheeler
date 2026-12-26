@@ -14,6 +14,7 @@ classical class CallableCoordinateProducts {
   private const long MAX_LOCALS = 256;
   private const long MAX_LOCAL_TYPES = 4096;
   private const long MAX_PRODUCTS = 4096;
+  private const long MAX_SOURCE_BYTES = 32768;
   private const long PRODUCT_CODE_LENGTH_ROW = 32768;
   private const long PRODUCT_INSTRUCTION_COUNT_ROW = 28672;
   private const long PRODUCT_KIND_ROW = 36864;
@@ -43,131 +44,332 @@ classical class CallableCoordinateProducts {
     boolean valid
   ) {}
 
-  private long nextProduct(
-    long owner,
-    long priorStart,
-    long productCount,
-    borrow mut words productRows
+  private boolean fits(long width, long available) {
+    if (width < 0) {
+      return false;
+    }
+
+    return width < available + 1;
+  }
+
+  // Order by owner and then by source position. Keep the original row in
+  // the low digits so consumers can still look up a product by its identity.
+  private boolean keys(long owners, long count, borrow mut words rows, borrow mut words scratch) {
+    long row = 0;
+    while (row < count) limit MAX_PRODUCTS {
+      long owner = rows[row];
+      long start = rows[PRODUCT_SOURCE_START_ROW + row];
+      long end = rows[PRODUCT_SOURCE_END_ROW + row];
+      long kind = rows[PRODUCT_KIND_ROW + row];
+      if (fits(owner, owners - 1) == false) {
+        return false;
+      }
+
+      if (fits(start, MAX_SOURCE_BYTES - 1) == false) {
+        return false;
+      }
+
+      if (end < start + 1) {
+        return false;
+      }
+
+      if (MAX_SOURCE_BYTES < end) {
+        return false;
+      }
+
+      if (kind < 1) {
+        return false;
+      }
+
+      if (8 < kind) {
+        return false;
+      }
+
+      long position = owner * MAX_SOURCE_BYTES + start;
+      set(scratch, RESULT_LOCAL_COUNT_ROW + row, position * MAX_PRODUCTS + row);
+      row += 1;
+    }
+
+    return true;
+  }
+
+  private long smaller(long left, long right) {
+    if (left < right) {
+      return left;
+    }
+
+    return right;
+  }
+
+  private void merge(
+    borrow mut words scratch,
+    long input,
+    long output,
+    long first,
+    long middle,
+    long end
   ) {
-    long selected = productCount;
-    long selectedStart = 32769;
-    long product = 0;
-    while (product < productCount) limit MAX_PRODUCTS {
-      if (productRows[product] == owner) {
-        long start = productRows[PRODUCT_SOURCE_START_ROW + product];
-        if (priorStart < start) {
-          if (start < selectedStart) {
-            selected = product;
-            selectedStart = start;
-          }
+    long left = first;
+    long right = middle;
+    long dest = first;
+    while (dest < end) limit MAX_PRODUCTS {
+      boolean takeLeft = right == end;
+      if (right < end) {
+        if (left < middle) {
+          takeLeft = scratch[input + left] < scratch[input + right];
         }
       }
 
+      if (takeLeft) {
+        set(scratch, output + dest, scratch[input + left]);
+        left += 1;
+      } else {
+        set(scratch, output + dest, scratch[input + right]);
+        right += 1;
+      }
+
+      dest += 1;
+    }
+  }
+
+  // Both count columns come straight from the physical width. Use them
+  // for the merge passes until the plan is ready to publish. Doubling the
+  // run width twelve times orders all 4096 rows, even in reverse order.
+  private long order(long count, borrow mut words scratch) {
+    long input = RESULT_LOCAL_COUNT_ROW;
+    long output = RESULT_TYPE_COUNT_ROW;
+    long width = 1;
+    while (width < count) limit 12 {
+      long first = 0;
+      while (first < count) limit MAX_PRODUCTS {
+        long middle = smaller(first + width, count);
+        long end = smaller(middle + width, count);
+        merge(scratch, input, output, first, middle, end);
+        first = end;
+      }
+
+      long complete = output;
+      output = input;
+      input = complete;
+      width += width;
+    }
+
+    return input;
+  }
+
+  // The previous product and its parents are the only windows that can
+  // contain the next product. Pop finished windows before checking the
+  // claimed parent. Follow only links checked on earlier iterations.
+  private boolean nested(long count, borrow mut words rows, borrow mut words scratch, long base) {
+    long owner = -1;
+    long prior = -1;
+    long parent = -1;
+    long depth = 0;
+    long index = 0;
+    while (index < count) limit MAX_PRODUCTS {
+      long row = scratch[base + index] % MAX_PRODUCTS;
+      if (rows[row] != owner) {
+        owner = rows[row];
+        prior = -1;
+        parent = -1;
+        depth = 0;
+      }
+
+      long start = rows[PRODUCT_SOURCE_START_ROW + row];
+      if (start == prior) {
+        return false;
+      }
+
+      while (-1 < parent) limit 5 {
+        if (start < rows[PRODUCT_SOURCE_END_ROW + parent]) {
+          break;
+        }
+
+        parent = rows[PRODUCT_PARENT_ROW + parent];
+        depth -= 1;
+      }
+
+      if (rows[PRODUCT_PARENT_ROW + row] != parent) {
+        return false;
+      }
+
+      if (4 < depth) {
+        return false;
+      }
+
+      if (-1 < parent) {
+        if (rows[PRODUCT_SOURCE_END_ROW + parent] < rows[PRODUCT_SOURCE_END_ROW + row]) {
+          return false;
+        }
+      }
+
+      prior = start;
+      parent = row;
+      depth += 1;
+      index += 1;
+    }
+
+    return true;
+  }
+
+  private long stageOwner(
+    long owner,
+    long signature,
+    long first,
+    long count,
+    long base,
+    borrow mut words rows,
+    borrow mut words callables,
+    borrow mut words coordinates
+  ) {
+    long typeStart = callables[CALLABLE_TYPE_START_ROW + owner];
+    long codeStart = callables[CALLABLE_CODE_START_ROW + owner];
+    long logical = signature;
+    long physical = signature;
+    long instructions = 0;
+    long total = 0;
+    long index = first;
+    while (index < count) limit MAX_PRODUCTS {
+      long row = coordinates[base + index] % MAX_PRODUCTS;
+      if (rows[row] != owner) {
+        break;
+      }
+
+      long width = rows[PRODUCT_LOGICAL_WIDTH_ROW + row];
+      long locals = rows[PRODUCT_PHYSICAL_WIDTH_ROW + row];
+      long operations = rows[PRODUCT_INSTRUCTION_COUNT_ROW + row];
+      long length = rows[PRODUCT_CODE_LENGTH_ROW + row];
+      if (rows[PRODUCT_LOGICAL_START_ROW + row] != logical) {
+        return -1;
+      }
+
+      if (fits(width, MAX_LOCALS - logical) == false) {
+        return -1;
+      }
+
+      if (fits(locals, MAX_LOCALS - physical) == false) {
+        return -1;
+      }
+
+      if (fits(operations, MAX_INSTRUCTIONS - instructions) == false) {
+        return -1;
+      }
+
+      if (fits(length, MAX_CODE_BYTES - codeStart - total) == false) {
+        return -1;
+      }
+
+      // Instructions restart at zero in each callable. Type and code
+      // offsets address the whole module and include all earlier owners.
+      set(coordinates, row, physical);
+      set(coordinates, RESULT_LOCAL_END_ROW + row, physical + locals);
+      set(coordinates, RESULT_INSTRUCTION_START_ROW + row, instructions);
+      set(coordinates, RESULT_INSTRUCTION_COUNT_ROW + row, operations);
+      set(coordinates, RESULT_CODE_START_ROW + row, codeStart + total);
+      set(coordinates, RESULT_CODE_LENGTH_ROW + row, length);
+      set(coordinates, RESULT_TYPE_START_ROW + row, typeStart + physical);
+
+      logical += width;
+      physical += locals;
+      instructions += operations;
+      total += length;
+      index += 1;
+    }
+
+    set(callables, owner, physical);
+    set(callables, CALLABLE_INSTRUCTION_COUNT_ROW + owner, instructions);
+    set(callables, CALLABLE_CODE_LENGTH_ROW + owner, total);
+    return index;
+  }
+
+  private CallableCoordinatePlan rejected() {
+    return new CallableCoordinatePlan(0, 0, 0, 0, false);
+  }
+
+  private CallableCoordinatePlan stage(
+    long owners,
+    borrow mut words signatures,
+    long count,
+    borrow mut words rows,
+    borrow mut words callables,
+    borrow mut words coordinates
+  ) {
+    if (keys(owners, count, rows, coordinates) == false) {
+      return rejected();
+    }
+
+    long base = order(count, coordinates);
+    if (nested(count, rows, coordinates, base) == false) {
+      return rejected();
+    }
+
+    long types = 0;
+    long instructions = 0;
+    long total = 0;
+    long index = 0;
+    long owner = 0;
+    while (owner < owners) limit MAX_CALLABLES {
+      long signature = signatures[owner];
+      if (fits(signature, MAX_LOCALS) == false) {
+        return rejected();
+      }
+
+      set(callables, CALLABLE_TYPE_START_ROW + owner, types);
+      set(callables, CALLABLE_CODE_START_ROW + owner, total);
+      index = stageOwner(owner, signature, index, count, base, rows, callables, coordinates);
+      if (index < 0) {
+        return rejected();
+      }
+
+      // An empty body still contributes its full signature to the type
+      // section. Check the total here even when the owner has no products.
+      types += callables[owner];
+      instructions += callables[CALLABLE_INSTRUCTION_COUNT_ROW + owner];
+      total += callables[CALLABLE_CODE_LENGTH_ROW + owner];
+      if (MAX_LOCAL_TYPES < types) {
+        return rejected();
+      }
+
+      if (MAX_INSTRUCTIONS < instructions) {
+        return rejected();
+      }
+
+      owner += 1;
+    }
+
+    if (index != count) {
+      return rejected();
+    }
+
+    long product = 0;
+    while (product < count) limit MAX_PRODUCTS {
+      long physical = rows[PRODUCT_PHYSICAL_WIDTH_ROW + product];
+      set(coordinates, RESULT_LOCAL_COUNT_ROW + product, physical);
+      set(coordinates, RESULT_TYPE_COUNT_ROW + product, physical);
       product += 1;
     }
 
-    return selected;
+    return new CallableCoordinatePlan(count, types, instructions, total, true);
   }
 
-  private boolean ancestorOf(long ancestor, long product, borrow mut words productRows) {
-    long cursor = productRows[PRODUCT_PARENT_ROW + product];
-    long depth = 0;
-    while (-1 < cursor) limit MAX_PRODUCTS {
-      depth += 1;
-      if (4 < depth) {
-        return false;
-      }
-
-      if (cursor == ancestor) {
-        return true;
-      }
-
-      cursor = productRows[PRODUCT_PARENT_ROW + cursor];
-    }
-
-    return false;
-  }
-
-  private boolean validDepth(long product, borrow mut words productRows) {
-    long cursor = productRows[PRODUCT_PARENT_ROW + product];
-    long depth = 0;
-    while (-1 < cursor) limit MAX_PRODUCTS {
-      depth += 1;
-      if (4 < depth) {
-        return false;
-      }
-
-      cursor = productRows[PRODUCT_PARENT_ROW + cursor];
-    }
-
-    return true;
-  }
-
-  private boolean validSourceRelations(
-    long product,
-    long productCount,
-    borrow mut words productRows
+  private void publish(
+    long count,
+    long stride,
+    long columns,
+    borrow mut words staged,
+    borrow mut words output
   ) {
-    long start = productRows[PRODUCT_SOURCE_START_ROW + product];
-    long end = productRows[PRODUCT_SOURCE_END_ROW + product];
-    long candidate = 0;
-    while (candidate < productCount) limit MAX_PRODUCTS {
-      if (candidate != product) {
-        if (productRows[candidate] == productRows[product]) {
-          long candidateStart = productRows[PRODUCT_SOURCE_START_ROW + candidate];
-          long candidateEnd = productRows[PRODUCT_SOURCE_END_ROW + candidate];
-          if (candidateStart == start) {
-            return false;
-          }
-
-          if (start < candidateEnd) {
-            if (candidateStart < end) {
-              boolean related = ancestorOf(product, candidate, productRows);
-              if (related == false) {
-                related = ancestorOf(candidate, product, productRows);
-              }
-
-              if (related == false) {
-                return false;
-              }
-            }
-          }
-        }
+    long column = 0;
+    while (column < columns) limit 9 {
+      long start = column * stride;
+      long row = start;
+      while (row < start + count) limit MAX_PRODUCTS {
+        set(output, row, staged[row]);
+        row += 1;
       }
 
-      candidate += 1;
+      column += 1;
     }
-
-    return true;
-  }
-
-  private boolean validParent(long product, long productCount, borrow mut words productRows) {
-    long parent = productRows[PRODUCT_PARENT_ROW + product];
-    if (parent == -1) {
-      return true;
-    }
-
-    if (parent < 0) {
-      return false;
-    }
-
-    if (productCount - 1 < parent) {
-      return false;
-    }
-
-    if (productRows[parent] != productRows[product]) {
-      return false;
-    }
-
-    long parentStart = productRows[PRODUCT_SOURCE_START_ROW + parent];
-    long parentEnd = productRows[PRODUCT_SOURCE_END_ROW + parent];
-    long start = productRows[PRODUCT_SOURCE_START_ROW + product];
-    long end = productRows[PRODUCT_SOURCE_END_ROW + product];
-    if (start < parentStart + 1) {
-      return false;
-    }
-
-    return end < parentEnd + 1;
   }
 
   /// Plans every product by source coordinate without depending on product storage order.
@@ -188,279 +390,25 @@ classical class CallableCoordinateProducts {
     assert(bufferLength(callableRows) == CALLABLE_ROWS);
     assert(bufferLength(coordinateRows) == RESULT_ROWS);
 
-    boolean valid = true;
-    long product = 0;
-    while (product < productCount) limit MAX_PRODUCTS {
-      long owner = productRows[product];
-      long sourceStart = productRows[PRODUCT_SOURCE_START_ROW + product];
-      long sourceEnd = productRows[PRODUCT_SOURCE_END_ROW + product];
-      long logicalStart = productRows[PRODUCT_LOGICAL_START_ROW + product];
-      long logicalWidth = productRows[PRODUCT_LOGICAL_WIDTH_ROW + product];
-      long physicalWidth = productRows[PRODUCT_PHYSICAL_WIDTH_ROW + product];
-      long instructionCount = productRows[PRODUCT_INSTRUCTION_COUNT_ROW + product];
-      long codeLength = productRows[PRODUCT_CODE_LENGTH_ROW + product];
-      long kind = productRows[PRODUCT_KIND_ROW + product];
-      if (owner < 0) {
-        valid = false;
-      }
-
-      if (callableCount - 1 < owner) {
-        valid = false;
-      }
-
-      if (sourceStart < 0) {
-        valid = false;
-      }
-
-      if (32767 < sourceStart) {
-        valid = false;
-      }
-
-      if (sourceEnd < sourceStart + 1) {
-        valid = false;
-      }
-
-      if (32768 < sourceEnd) {
-        valid = false;
-      }
-
-      if (logicalStart < 0) {
-        valid = false;
-      }
-
-      if (MAX_LOCALS < logicalStart) {
-        valid = false;
-      }
-
-      if (logicalWidth < 0) {
-        valid = false;
-      }
-
-      if (MAX_LOCALS < logicalWidth) {
-        valid = false;
-      }
-
-      if (physicalWidth < 0) {
-        valid = false;
-      }
-
-      if (MAX_LOCALS < physicalWidth) {
-        valid = false;
-      }
-
-      if (instructionCount < 0) {
-        valid = false;
-      }
-
-      if (MAX_INSTRUCTIONS < instructionCount) {
-        valid = false;
-      }
-
-      if (codeLength < 0) {
-        valid = false;
-      }
-
-      if (MAX_CODE_BYTES < codeLength) {
-        valid = false;
-      }
-
-      if (kind < 1) {
-        valid = false;
-      }
-
-      if (8 < kind) {
-        valid = false;
-      }
-
-      if (validParent(product, productCount, productRows) == false) {
-        valid = false;
-      }
-
-      product += 1;
-    }
-
-    if (valid) {
-      product = 0;
-      while (product < productCount) limit MAX_PRODUCTS {
-        if (validDepth(product, productRows) == false) {
-          valid = false;
-        }
-
-        if (validSourceRelations(product, productCount, productRows) == false) {
-          valid = false;
-        }
-
-        product += 1;
-      }
-    }
-
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long validatedSignatureCount = signatureLocalCounts[callable];
-      if (validatedSignatureCount < 0) {
-        valid = false;
-      }
-
-      if (MAX_LOCALS < validatedSignatureCount) {
-        valid = false;
-      }
-
-      callable += 1;
-    }
-
-    if (valid == false) {
-      return new CallableCoordinatePlan(0, 0, 0, 0, false);
-    }
-
     region staging = new region(/* bytes= */ 297472, /* allocations= */ 2);
-    words stagedCallables = allocate(staging, CALLABLE_ROWS);
-    words stagedCoordinates = allocate(staging, RESULT_ROWS);
-    long totalInstructions = 0;
-    long codeCursor = 0;
-    long typeCursor = 0;
-    long processedProducts = 0;
-    callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long signatureCount = signatureLocalCounts[callable];
-      long logicalCursor = signatureCount;
-      long physicalCursor = signatureCount;
-      long callableInstructionCursor = 0;
-      long callableCodeStart = codeCursor;
-      long callableTypeStart = typeCursor;
-      typeCursor += signatureCount;
-      long priorStart = -1;
-      boolean selecting = true;
-      while (selecting) limit MAX_PRODUCTS {
-        long selected = nextProduct(callable, priorStart, productCount, productRows);
-        if (selected == productCount) {
-          selecting = false;
-        } else {
-          long selectedStart = productRows[PRODUCT_SOURCE_START_ROW + selected];
-          long emittedLogicalStart = productRows[PRODUCT_LOGICAL_START_ROW + selected];
-          long emittedLogicalWidth = productRows[PRODUCT_LOGICAL_WIDTH_ROW + selected];
-          long emittedPhysicalWidth = productRows[PRODUCT_PHYSICAL_WIDTH_ROW + selected];
-          long emittedInstructionCount = productRows[PRODUCT_INSTRUCTION_COUNT_ROW + selected];
-          long emittedCodeLength = productRows[PRODUCT_CODE_LENGTH_ROW + selected];
-          if (emittedLogicalStart != logicalCursor) {
-            valid = false;
-          }
-
-          if (MAX_LOCALS - physicalCursor < emittedPhysicalWidth) {
-            valid = false;
-          }
-
-          if (valid) {
-            set(stagedCoordinates, selected, physicalCursor);
-            set(stagedCoordinates, RESULT_LOCAL_COUNT_ROW + selected, emittedPhysicalWidth);
-            set(
-              stagedCoordinates,
-              RESULT_LOCAL_END_ROW + selected,
-              physicalCursor + emittedPhysicalWidth
-            );
-            set(
-              stagedCoordinates,
-              RESULT_INSTRUCTION_START_ROW + selected,
-              callableInstructionCursor
-            );
-            set(
-              stagedCoordinates,
-              RESULT_INSTRUCTION_COUNT_ROW + selected,
-              emittedInstructionCount
-            );
-            set(stagedCoordinates, RESULT_CODE_START_ROW + selected, codeCursor);
-            set(stagedCoordinates, RESULT_CODE_LENGTH_ROW + selected, emittedCodeLength);
-            set(stagedCoordinates, RESULT_TYPE_START_ROW + selected, typeCursor);
-            set(stagedCoordinates, RESULT_TYPE_COUNT_ROW + selected, emittedPhysicalWidth);
-          }
-
-          logicalCursor += emittedLogicalWidth;
-          if (MAX_LOCALS < logicalCursor) {
-            valid = false;
-          }
-
-          physicalCursor += emittedPhysicalWidth;
-          callableInstructionCursor += emittedInstructionCount;
-          codeCursor += emittedCodeLength;
-          typeCursor += emittedPhysicalWidth;
-          if (MAX_CODE_BYTES < codeCursor) {
-            valid = false;
-          }
-
-          if (MAX_LOCAL_TYPES < typeCursor) {
-            valid = false;
-          }
-
-          if (MAX_INSTRUCTIONS < callableInstructionCursor) {
-            valid = false;
-          }
-
-          priorStart = selectedStart;
-          processedProducts += 1;
-        }
-      }
-
-      set(stagedCallables, callable, physicalCursor);
-      set(stagedCallables, CALLABLE_INSTRUCTION_COUNT_ROW + callable, callableInstructionCursor);
-      set(stagedCallables, CALLABLE_CODE_START_ROW + callable, callableCodeStart);
-      set(stagedCallables, CALLABLE_CODE_LENGTH_ROW + callable, codeCursor - callableCodeStart);
-      set(stagedCallables, CALLABLE_TYPE_START_ROW + callable, callableTypeStart);
-      totalInstructions += callableInstructionCursor;
-      if (MAX_INSTRUCTIONS < totalInstructions) {
-        valid = false;
-      }
-
-      callable += 1;
-    }
-
-    if (processedProducts != productCount) {
-      valid = false;
-    }
-
-    if (valid) {
-      long column = 0;
-      while (column < 5) limit 5 {
-        long callableRow = 0;
-        while (callableRow < callableCount) limit MAX_CALLABLES {
-          set(
-            callableRows,
-            column * MAX_CALLABLES + callableRow,
-            stagedCallables[column * MAX_CALLABLES + callableRow]
-          );
-          callableRow += 1;
-        }
-
-        column += 1;
-      }
-
-      column = 0;
-      while (column < 9) limit 9 {
-        long coordinateRow = 0;
-        while (coordinateRow < productCount) limit MAX_PRODUCTS {
-          set(
-            coordinateRows,
-            column * MAX_PRODUCTS + coordinateRow,
-            stagedCoordinates[column * MAX_PRODUCTS + coordinateRow]
-          );
-          coordinateRow += 1;
-        }
-
-        column += 1;
-      }
-    }
-
-    drop(stagedCoordinates);
-    drop(stagedCallables);
-    drop(staging);
-    if (valid == false) {
-      return new CallableCoordinatePlan(0, 0, 0, 0, false);
-    }
-
-    return new CallableCoordinatePlan(
-      processedProducts,
-      typeCursor,
-      totalInstructions,
-      codeCursor,
-      true
+    words callables = allocate(staging, CALLABLE_ROWS);
+    words coordinates = allocate(staging, RESULT_ROWS);
+    CallableCoordinatePlan plan = stage(
+      callableCount,
+      signatureLocalCounts,
+      productCount,
+      productRows,
+      callables,
+      coordinates
     );
+    if (plan.valid) {
+      publish(callableCount, MAX_CALLABLES, 5, callables, callableRows);
+      publish(productCount, MAX_PRODUCTS, 9, coordinates, coordinateRows);
+    }
+
+    drop(coordinates);
+    drop(callables);
+    drop(staging);
+    return plan;
   }
 }

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
+import com.typeobject.wheeler.core.vm.MachineStatus;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -56,7 +57,133 @@ final class NativeCompilerCallableCoordinateProductsExampleTest {
     assertEquals(92, machine.global("outerLocal"));
   }
 
+  @Test
+  void countsSignaturesEvenWhenTheLastCallableHasNoProducts() throws Exception {
+    String signatures = """
+        long owner = 1;
+        while (owner < 16) limit 15 {
+          set(signatures, owner, 256);
+          owner += 1;
+        }
+        set(signatures, 16, %d);
+        """;
+    var exact = new VirtualMachine(program(17, 10, signatures.formatted(226)));
+    var before = exact.snapshot();
+    exact.run();
+    assertEquals(1, exact.global("valid"));
+    assertEquals(4096, exact.global("localTypeCount"));
+    assertEquals(3870, exact.global("lastTypeStart"));
+
+    while (exact.historySize() > 0) {
+      exact.rewindOne();
+    }
+
+    assertEquals(before, exact.snapshot());
+    assertRejected(17, signatures.formatted(227));
+  }
+
+  @Test
+  void rejectsForgedSourceAndParentCoordinatesWithoutArithmeticTraps() throws Exception {
+    for (String change : new String[] {
+        "set(rows, 4097, 9223372036854775807);",
+        "set(rows, 8193, 9223372036854775807);",
+        "set(rows, 12291, 9223372036854775807);",
+        "set(rows, 12291, 1);", "set(rows, 12291, -1);",
+        "set(rows, 4103, 100);", "set(rows, 8195, 301);",
+        "set(rows, 32770, 262144);", "set(rows, 28674, 32768);"
+    }) {
+      assertRejected(1, change);
+    }
+  }
+
+  @Test
+  void followsFourParentsAndPopsEveryLevelBeforeTheNextRoot() throws Exception {
+    String setup = """
+        long child = 0;
+        while (child < %d) limit 6 {
+          putProduct(rows, child, child, 12, child - 1, 2, 0, 1, 1, 8, 1);
+          child += 1;
+        }
+        putProduct(rows, 6, 12, 13, -1, 2, 0, 4, 1, 8, 2);
+        """;
+    var machine = new VirtualMachine(program(1, 7, setup.formatted(5) + """
+        putProduct(rows, 5, 13, 14, -1, 2, 0, 0, 1, 8, 2);
+        """));
+    machine.run();
+    assertEquals(1, machine.global("valid"));
+    assertEquals(7, machine.global("secondLocal"));
+    assertEquals(4, machine.global("secondWidth"));
+    assertEquals(4, machine.global("secondTypes"));
+
+    var excessive = new VirtualMachine(program(1, 7, setup.formatted(6)));
+    excessive.run();
+    assertEquals(0, excessive.global("valid"));
+    assertEquals(91, excessive.global("localCount"));
+    assertEquals(92, excessive.global("outerLocal"));
+  }
+
+  @Test
+  void resetsInstructionsAndContinuesTypesAndBytesAtTheLastOwner() throws Exception {
+    var machine = new VirtualMachine(program(64, 7, """
+        long row = 0;
+        while (row < 6) limit 6 {
+          putProduct(rows, row, row, row + 1, -1, 2, 0, 1, 2, 24, 2);
+          row += 1;
+        }
+        putProduct(rows, 6, 0, 1, -1, 255, 1, 1, 1, 8, 2);
+        set(rows, 6, 63);
+        set(signatures, 63, 255);
+        """));
+    machine.run();
+    assertEquals(1, machine.global("valid"));
+    assertEquals(264, machine.global("localTypeCount"));
+    assertEquals(255, machine.global("secondLocal"));
+    assertEquals(263, machine.global("secondTypeStart"));
+    assertEquals(0, machine.global("secondInstruction"));
+    assertEquals(144, machine.global("secondCode"));
+  }
+
+  @Test
+  void ordersEveryProductAtCapacityAndIncludesTheLastSourceByte() throws Exception {
+    var machine = new VirtualMachine(program(1, 4096, """
+        long row = 0;
+        while (row < 4096) limit 4096 {
+          long start = 32767 - row;
+          putProduct(rows, row, start, start + 1, -1, 2, 0, 0, 8, 64, 2);
+          row += 1;
+        }
+        """));
+
+    long steps = 0;
+    while (machine.status() != MachineStatus.HALTED && steps < 20_000_000) {
+      machine.stepWithoutRewindHistory();
+      steps++;
+    }
+
+    assertEquals(MachineStatus.HALTED, machine.status());
+    assertEquals(1, machine.global("valid"));
+    assertEquals(4096, machine.global("productCount"));
+    assertEquals(32768, machine.global("instructionCount"));
+    assertEquals(262144, machine.global("codeLength"));
+    assertEquals(4089 * 8, machine.global("secondInstruction"));
+    assertEquals(4089 * 64, machine.global("secondCode"));
+  }
+
+  private static void assertRejected(int owners, String change) throws Exception {
+    var machine = new VirtualMachine(program(owners, 10, change));
+    machine.run();
+    assertEquals(0, machine.global("valid"), change);
+    assertEquals(0, machine.global("productCount"), change);
+    assertEquals(91, machine.global("localCount"), change);
+    assertEquals(92, machine.global("outerLocal"), change);
+  }
+
   private static Program program(boolean logicalGap, boolean overlappingRoot) throws Exception {
+    String change = logicalGap ? "set(rows, 16388, 11);" : "";
+    return program(1, 10, overlappingRoot ? "set(rows, 4100, 390);" : change);
+  }
+
+  private static Program program(int owners, int count, String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_coordinate_products"));
@@ -79,6 +206,10 @@ final class NativeCompilerCallableCoordinateProductsExampleTest {
           state long returnLocal = 0;
           state long secondInstruction = 0;
           state long secondCode = 0;
+          state long lastTypeStart = 0;
+          state long secondWidth = 0;
+          state long secondTypes = 0;
+          state long secondTypeStart = 0;
 
           private void putProduct(
             borrow mut words rows,
@@ -119,10 +250,10 @@ final class NativeCompilerCallableCoordinateProductsExampleTest {
             putProduct(
               rows,
               4,
-              BETWEEN_SOURCE,
+              450,
               470,
               -1,
-              BETWEEN_LOGICAL,
+              10,
               2,
               2,
               2,
@@ -136,10 +267,11 @@ final class NativeCompilerCallableCoordinateProductsExampleTest {
             putProduct(rows, 9, 350, 370, 1, 9, 1, 1, 1, 24, 2);
             set(callables, 0, 91);
             set(coordinates, 1, 92);
+            %s
             CallableCoordinatePlan plan = materializeCallableCoordinateProducts(
-              /* callableCount= */ 1,
+              /* callableCount= */ %d,
               signatures,
-              /* productCount= */ 10,
+              /* productCount= */ %d,
               rows,
               callables,
               coordinates
@@ -159,6 +291,10 @@ final class NativeCompilerCallableCoordinateProductsExampleTest {
             returnLocal = coordinates[2];
             secondInstruction = coordinates[12288 + 6];
             secondCode = coordinates[20480 + 6];
+            lastTypeStart = callables[256 + 16];
+            secondWidth = coordinates[4096 + 6];
+            secondTypes = coordinates[32768 + 6];
+            secondTypeStart = coordinates[28672 + 6];
             drop(coordinates);
             drop(callables);
             drop(rows);
@@ -166,9 +302,7 @@ final class NativeCompilerCallableCoordinateProductsExampleTest {
             drop(products);
           }
         }
-        """
-        .replace("BETWEEN_SOURCE", overlappingRoot ? "390" : "450")
-        .replace("BETWEEN_LOGICAL", logicalGap ? "11" : "10"));
+        """.formatted(change, owners, count));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.callable_coordinate_products");
   }

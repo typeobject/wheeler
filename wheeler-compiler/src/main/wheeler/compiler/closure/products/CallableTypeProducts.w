@@ -5,9 +5,13 @@ module wheeler.compiler.closure.callable_type_products;
 classical class CallableTypeProducts {
   private const long MAX_CALLABLES = 4096;
   private const long MAX_PARAMETERS = 16384;
+  private const long TYPE_BYTES = (MAX_CALLABLES + MAX_PARAMETERS) * 8;
 
   /// Reports whether every source range became a source-independent type code.
   public record CallableTypeProductPlan(long callableCount, long parameterCount, boolean valid) {}
+
+  /// Reports the number of callables with complete primitive signature products.
+  public record AvailablePrimitiveCallableTypePlan(long callableCount, long validCount) {}
 
   private boolean matches4(borrow byteview source, long start, long a, long b, long c, long d) {
     if (source[start] != a) {
@@ -95,8 +99,28 @@ classical class CallableTypeProducts {
     return source[start + 7] == h;
   }
 
-  /// Resolves one bounded primitive source range or returns `-1`.
-  public long sourcePrimitiveType(borrow byteview source, long start, long length) {
+  private boolean window(long start, long length, long size) {
+    if (start < 0) {
+      return false;
+    }
+
+    if (length < 0) {
+      return false;
+    }
+
+    return length < size - start + 1;
+  }
+
+  // A name always occupies at least one byte. A parameter run can be empty.
+  private boolean name(long start, long length, long size) {
+    if (length == 0) {
+      return false;
+    }
+
+    return window(start, length, size);
+  }
+
+  private long primitive(borrow byteview source, long start, long length) {
     if (length == 4) {
       if (matches4(source, start, 118, 111, 105, 100)) {
         return 0;
@@ -150,8 +174,142 @@ classical class CallableTypeProducts {
     return -1;
   }
 
-  /// Reports the number of callables with complete primitive signature products.
-  public record AvailablePrimitiveCallableTypePlan(long callableCount, long validCount) {}
+  /// Returns the primitive type code or -1 for an unknown or out-of-range spelling.
+  public long sourcePrimitiveType(borrow byteview source, long start, long length) {
+    if (name(start, length, bufferLength(source)) == false) {
+      return -1;
+    }
+
+    return primitive(source, start, length);
+  }
+
+  private void checkColumns(
+    long callableCount,
+    long parameterCount,
+    borrow mut words resultTypeStarts,
+    borrow mut words resultTypeLengths,
+    borrow mut words firstParameters,
+    borrow mut words parameterCounts,
+    borrow mut words parameterTypeStarts,
+    borrow mut words parameterTypeLengths,
+    borrow mut words parameterModes,
+    borrow mut words resultTypes,
+    borrow mut words parameterTypes
+  ) {
+    assert(-1 < callableCount);
+    assert(callableCount < MAX_CALLABLES + 1);
+    assert(-1 < parameterCount);
+    assert(parameterCount < MAX_PARAMETERS + 1);
+
+    assert(bufferLength(resultTypeStarts) == MAX_CALLABLES);
+    assert(bufferLength(resultTypeLengths) == MAX_CALLABLES);
+    assert(bufferLength(firstParameters) == MAX_CALLABLES);
+    assert(bufferLength(parameterCounts) == MAX_CALLABLES);
+    assert(bufferLength(parameterTypeStarts) == MAX_PARAMETERS);
+    assert(bufferLength(parameterTypeLengths) == MAX_PARAMETERS);
+    assert(bufferLength(parameterModes) == MAX_PARAMETERS);
+    assert(bufferLength(resultTypes) == MAX_CALLABLES);
+    assert(bufferLength(parameterTypes) == MAX_PARAMETERS);
+  }
+
+  // A negative count means the input columns are malformed. A valid name
+  // may still refer to a nominal type. Keep that distinction until the
+  // caller chooses between publishing complete peers and requiring all rows.
+  private long stageParameters(
+    borrow byteview source,
+    long count,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words modes,
+    borrow mut words types
+  ) {
+    long complete = 0;
+    long row = 0;
+    while (row < count) limit MAX_PARAMETERS {
+      long start = starts[row];
+      long length = lengths[row];
+      if (name(start, length, bufferLength(source)) == false) {
+        return -1;
+      }
+
+      if (modes[row] < 0) {
+        return -1;
+      }
+
+      if (2 < modes[row]) {
+        return -1;
+      }
+
+      long type = primitive(source, start, length);
+      set(types, row, type);
+      if (0 < type) {
+        complete += 1;
+      }
+
+      row += 1;
+    }
+
+    return complete;
+  }
+
+  private long stageResults(
+    borrow byteview source,
+    long count,
+    long parameterCount,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words first,
+    borrow mut words counts,
+    borrow mut words parameters,
+    borrow mut words results
+  ) {
+    long complete = 0;
+    long row = 0;
+    while (row < count) limit MAX_CALLABLES {
+      long start = starts[row];
+      long length = lengths[row];
+      if (name(start, length, bufferLength(source)) == false) {
+        return -1;
+      }
+
+      long parameter = first[row];
+      long arity = counts[row];
+      if (window(parameter, arity, parameterCount) == false) {
+        return -1;
+      }
+
+      // Zero denotes a valid void result. A parameter must have a positive
+      // type code. Mark the whole signature unavailable if any one fails.
+      long result = primitive(source, start, length);
+      long end = parameter + arity;
+      while (parameter < end) limit MAX_PARAMETERS {
+        if (parameters[parameter] < 1) {
+          result = -1;
+          break;
+        }
+
+        parameter += 1;
+      }
+
+      set(results, row, result);
+      if (-1 < result) {
+        complete += 1;
+      }
+
+      row += 1;
+    }
+
+    return complete;
+  }
+
+  private void publish(long start, long count, borrow mut words types, borrow mut words output) {
+    long end = start + count;
+    long row = start;
+    while (row < end) limit MAX_PARAMETERS {
+      set(output, row, types[row]);
+      row += 1;
+    }
+  }
 
   /// Freezes every available primitive signature without rejecting nominal peers.
   public AvailablePrimitiveCallableTypePlan materializeAvailablePrimitiveCallableTypes(
@@ -169,113 +327,62 @@ classical class CallableTypeProducts {
     borrow mut words parameterTypes,
     borrow mut words primitiveCallables
   ) {
-    assert(-1 < callableCount);
-    assert(callableCount < MAX_CALLABLES + 1);
-    assert(-1 < parameterCount);
-    assert(parameterCount < MAX_PARAMETERS + 1);
-    assert(bufferLength(resultTypeStarts) == MAX_CALLABLES);
-    assert(bufferLength(resultTypeLengths) == MAX_CALLABLES);
-    assert(bufferLength(firstParameters) == MAX_CALLABLES);
-    assert(bufferLength(parameterCounts) == MAX_CALLABLES);
-    assert(bufferLength(parameterTypeStarts) == MAX_PARAMETERS);
-    assert(bufferLength(parameterTypeLengths) == MAX_PARAMETERS);
-    assert(bufferLength(parameterModes) == MAX_PARAMETERS);
-    assert(bufferLength(resultTypes) == MAX_CALLABLES);
-    assert(bufferLength(parameterTypes) == MAX_PARAMETERS);
+    checkColumns(
+      callableCount,
+      parameterCount,
+      resultTypeStarts,
+      resultTypeLengths,
+      firstParameters,
+      parameterCounts,
+      parameterTypeStarts,
+      parameterTypeLengths,
+      parameterModes,
+      resultTypes,
+      parameterTypes
+    );
     assert(bufferLength(primitiveCallables) == MAX_CALLABLES);
-    region scratch = new region(/* bytes= */ 294912, /* allocations= */ 3);
-    words scratchResults = allocate(scratch, MAX_CALLABLES);
-    words scratchParameters = allocate(scratch, MAX_PARAMETERS);
-    words primitiveParameters = allocate(scratch, MAX_PARAMETERS);
-    long parameter = 0;
-    while (parameter < parameterCount) limit MAX_PARAMETERS {
-      long start = parameterTypeStarts[parameter];
-      long length = parameterTypeLengths[parameter];
-      long mode = parameterModes[parameter];
-      assert(-1 < start);
-      assert(0 < length);
-      assert(length < bufferLength(source) - start + 1);
-      assert(-1 < mode);
-      assert(mode < 3);
-      long type = sourcePrimitiveType(source, start, length);
-      if (0 < type) {
-        set(scratchParameters, parameter, type);
-        set(primitiveParameters, parameter, 1);
+
+    region scratch = new region(/* bytes= */ TYPE_BYTES, /* allocations= */ 2);
+    words results = allocate(scratch, MAX_CALLABLES);
+    words parameters = allocate(scratch, MAX_PARAMETERS);
+    long typed = stageParameters(
+      source,
+      parameterCount,
+      parameterTypeStarts,
+      parameterTypeLengths,
+      parameterModes,
+      parameters
+    );
+    assert(-1 < typed);
+
+    long complete = stageResults(
+      source,
+      callableCount,
+      parameterCount,
+      resultTypeStarts,
+      resultTypeLengths,
+      firstParameters,
+      parameterCounts,
+      parameters,
+      results
+    );
+    assert(-1 < complete);
+
+    long row = 0;
+    while (row < callableCount) limit MAX_CALLABLES {
+      if (-1 < results[row]) {
+        set(resultTypes, row, results[row]);
+        set(primitiveCallables, row, 1);
+        publish(firstParameters[row], parameterCounts[row], parameters, parameterTypes);
       }
 
-      parameter += 1;
+      row += 1;
     }
 
-    long validCount = 0;
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long callableStart = resultTypeStarts[callable];
-      long callableLength = resultTypeLengths[callable];
-      long firstParameter = firstParameters[callable];
-      long ownedParameters = parameterCounts[callable];
-      assert(-1 < callableStart);
-      assert(0 < callableLength);
-      assert(callableLength < bufferLength(source) - callableStart + 1);
-      assert(-1 < firstParameter);
-      assert(-1 < ownedParameters);
-      assert(ownedParameters < parameterCount - firstParameter + 1);
-      long resultType = sourcePrimitiveType(source, callableStart, callableLength);
-      boolean primitive = -1 < resultType;
-      long offset = 0;
-      while (offset < ownedParameters) limit MAX_PARAMETERS {
-        if (primitiveParameters[firstParameter + offset] == 1) {} else {
-          primitive = false;
-        }
-
-        offset += 1;
-      }
-
-      if (primitive) {
-        set(scratchResults, callable, resultType);
-        validCount += 1;
-      }
-
-      callable += 1;
-    }
-
-    callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long publishedResultType = sourcePrimitiveType(
-        source,
-        resultTypeStarts[callable],
-        resultTypeLengths[callable]
-      );
-      boolean publishedPrimitive = -1 < publishedResultType;
-      long publishedFirstParameter = firstParameters[callable];
-      long publishedParameterCount = parameterCounts[callable];
-      long publishedOffset = 0;
-      while (publishedOffset < publishedParameterCount) limit MAX_PARAMETERS {
-        if (primitiveParameters[publishedFirstParameter + publishedOffset] == 1) {} else {
-          publishedPrimitive = false;
-        }
-
-        publishedOffset += 1;
-      }
-
-      if (publishedPrimitive) {
-        set(resultTypes, callable, scratchResults[callable]);
-        set(primitiveCallables, callable, 1);
-        publishedOffset = 0;
-        while (publishedOffset < publishedParameterCount) limit MAX_PARAMETERS {
-          long selectedParameter = publishedFirstParameter + publishedOffset;
-          set(parameterTypes, selectedParameter, scratchParameters[selectedParameter]);
-          publishedOffset += 1;
-        }
-      }
-
-      callable += 1;
-    }
-
-    drop(primitiveParameters);
-    drop(scratchParameters);
-    drop(scratchResults);
+    drop(parameters);
+    drop(results);
     drop(scratch);
-    return new AvailablePrimitiveCallableTypePlan(callableCount, validCount);
+    return new AvailablePrimitiveCallableTypePlan(callableCount, complete);
   }
 
   /// Resolves primitive type ranges atomically while their local source is leased.
@@ -293,147 +400,54 @@ classical class CallableTypeProducts {
     borrow mut words resultTypes,
     borrow mut words parameterTypes
   ) {
-    assert(-1 < callableCount);
-    assert(callableCount < MAX_CALLABLES + 1);
-    assert(-1 < parameterCount);
-    assert(parameterCount < MAX_PARAMETERS + 1);
-    assert(bufferLength(resultTypeStarts) == MAX_CALLABLES);
-    assert(bufferLength(resultTypeLengths) == MAX_CALLABLES);
-    assert(bufferLength(firstParameters) == MAX_CALLABLES);
-    assert(bufferLength(parameterCounts) == MAX_CALLABLES);
-    assert(bufferLength(parameterTypeStarts) == MAX_PARAMETERS);
-    assert(bufferLength(parameterTypeLengths) == MAX_PARAMETERS);
-    assert(bufferLength(parameterModes) == MAX_PARAMETERS);
-    assert(bufferLength(resultTypes) == MAX_CALLABLES);
-    assert(bufferLength(parameterTypes) == MAX_PARAMETERS);
+    checkColumns(
+      callableCount,
+      parameterCount,
+      resultTypeStarts,
+      resultTypeLengths,
+      firstParameters,
+      parameterCounts,
+      parameterTypeStarts,
+      parameterTypeLengths,
+      parameterModes,
+      resultTypes,
+      parameterTypes
+    );
 
-    region scratch = new region(/* bytes= */ 163840, /* allocations= */ 2);
-    words scratchResults = allocate(scratch, MAX_CALLABLES);
-    words scratchParameters = allocate(scratch, MAX_PARAMETERS);
-    boolean valid = true;
-    long callable = 0;
-    while (callable < callableCount) limit MAX_CALLABLES {
-      long start = resultTypeStarts[callable];
-      long length = resultTypeLengths[callable];
-      long firstParameter = firstParameters[callable];
-      long ownedParameters = parameterCounts[callable];
-      boolean callableValid = true;
-      if (start < 0) {
-        callableValid = false;
-      }
+    region scratch = new region(/* bytes= */ TYPE_BYTES, /* allocations= */ 2);
+    words results = allocate(scratch, MAX_CALLABLES);
+    words parameters = allocate(scratch, MAX_PARAMETERS);
+    long typed = stageParameters(
+      source,
+      parameterCount,
+      parameterTypeStarts,
+      parameterTypeLengths,
+      parameterModes,
+      parameters
+    );
 
-      if (bufferLength(source) < start) {
-        callableValid = false;
-      }
-
-      if (length < 1) {
-        callableValid = false;
-      }
-
-      if (callableValid) {
-        if (bufferLength(source) - start < length) {
-          callableValid = false;
-        }
-      }
-
-      if (firstParameter < 0) {
-        callableValid = false;
-      }
-
-      if (parameterCount < firstParameter) {
-        callableValid = false;
-      }
-
-      if (ownedParameters < 0) {
-        callableValid = false;
-      }
-
-      if (callableValid) {
-        if (parameterCount - firstParameter < ownedParameters) {
-          callableValid = false;
-        }
-      }
-
-      if (callableValid) {
-        long type = sourcePrimitiveType(source, start, length);
-        if (type < 0) {
-          callableValid = false;
-        } else {
-          set(scratchResults, callable, type);
-        }
-      }
-
-      if (callableValid == false) {
-        valid = false;
-      }
-
-      callable += 1;
-    }
-
-    long parameter = 0;
-    while (parameter < parameterCount) limit MAX_PARAMETERS {
-      long parameterStart = parameterTypeStarts[parameter];
-      long parameterLength = parameterTypeLengths[parameter];
-      long parameterMode = parameterModes[parameter];
-      boolean parameterValid = true;
-      if (parameterStart < 0) {
-        parameterValid = false;
-      }
-
-      if (bufferLength(source) < parameterStart) {
-        parameterValid = false;
-      }
-
-      if (parameterLength < 1) {
-        parameterValid = false;
-      }
-
-      if (parameterValid) {
-        if (bufferLength(source) - parameterStart < parameterLength) {
-          parameterValid = false;
-        }
-      }
-
-      if (parameterMode < 0) {
-        parameterValid = false;
-      }
-
-      if (2 < parameterMode) {
-        parameterValid = false;
-      }
-
-      if (parameterValid) {
-        long parameterType = sourcePrimitiveType(source, parameterStart, parameterLength);
-        if (parameterType < 1) {
-          parameterValid = false;
-        } else {
-          set(scratchParameters, parameter, parameterType);
-        }
-      }
-
-      if (parameterValid == false) {
-        valid = false;
-      }
-
-      parameter += 1;
-    }
-
-    if (valid) {
-      callable = 0;
-      while (callable < callableCount) limit MAX_CALLABLES {
-        set(resultTypes, callable, scratchResults[callable]);
-        callable += 1;
-      }
-
-      parameter = 0;
-      while (parameter < parameterCount) limit MAX_PARAMETERS {
-        set(parameterTypes, parameter, scratchParameters[parameter]);
-        parameter += 1;
+    boolean valid = false;
+    if (typed == parameterCount) {
+      long complete = stageResults(
+        source,
+        callableCount,
+        parameterCount,
+        resultTypeStarts,
+        resultTypeLengths,
+        firstParameters,
+        parameterCounts,
+        parameters,
+        results
+      );
+      if (complete == callableCount) {
+        publish(0, callableCount, results, resultTypes);
+        publish(0, parameterCount, parameters, parameterTypes);
+        valid = true;
       }
     }
 
-    drop(scratchParameters);
-    drop(scratchResults);
+    drop(parameters);
+    drop(results);
     drop(scratch);
     return new CallableTypeProductPlan(callableCount, parameterCount, valid);
   }

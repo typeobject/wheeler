@@ -104,6 +104,7 @@ Failure leaves coordinate, code, type, relocation, and artifact outputs untouche
 ## Progress
 
 - [x] WIP-0052 publishes exact root and nested loop code and type extents.
+- [x] The coordinate planner merges 4,096 shuffled products in at most twelve passes. Two count columns hold the order until the planner copies the measured physical widths. Each product must name the nearest open parent. Tests cover four parent links, reversed input, the final source byte and the last owner. Empty bodies count their signatures toward the 4,096-type limit. A 4,097th type leaves both output tables untouched.
 - [x] `SourceValueProducts.w` indexes each callable's statements by ordinal and checks the resulting order against the original source offsets. `StatementFrames.w` measures each initializer before adding its destination. Duplicate or reversed ordinals leave the caller's names, local counts and statement widths untouched.
 - [x] WIP-0054 composes one root structured window into a byte-identical `CoreParsing.w` artifact.
 - [x] Root assertions contribute their exact four instructions to later loop targets.
