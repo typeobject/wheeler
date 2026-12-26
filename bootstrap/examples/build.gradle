@@ -62,6 +62,15 @@ tasks.register('closureEvidenceTest', Test) { testTask ->
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform { includeTags 'closure-evidence' }
+
+    // Keep one worker so all classes see the same product batches. Run two
+    // independent archive passes at a time, regardless of host CPU count.
+    maxParallelForks = 1
+    systemProperty 'junit.jupiter.execution.parallel.enabled', 'true'
+    systemProperty 'junit.jupiter.execution.parallel.mode.classes.default', 'concurrent'
+    systemProperty 'junit.jupiter.execution.parallel.config.strategy', 'fixed'
+    systemProperty 'junit.jupiter.execution.parallel.config.fixed.parallelism', '2'
+    systemProperty 'junit.jupiter.execution.parallel.config.fixed.max-pool-size', '2'
     systemProperty 'junit.jupiter.execution.timeout.default', '45 m'
     timeout = java.time.Duration.ofMinutes(50)
     configureExampleInputs(testTask)
