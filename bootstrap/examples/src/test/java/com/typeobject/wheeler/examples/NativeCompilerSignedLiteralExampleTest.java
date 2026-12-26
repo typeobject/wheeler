@@ -116,7 +116,7 @@ final class NativeCompilerSignedLiteralExampleTest {
     String source = "classical class Overflow { state long value = -9223372036854775808; "
         + "entry void main() { } }";
     byte[] expected = new WheelerCompiler().compileToBytecode(source);
-    var writer = new VirtualMachine(CompilerSources.minimalCompilerProgram(),
+    var writer = CompilerMachineRunner.singleSource(CompilerSources.minimalCompilerProgram(),
         source.getBytes(StandardCharsets.UTF_8), 1024);
     CompilerMachineRunner.runWithoutRewindHistory(writer);
     assertEquals(MachineStatus.HALTED, writer.status());

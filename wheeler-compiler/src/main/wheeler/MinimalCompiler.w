@@ -1,4 +1,4 @@
-//! Exposes the bounded Wheeler compiler as an executable package target.
+//! Compiles framed sources and packages through the Wheeler compiler entry.
 
 module wheeler.compiler.main;
 
@@ -9,11 +9,12 @@ classical class MinimalCompiler {
   state long codeStart = 0;
   state long verification = 0;
 
-  /// Compiles one host source into canonical caller-owned artifact bytes.
+  /// Compiles a framed source or package and publishes only verified bytes.
   ///
   /// - Effects: Mutates compiler state and caller-owned byte output.
-  entry void main(borrow utf8 source, borrow mut bytes output) {
-    Compilation compiled = compileMinimal(source, output);
+  entry void main(borrow byteview source, borrow mut bytes output) {
+    Compilation compiled = compileInput(source, output);
+
     finalCursor = compiled.length;
     codeStart = compiled.codeStart;
     verification = 1;

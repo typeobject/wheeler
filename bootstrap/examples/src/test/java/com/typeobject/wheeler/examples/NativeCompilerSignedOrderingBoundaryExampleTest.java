@@ -51,7 +51,7 @@ final class NativeCompilerSignedOrderingBoundaryExampleTest {
       if (count == 17) {
         assertRejected(compiler, source, 32_768, false);
       } else {
-        var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), 32_768);
+        var writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), 32_768);
         CompilerMachineRunner.runWithoutRewindHistory(writer);
         assertArrayEquals(new BytecodeWriter().write(expected), writer.hostOutput());
         assertEquals(16, expected.functions().getFirst().parameterCount());

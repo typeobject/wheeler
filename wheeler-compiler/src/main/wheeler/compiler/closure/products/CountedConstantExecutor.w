@@ -14,7 +14,11 @@ classical class CountedConstantExecutors {
   private const long MAX_LINKED_SOURCE_BYTES = 32768;
 
   /// Reports whether scalar products admitted compilation and the exact artifact length.
-  public record CountedConstantExecution(boolean attempted, long length) {}
+  public record CountedConstantExecution(boolean attempted, long length, long codeStart) {}
+
+  private CountedConstantExecution unsupported() {
+    return new CountedConstantExecution(false, 0, 0);
+  }
 
   /// Compiles an executable root after replacing direct references from completed products.
   ///
@@ -41,25 +45,25 @@ classical class CountedConstantExecutors {
     borrow mut words symbolResolved,
     borrow mut bytes output
   ) {
-    if (rootExecutable == 1) {} else {
-      return new CountedConstantExecution(false, 0);
+    if (rootExecutable != 1) {
+      return unsupported();
     }
 
     long importCount = directImportCounts[rootModule];
-    if (0 < importCount) {} else {
-      return new CountedConstantExecution(false, 0);
+    if (importCount == 0) {
+      return unsupported();
     }
 
     long firstImport = firstImports[rootModule];
     long checked = 0;
     while (checked < importCount) limit MAX_IMPORTS {
       long edge = firstImport + checked;
-      if (-1 < edgeTargets[edge]) {} else {
-        return new CountedConstantExecution(false, 0);
+      if (edgeTargets[edge] < 0) {
+        return unsupported();
       }
 
-      if (0 < edgeSymbolCounts[edge]) {} else {
-        return new CountedConstantExecution(false, 0);
+      if (edgeSymbolCounts[edge] < 1) {
+        return unsupported();
       }
 
       checked += 1;
@@ -86,15 +90,15 @@ classical class CountedConstantExecutors {
       symbolResolved,
       importedRows
     );
-    if (0 < importedCount) {} else {
+    if (importedCount < 1) {
       drop(importedRows);
       drop(importedArena);
-      return new CountedConstantExecution(false, 0);
+      return unsupported();
     }
 
     region sourceArena = new region(/* bytes= */ 65536, /* allocations= */ 2);
     bytes scratch = allocateBytes(sourceArena, MAX_LINKED_SOURCE_BYTES);
-    long sourceLength = writeProductRootSource(
+    long sourceLength = writeProductModuleSource(
       archive,
       sourceStarts[rootModule],
       sourceLengths[rootModule],
@@ -105,12 +109,12 @@ classical class CountedConstantExecutors {
       importedRows,
       scratch
     );
-    if (0 < sourceLength) {} else {
+    if (sourceLength < 1) {
       drop(scratch);
       drop(sourceArena);
       drop(importedRows);
       drop(importedArena);
-      return new CountedConstantExecution(false, 0);
+      return unsupported();
     }
 
     bytes normalizedBytes = allocateBytes(sourceArena, sourceLength);
@@ -122,7 +126,11 @@ classical class CountedConstantExecutors {
 
     utf8 normalizedSource = freezeUtf8(normalizedBytes);
     CoreCompilation compiled = compileMinimalCore(normalizedSource, output);
-    CountedConstantExecution result = new CountedConstantExecution(true, compiled.length);
+    CountedConstantExecution result = new CountedConstantExecution(
+      true,
+      compiled.length,
+      compiled.codeStart
+    );
     drop(normalizedSource);
     drop(scratch);
     drop(sourceArena);

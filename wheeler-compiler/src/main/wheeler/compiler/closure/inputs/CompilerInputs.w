@@ -21,6 +21,9 @@ classical class CompilerInputs {
     4 * MAX_ARCHIVE_ENTRIES + 2 * MAX_EXTERNALS + 5 * MAX_MODULES + 3 * MAX_IMPORTS
   ) * 8 + 256;
 
+  /// Holds the archive and manifest after the host length word is removed.
+  public const long COMPILER_INPUT_BYTES = MAX_ARCHIVE_BYTES + MAX_MANIFEST_BYTES;
+
   /// Holds the two payload sizes after checking the complete binary input.
   public record CompilerInputFrame(long archiveLength, long manifestLength) {}
 

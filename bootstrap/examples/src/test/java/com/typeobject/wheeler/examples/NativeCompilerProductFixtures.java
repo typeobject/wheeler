@@ -1,6 +1,8 @@
 package com.typeobject.wheeler.examples;
 
 import com.typeobject.wheeler.compiler.SourceModuleInspection;
+import com.typeobject.wheeler.compiler.WheelerCompiler;
+import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.packageformat.BootstrapModuleManifest;
 import com.typeobject.wheeler.packageformat.PackageArchive;
 import com.typeobject.wheeler.packageformat.PackageManifestParser;
@@ -76,6 +78,18 @@ final class NativeCompilerProductFixtures {
         "callable.root",
         "src",
         sources);
+  }
+
+  static Fixture executableRoot(String imports, String members) throws Exception {
+    Map<String, byte[]> sources = new LinkedHashMap<>();
+    if (!imports.isEmpty()) {
+      sources.put("src/Values.w", bytes(
+          "module product.values; classical class Values { public const long VALUE = 13; }"));
+    }
+
+    sources.put("src/Root.w", bytes("module product.root; " + imports
+        + " classical class Root { state long outcome = 0; " + members + " }"));
+    return fixture("demo.root", "src/Root.w", "product.root", "src", sources);
   }
 
   static Fixture executableQualifiedValues() throws Exception {
@@ -178,5 +192,14 @@ final class NativeCompilerProductFixtures {
   record Fixture(
       byte[] archive,
       BootstrapModuleManifest manifest,
-      Map<String, byte[]> sources) {}
+      Map<String, byte[]> sources) {
+    byte[] referenceArtifact() {
+      // Keep the real root name and import graph. Compiling a hand-written
+      // single class would miss a dropped qualifier on every function name.
+      Map<String, String> files = new LinkedHashMap<>();
+      sources.forEach((path, bytes) -> files.put(path, new String(bytes, StandardCharsets.UTF_8)));
+      var program = new WheelerCompiler().compileModuleFiles(files, manifest.root());
+      return new BytecodeWriter().write(program);
+    }
+  }
 }

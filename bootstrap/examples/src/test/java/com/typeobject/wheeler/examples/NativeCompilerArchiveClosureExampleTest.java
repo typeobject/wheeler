@@ -58,8 +58,8 @@ final class NativeCompilerArchiveClosureExampleTest {
     assertEquals(manifest.modules().size(), machine.global("rootGeneration"));
     assertAll(
         "physical declaration products",
-        () -> assertEquals(2_369, machine.global("symbolCount")),
-        () -> assertEquals(2_003, machine.global("callableCount")));
+        () -> assertEquals(2_375, machine.global("symbolCount")),
+        () -> assertEquals(2_009, machine.global("callableCount")));
     assertTrue(machine.global("callableParameterCount") > 1_000);
     assertTrue(machine.global("borrowedParameterCount") > 0);
     assertTrue(machine.global("mutableParameterCount") > 0);
@@ -380,9 +380,7 @@ final class NativeCompilerArchiveClosureExampleTest {
   void compilesQualifiedBooleanAndNegativeProducts() throws Exception {
     NativeCompilerProductFixtures.Fixture fixture =
         NativeCompilerProductFixtures.executableQualifiedValues();
-    byte[] expected = new WheelerCompiler().compileToBytecode(
-        "classical class Root { state long outcome = 0; "
-            + "entry void main() { outcome += -42; assert(true); } }");
+    byte[] expected = fixture.referenceArtifact();
     Program compiler = NativeCompilerArchiveClosureProgram.program();
     VirtualMachine machine = VirtualMachine.withBinaryInput(
         compiler,
@@ -409,9 +407,7 @@ final class NativeCompilerArchiveClosureExampleTest {
   void compilesA257ModuleExecutableDirectlyFromCountedProducts() throws Exception {
     NativeCompilerProductFixtures.Fixture fixture =
         NativeCompilerProductFixtures.executableForwardingChain(256);
-    byte[] expected = new WheelerCompiler().compileToBytecode(
-        "classical class Root { state long outcome = 0; "
-            + "entry void main() { outcome += 41; } }");
+    byte[] expected = fixture.referenceArtifact();
     VirtualMachine machine = VirtualMachine.withBinaryInput(
         NativeCompilerArchiveClosureProgram.program(),
         framed(fixture.archive(), fixture.manifest().canonicalBytes()),

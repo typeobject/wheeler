@@ -32,9 +32,16 @@ All paths below are relative to `src/main/wheeler`.
 | `compiler/closure/linking` | Counted relocation and canonical container emission |
 | `compiler/graphs` | Bounded source-graph plans and differential execution |
 
-`compiler/Core.w` lowers and verifies an already linked bounded source.
-`compiler/Driver.w` provides the stateless source-graph API. `MinimalCompiler.w`
-is its executable wrapper and publishes only the verified output range.
+`compiler/Core.w` lowers and verifies a single source. `compiler/Driver.w`
+provides the library API. `MinimalCompiler.w` takes one binary input and a
+caller-owned output buffer. It publishes the verified artifact length.
+
+The first four bytes give an unsigned little-endian archive length. Zero
+selects one strict UTF-8 source of up to 32,768 bytes after the length word.
+Otherwise the input holds the package archive followed by the rooted module
+manifest. The compiler checks the graph before it lowers the root. It can
+compile a single executable module or a root with scalar constant dependencies.
+An external import or another executable owner rejects the request.
 
 `wheeler.package.yaml`, its lock, and workspace sources define the closed build.
 Generated `vendor/` trees belong to exported offline bundles, not source control.
@@ -43,8 +50,8 @@ Generated `vendor/` trees belong to exported offline bundles, not source control
 
 `CompilerInputs.w` reads a four-byte little-endian archive length, the exact
 package archive and the canonical module manifest. The caller keeps its columns
-private until `openCompilerInputs` succeeds. Both the physical compiler tests
-and the eight-module execution fixture use this path:
+private until `openCompilerInputs` succeeds. The compiler entry, physical
+compiler tests and eight-module execution fixture use this path:
 
 1. `ArchiveSources.w` validates sorted paths, the outer identity, and every entry
    digest before publishing path and data ranges. It admits 1,024 archive entries.

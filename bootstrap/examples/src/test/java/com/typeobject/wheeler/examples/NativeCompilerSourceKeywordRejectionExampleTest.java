@@ -56,14 +56,14 @@ final class NativeCompilerSourceKeywordRejectionExampleTest {
   }
 
   private static void assertParity(Program compiler, String source) {
-    var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), OUTPUT_BYTES);
+    var writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), OUTPUT_BYTES);
     CompilerMachineRunner.runWithoutRewindHistory(writer);
     assertArrayEquals(new WheelerCompiler().compileToBytecode(source), writer.hostOutput());
   }
 
   private static void assertRejected(Program compiler, String source) {
     assertThrows(CompilerException.class, () -> new WheelerCompiler().compileToBytecode(source));
-    var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), OUTPUT_BYTES);
+    var writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), OUTPUT_BYTES);
     var initial = writer.snapshot();
     assertThrows(VmTrap.class, writer::run, source);
     assertArrayEquals(new byte[OUTPUT_BYTES], writer.hostOutput());

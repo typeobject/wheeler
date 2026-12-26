@@ -57,7 +57,7 @@ final class NativeCompilerHelperTableExampleTest {
     byte[] artifact = new BytecodeWriter().write(expected);
 
     Program compiler = CompilerSources.minimalCompilerProgram();
-    var writer = new VirtualMachine(compiler, source.getBytes(StandardCharsets.UTF_8), artifact.length);
+    var writer = CompilerMachineRunner.singleSource(compiler, source.getBytes(StandardCharsets.UTF_8), artifact.length);
     writer.run();
     assertArrayEquals(artifact, writer.hostOutput());
   }

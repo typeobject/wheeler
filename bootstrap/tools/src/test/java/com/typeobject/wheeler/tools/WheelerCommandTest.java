@@ -708,12 +708,9 @@ class WheelerCommandTest {
   void runPublishesAWheelerWrittenExecutableArtifact() throws Exception {
     Path project = SeedWriterProject.create(temporary);
     Path examples = Path.of("wheeler-examples/src/main/wheeler");
-    Path className = temporary.resolve("class-name.txt");
-    Files.writeString(
-        className,
-        "classical class LongClass { state long value = 7; "
-            + "entry void main() { value += 5; } }",
-        StandardCharsets.UTF_8);
+    String source = "classical class LongClass { state long value = 7; "
+        + "entry void main() { value += 5; } }";
+    Path input = compilerInput(source);
     Path artifact = temporary.resolve("seed.wbc");
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     PrintStream output = new PrintStream(bytes, true, StandardCharsets.UTF_8);
@@ -721,37 +718,46 @@ class WheelerCommandTest {
     assertEquals(0, Wheeler.execute(
         new String[] {
             "run", project.toString(), "--target", "compiler",
-            "--input", className.toString(),
+            "--input-bytes", input.toString(),
             "--output", artifact.toString(), "--output-bytes", "512"
         },
         output,
         output));
-    new BytecodeReader().read(Files.readAllBytes(artifact));
+    byte[] seed = Files.readAllBytes(artifact);
+    assertArrayEquals(new WheelerCompiler().compileToBytecode(source), seed);
+    new BytecodeReader().read(seed);
     assertEquals(0, Wheeler.execute(
         new String[] {"run", artifact.toString()}, output, output));
     assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("finalCursor = 504"));
 
-    Path counter = temporary.resolve("Counter.w");
-    Files.copy(
-        examples.resolve("classical/control/Counter.w"),
-        counter);
+    String counter = Files.readString(examples.resolve("classical/control/Counter.w"));
+    Path counterInput = compilerInput(counter);
     Path counterArtifact = temporary.resolve("counter.wbc");
     assertEquals(0, Wheeler.execute(
         new String[] {
             "run", project.toString(), "--target", "compiler",
-            "--input", counter.toString(),
+            "--input-bytes", counterInput.toString(),
             "--output", counterArtifact.toString(), "--output-bytes", "1024"
         },
         output,
         output));
     byte[] counterBytes = Files.readAllBytes(counterArtifact);
-    assertArrayEquals(
-        new WheelerCompiler().compileToBytecode(Files.readString(counter)),
-        counterBytes);
+    assertArrayEquals(new WheelerCompiler().compileToBytecode(counter), counterBytes);
     new BytecodeReader().read(counterBytes);
     assertEquals(0, Wheeler.execute(
         new String[] {"run", counterArtifact.toString()}, output, output));
     assertTrue(bytes.toString(StandardCharsets.UTF_8).contains("count = 0"));
+  }
+
+  private Path compilerInput(String source) throws IOException {
+    // A zero archive length selects the single UTF-8 source after the prefix.
+    Path input = Files.createTempFile(temporary, "compiler-", ".bin");
+    try (var output = Files.newOutputStream(input)) {
+      output.write(new byte[Integer.BYTES]);
+      output.write(source.getBytes(StandardCharsets.UTF_8));
+    }
+
+    return input;
   }
 
   @Test

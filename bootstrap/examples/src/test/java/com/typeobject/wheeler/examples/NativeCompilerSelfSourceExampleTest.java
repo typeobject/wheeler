@@ -949,7 +949,7 @@ final class NativeCompilerSelfSourceExampleTest {
   }
 
   static VirtualMachine nativeWriter(Program compiler, String source) {
-    return new VirtualMachine(
+    return CompilerMachineRunner.singleSource(
         compiler,
         source.getBytes(StandardCharsets.UTF_8),
         OUTPUT_CAPACITY);
