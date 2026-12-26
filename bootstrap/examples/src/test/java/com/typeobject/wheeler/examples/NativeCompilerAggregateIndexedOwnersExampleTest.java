@@ -38,7 +38,57 @@ final class NativeCompilerAggregateIndexedOwnersExampleTest {
     assertEquals(-1, machine.global("indexedCase"));
   }
 
+  @Test
+  void joinsTheLastRelativeVariantArmAndRewinds() throws Exception {
+    var machine = new VirtualMachine(program(2, """
+        set(aggregates, 0, 4);
+        set(aggregates, 192, 1);
+        set(aggregates, 256, 127);
+        set(ownerCases, 0, 126);
+        set(cases, 639, 1);
+        set(members, 256, 127);
+        """), SOURCE.getBytes(StandardCharsets.US_ASCII));
+    var initial = machine.snapshot();
+    machine.run();
+    assertEquals(1, machine.global("valid"));
+    assertEquals(1, machine.global("indexedOwner"));
+    assertEquals(-1, machine.global("indexedCase"));
+    assertEquals(97, machine.global("tail"));
+
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(initial, machine.snapshot());
+  }
+
+  @Test
+  void rejectsDetachedFieldsAndForgedOwnerWindowsBeforePublication() throws Exception {
+    for (String change : new String[] {
+        "set(members, 0, 1);", "set(members, 256, 1);",
+        "set(aggregates, 320, 9223372036854775807);", "set(aggregates, 384, 2);",
+        "set(ownerAggregates, 0, 64);", "set(ownerAggregates, 1, 0);",
+        "set(members, 1792, 9223372036854775807);", "set(members, 512, -1);",
+        "set(placements, 1, 1);", "set(owners, 1, 256); set(destinations, 0, 256);",
+        "set(aggregates, 0, 4); set(aggregates, 256, 1); set(ownerCases, 0, 1); "
+            + "set(cases, 513, 1); set(members, 256, 1);",
+        "set(aggregates, 0, 4); set(aggregates, 256, 1); set(ownerCases, 0, 0); "
+            + "set(cases, 0, 1); set(cases, 512, 1); set(members, 256, 0);"
+    }) {
+      var machine = new VirtualMachine(program(2, change), SOURCE.getBytes(StandardCharsets.US_ASCII));
+      machine.run();
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(machine.global("original"), machine.global("indexedOwner"), change);
+      assertEquals(-1, machine.global("indexedCase"), change);
+      assertEquals(97, machine.global("tail"), change);
+    }
+  }
+
   private static Program program(int structuralKind) throws Exception {
+    return program(structuralKind, "");
+  }
+
+  private static Program program(int structuralKind, String change) throws Exception {
     int memberStart = SOURCE.indexOf("values");
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
@@ -52,6 +102,8 @@ final class NativeCompilerAggregateIndexedOwnersExampleTest {
           state long valid = 0;
           state long indexedOwner = 91;
           state long indexedCase = 73;
+          state long tail = 0;
+          state long original = 0;
 
           entry void main(borrow utf8 source) {
             region rows = new region(/* bytes= */ 126464, /* allocations= */ 12);
@@ -89,6 +141,9 @@ final class NativeCompilerAggregateIndexedOwnersExampleTest {
             set(ownerAggregates, 1, -1);
             set(ownerCases, 0, -1);
             set(ownerCases, 1, -1);
+            set(ownerAggregates, 2, 97);
+            %s
+            original = ownerAggregates[1];
             AggregateIndexedOwnerPlan plan = deriveAggregateIndexedOwners(
               source,
               /* operationCount= */ 2,
@@ -101,7 +156,7 @@ final class NativeCompilerAggregateIndexedOwnersExampleTest {
               valueStructures,
               /* aggregateCount= */ 2,
               aggregates,
-              /* caseCount= */ 0,
+              /* caseCount= */ 128,
               cases,
               /* memberCount= */ 1,
               members,
@@ -114,6 +169,7 @@ final class NativeCompilerAggregateIndexedOwnersExampleTest {
             }
             indexedOwner = ownerAggregates[1];
             indexedCase = ownerCases[1];
+            tail = ownerAggregates[2];
             drop(sliceDescriptors);
             drop(ownerCases);
             drop(ownerAggregates);
@@ -129,7 +185,7 @@ final class NativeCompilerAggregateIndexedOwnersExampleTest {
             drop(rows);
           }
         }
-        """.formatted(memberStart, structuralKind, memberStart));
+        """.formatted(memberStart, structuralKind, memberStart, change));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.aggregate_indexed_owners");
   }

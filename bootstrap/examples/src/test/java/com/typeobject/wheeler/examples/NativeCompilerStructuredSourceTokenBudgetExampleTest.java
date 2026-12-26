@@ -310,10 +310,14 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         layouts + "source/projections/AggregateExpressionProjection.w",
         layouts + "source/projections/AggregatePlaceholderPlacements.w",
         layouts + "source/projections/PrimitivePlaceholderProjection.w",
+        layouts + "source/temporaries/AggregateExpressionTemporaries.w",
+        layouts + "source/temporaries/AggregateIndexedOwners.w",
         instructions + "AggregateConstructorTargets.w",
+        instructions + "AggregateFrontendBindings.w",
         instructions + "AggregateInstructionComposition.w",
         instructions + "AggregateInstructionProducts.w",
         instructions + "AggregateProjectionTargets.w",
+        instructions + "AggregateResolvedOperands.w",
         instructions + "SourceAggregateOperations.w");
   }
 

@@ -2,17 +2,246 @@
 
 module wheeler.compiler.closure.aggregate_resolved_operands;
 
+import wheeler.compiler.closure.source_aggregate_layouts;
+import wheeler.compiler.closure.source_aggregate_syntax;
 import wheeler.compiler.storage_opcodes;
 
 classical class AggregateResolvedOperands {
-  private const long ARGUMENT_ROWS = 4096;
-  private const long CONSTRUCTOR_TARGET_ROWS = 768;
-  private const long LOCAL_ROWS = 256;
+  private const long MAX_AGGREGATES = 64;
   private const long MAX_ARGUMENTS = 1024;
+  private const long MAX_CASES = 128;
+  private const long MAX_LOCALS = 256;
+  private const long MAX_MEMBERS = 256;
   private const long MAX_OPERATIONS = 256;
-  private const long OPERATION_ROWS = 2048;
-  private const long PROJECTION_TARGET_ROWS = 1024;
-  private const long RESOLVED_ROWS = 1536;
+  private const long RESOLVED_ROWS = 6 * MAX_OPERATIONS;
+
+  // Argument rows belong to one operation at a time. Validate the entire
+  // run before a constructor uses its first local as a window base.
+  private long argumentEnd(
+    long operation,
+    long first,
+    long count,
+    borrow mut words rows,
+    borrow mut words locals
+  ) {
+    long row = first;
+    while (row < count) limit MAX_ARGUMENTS {
+      if (rows[row] != operation) {
+        break;
+      }
+
+      if (rows[MAX_ARGUMENTS + row] != row - first) {
+        return -1;
+      }
+
+      if (aggregateWindow(locals[row], 1, MAX_LOCALS) == false) {
+        return -1;
+      }
+
+      row += 1;
+    }
+
+    return row;
+  }
+
+  private boolean constructor(
+    long row,
+    long kind,
+    long first,
+    long end,
+    borrow mut words locals,
+    borrow mut words targets,
+    borrow mut words output
+  ) {
+    long opcode = targets[row];
+    long descriptor = targets[256 + row];
+    if (aggregateWindow(descriptor, 1, MAX_AGGREGATES) == false) {
+      return false;
+    }
+
+    // A variant carries its tag before the payload window. Empty windows
+    // use base zero even when the last argument occupies the final row.
+    long window = 768 + row;
+    if (kind == 2) {
+      if (opcode != OPCODE_VARIANT_NEW) {
+        return false;
+      }
+
+      long tag = targets[512 + row];
+      if (aggregateWindow(tag, 1, MAX_CASES) == false) {
+        return false;
+      }
+
+      set(output, window, tag);
+      window += MAX_OPERATIONS;
+    } else {
+      if (opcode != OPCODE_RECORD_NEW) {
+        if (opcode != OPCODE_ARRAY_NEW) {
+          return false;
+        }
+      }
+    }
+
+    if (first < end) {
+      long base = locals[first];
+      long argument = first + 1;
+      while (argument < end) limit MAX_ARGUMENTS {
+        if (locals[argument] != base + (argument - first)) {
+          return false;
+        }
+
+        argument += 1;
+      }
+
+      set(output, window, base);
+    }
+
+    set(output, row, opcode);
+    set(output, 512 + row, descriptor);
+    set(output, window + MAX_OPERATIONS, end - first);
+    return true;
+  }
+
+  private boolean projection(
+    long row,
+    long kind,
+    long first,
+    long count,
+    long owner,
+    borrow mut words locals,
+    borrow mut words targets,
+    borrow mut words output
+  ) {
+    if (aggregateWindow(owner, 1, MAX_LOCALS) == false) {
+      return false;
+    }
+
+    long opcode = targets[row];
+    set(output, row, opcode);
+    set(output, 512 + row, owner);
+    if (kind == 4) {
+      if (count != 1) {
+        return false;
+      }
+
+      set(output, 768 + row, locals[first]);
+      if (opcode == OPCODE_ARRAY_GET) {
+        return true;
+      }
+
+      return opcode == OPCODE_SLICE_GET;
+    }
+
+    if (count != 0) {
+      return false;
+    }
+
+    long field = targets[768 + row];
+    if (aggregateWindow(field, 1, MAX_MEMBERS) == false) {
+      return false;
+    }
+
+    if (opcode == OPCODE_RECORD_GET) {
+      set(output, 768 + row, field);
+      return true;
+    }
+
+    if (opcode != OPCODE_VARIANT_GET) {
+      return false;
+    }
+
+    long tag = targets[512 + row];
+    if (aggregateWindow(tag, 1, MAX_CASES) == false) {
+      return false;
+    }
+
+    set(output, 768 + row, tag);
+    set(output, 1024 + row, field);
+    return true;
+  }
+
+  private boolean stage(
+    long count,
+    borrow mut words operations,
+    long argumentCount,
+    borrow mut words arguments,
+    borrow mut words locals,
+    borrow mut words constructors,
+    borrow mut words projections,
+    borrow mut words destinations,
+    borrow mut words owners,
+    borrow mut words slices,
+    borrow mut words output
+  ) {
+    long first = 0;
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      if (operations[1792 + row] != first) {
+        return false;
+      }
+
+      long end = argumentEnd(row, first, argumentCount, arguments, locals);
+      if (end < 0) {
+        return false;
+      }
+
+      long kind = operations[row];
+      if (aggregateOperationKind(kind) == false) {
+        return false;
+      }
+
+      long destination = destinations[row];
+      if (aggregateWindow(destination, 1, MAX_LOCALS) == false) {
+        return false;
+      }
+
+      set(output, 256 + row, destination);
+      if (kind < 3) {
+        if (
+          constructor(row, kind, first, end, locals, constructors, output) == false
+        ) {
+          return false;
+        }
+      } else {
+        if (kind == 5) {
+          // Slice operands are separate locals and need not be adjacent.
+          if (end - first != 3) {
+            return false;
+          }
+
+          if (aggregateWindow(slices[row], 1, MAX_AGGREGATES) == false) {
+            return false;
+          }
+
+          set(output, row, OPCODE_SLICE_NEW);
+          set(output, 512 + row, slices[row]);
+          set(output, 768 + row, locals[first]);
+          set(output, 1024 + row, locals[first + 1]);
+          set(output, 1280 + row, locals[first + 2]);
+        } else {
+          if (
+            projection(
+              row,
+              kind,
+              first,
+              end - first,
+              owners[row],
+              locals,
+              projections,
+              output
+            ) == false
+          ) {
+            return false;
+          }
+        }
+      }
+
+      first = end;
+      row += 1;
+    }
+
+    return first == argumentCount;
+  }
 
   /// Publishes exact canonical operands only after every source product joins.
   public boolean assembleAggregateResolvedOperands(
@@ -28,246 +257,39 @@ classical class AggregateResolvedOperands {
     borrow mut words sliceDescriptors,
     borrow mut words resolvedRows
   ) {
-    assert(-1 < operationCount);
-    assert(operationCount < MAX_OPERATIONS + 1);
-    assert(bufferLength(operationRows) == OPERATION_ROWS);
-    assert(-1 < argumentCount);
-    assert(argumentCount < MAX_ARGUMENTS + 1);
-    assert(bufferLength(argumentRows) == ARGUMENT_ROWS);
+    assert(aggregateWindow(0, operationCount, MAX_OPERATIONS));
+    assert(aggregateWindow(0, argumentCount, MAX_ARGUMENTS));
+    assert(bufferLength(operationRows) == 8 * MAX_OPERATIONS);
+    assert(bufferLength(argumentRows) == 4 * MAX_ARGUMENTS);
     assert(bufferLength(argumentLocals) == MAX_ARGUMENTS);
-    assert(bufferLength(constructorTargets) == CONSTRUCTOR_TARGET_ROWS);
-    assert(bufferLength(projectionTargets) == PROJECTION_TARGET_ROWS);
-    assert(bufferLength(destinationLocals) == LOCAL_ROWS);
-    assert(bufferLength(ownerLocals) == LOCAL_ROWS);
-    assert(bufferLength(sliceDescriptors) == LOCAL_ROWS);
+    assert(bufferLength(constructorTargets) == 3 * MAX_OPERATIONS);
+    assert(bufferLength(projectionTargets) == 4 * MAX_OPERATIONS);
+    assert(bufferLength(destinationLocals) == MAX_OPERATIONS);
+    assert(bufferLength(ownerLocals) == MAX_OPERATIONS);
+    assert(bufferLength(sliceDescriptors) == MAX_OPERATIONS);
     assert(bufferLength(resolvedRows) == RESOLVED_ROWS);
+
     region scratch = new region(/* bytes= */ 12288, /* allocations= */ 1);
-    words stagedRows = allocate(scratch, RESOLVED_ROWS);
-    boolean valid = true;
-    long nextArgument = 0;
-    long operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      long firstArgument = nextArgument;
-      long operationArgumentCount = 0;
-      while (nextArgument < argumentCount) limit MAX_ARGUMENTS {
-        if (argumentRows[nextArgument] == operation) {
-          if (argumentRows[1024 + nextArgument] != operationArgumentCount) {
-            valid = false;
-          }
-
-          if (argumentLocals[nextArgument] < 0) {
-            valid = false;
-          }
-
-          operationArgumentCount += 1;
-          nextArgument += 1;
-        } else {
-          if (argumentRows[nextArgument] < operation) {
-            valid = false;
-          }
-
-          break;
-        }
-      }
-
-      if (operationRows[1792 + operation] != firstArgument) {
-        valid = false;
-      }
-
-      long sourceKind = operationRows[operation];
-      long destination = destinationLocals[operation];
-      if (destination < 0) {
-        valid = false;
-      }
-
-      if (sourceKind == 1) {
-        long constructorOpcode = constructorTargets[operation];
-        if (constructorOpcode == OPCODE_RECORD_NEW) {} else {
-          if (constructorOpcode == OPCODE_ARRAY_NEW) {} else {
-            valid = false;
-          }
-        }
-
-        if (constructorTargets[256 + operation] < 0) {
-          valid = false;
-        }
-
-        if (0 < operationArgumentCount) {
-          long argument = firstArgument + 1;
-          while (argument < firstArgument + operationArgumentCount) limit MAX_ARGUMENTS {
-            if (argumentLocals[argument] != argumentLocals[argument - 1] + 1) {
-              valid = false;
-            }
-
-            argument += 1;
-          }
-        }
-
-        set(stagedRows, operation, constructorOpcode);
-        set(stagedRows, 256 + operation, destination);
-        set(stagedRows, 512 + operation, constructorTargets[256 + operation]);
-        if (0 < operationArgumentCount) {
-          set(stagedRows, 768 + operation, argumentLocals[firstArgument]);
-        }
-
-        set(stagedRows, 1024 + operation, operationArgumentCount);
-      }
-
-      if (sourceKind == 2) {
-        if (constructorTargets[operation] != OPCODE_VARIANT_NEW) {
-          valid = false;
-        }
-
-        if (constructorTargets[256 + operation] < 0) {
-          valid = false;
-        }
-
-        if (constructorTargets[512 + operation] < 0) {
-          valid = false;
-        }
-
-        if (0 < operationArgumentCount) {
-          long variantArgument = firstArgument + 1;
-          while (variantArgument < firstArgument + operationArgumentCount) limit MAX_ARGUMENTS {
-            if (
-              argumentLocals[variantArgument] != argumentLocals[variantArgument - 1] + 1
-            ) {
-              valid = false;
-            }
-
-            variantArgument += 1;
-          }
-        }
-
-        set(stagedRows, operation, OPCODE_VARIANT_NEW);
-        set(stagedRows, 256 + operation, destination);
-        set(stagedRows, 512 + operation, constructorTargets[256 + operation]);
-        set(stagedRows, 768 + operation, constructorTargets[512 + operation]);
-        if (0 < operationArgumentCount) {
-          set(stagedRows, 1024 + operation, argumentLocals[firstArgument]);
-        }
-
-        set(stagedRows, 1280 + operation, operationArgumentCount);
-      }
-
-      if (sourceKind == 3) {
-        if (operationArgumentCount != 0) {
-          valid = false;
-        }
-
-        long projectionOpcode = projectionTargets[operation];
-        long owner = ownerLocals[operation];
-        if (owner < 0) {
-          valid = false;
-        }
-
-        if (projectionOpcode == OPCODE_RECORD_GET) {
-          if (projectionTargets[768 + operation] < 0) {
-            valid = false;
-          }
-
-          set(stagedRows, operation, projectionOpcode);
-          set(stagedRows, 256 + operation, destination);
-          set(stagedRows, 512 + operation, owner);
-          set(stagedRows, 768 + operation, projectionTargets[768 + operation]);
-        } else {
-          if (projectionOpcode == OPCODE_VARIANT_GET) {
-            if (projectionTargets[512 + operation] < 0) {
-              valid = false;
-            }
-
-            if (projectionTargets[768 + operation] < 0) {
-              valid = false;
-            }
-
-            set(stagedRows, operation, projectionOpcode);
-            set(stagedRows, 256 + operation, destination);
-            set(stagedRows, 512 + operation, owner);
-            set(stagedRows, 768 + operation, projectionTargets[512 + operation]);
-            set(stagedRows, 1024 + operation, projectionTargets[768 + operation]);
-          } else {
-            valid = false;
-          }
-        }
-      }
-
-      if (sourceKind == 4) {
-        long indexedOpcode = projectionTargets[operation];
-        if (indexedOpcode == OPCODE_ARRAY_GET) {} else {
-          if (indexedOpcode != OPCODE_SLICE_GET) {
-            valid = false;
-          }
-        }
-
-        if (operationArgumentCount != 1) {
-          valid = false;
-        }
-
-        long indexedOwner = ownerLocals[operation];
-        if (indexedOwner < 0) {
-          valid = false;
-        }
-
-        set(stagedRows, operation, indexedOpcode);
-        set(stagedRows, 256 + operation, destination);
-        set(stagedRows, 512 + operation, indexedOwner);
-        if (0 < operationArgumentCount) {
-          set(stagedRows, 768 + operation, argumentLocals[firstArgument]);
-        }
-      }
-
-      if (sourceKind == 5) {
-        if (operationArgumentCount != 3) {
-          valid = false;
-        }
-
-        if (sliceDescriptors[operation] < 0) {
-          valid = false;
-        }
-
-        set(stagedRows, operation, OPCODE_SLICE_NEW);
-        set(stagedRows, 256 + operation, destination);
-        set(stagedRows, 512 + operation, sliceDescriptors[operation]);
-        if (operationArgumentCount == 3) {
-          set(stagedRows, 768 + operation, argumentLocals[firstArgument]);
-          set(stagedRows, 1024 + operation, argumentLocals[firstArgument + 1]);
-          set(stagedRows, 1280 + operation, argumentLocals[firstArgument + 2]);
-        }
-      }
-
-      if (sourceKind < 1) {
-        valid = false;
-      }
-
-      if (5 < sourceKind) {
-        valid = false;
-      }
-
-      operation += 1;
-    }
-
-    if (nextArgument != argumentCount) {
-      valid = false;
-    }
-
+    words staged = allocate(scratch, RESOLVED_ROWS);
+    boolean valid = stage(
+      operationCount,
+      operationRows,
+      argumentCount,
+      argumentRows,
+      argumentLocals,
+      constructorTargets,
+      projectionTargets,
+      destinationLocals,
+      ownerLocals,
+      sliceDescriptors,
+      staged
+    );
     if (valid) {
-      long column = 0;
-      while (column < 6) limit 6 {
-        long row = 0;
-        while (row < operationCount) limit MAX_OPERATIONS {
-          set(
-            resolvedRows,
-            column * MAX_OPERATIONS + row,
-            stagedRows[column * MAX_OPERATIONS + row]
-          );
-          row += 1;
-        }
-
-        column += 1;
-      }
+      publishAggregateRows(staged, resolvedRows, MAX_OPERATIONS, operationCount);
+    } else {
+      drop(staged);
     }
 
-    drop(stagedRows);
     drop(scratch);
     return valid;
   }

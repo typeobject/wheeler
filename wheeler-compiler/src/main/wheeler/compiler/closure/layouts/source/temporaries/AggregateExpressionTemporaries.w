@@ -1,12 +1,14 @@
-//! Publishes primitive-frontend locals for nested aggregate expressions.
+//! Assigns frontend locals to nested aggregate expressions in evaluation order.
 
 module wheeler.compiler.closure.aggregate_expression_temporaries;
 
+import wheeler.compiler.closure.source_aggregate_syntax;
+
 classical class AggregateExpressionTemporaries {
-  private const long FUNCTION_LOCAL_ROWS = 64;
   private const long MAX_FUNCTIONS = 64;
   private const long MAX_LOCALS = 256;
   private const long MAX_OPERATIONS = 256;
+  private const long MAX_SOURCE_BYTES = 32768;
   private const long MAX_STATEMENTS = 4096;
   private const long MAX_VALUES = 1024;
   private const long OPERATION_ROWS = 2048;
@@ -19,6 +21,277 @@ classical class AggregateExpressionTemporaries {
     long temporaryCount,
     boolean valid
   ) {}
+
+  private boolean validRange(long start, long length) {
+    if (length < 1) {
+      return false;
+    }
+
+    return aggregateWindow(start, length, MAX_SOURCE_BYTES);
+  }
+
+  private boolean contains(long first, long size, long start, long length) {
+    if (start < first) {
+      return false;
+    }
+
+    return start + length < first + size + 1;
+  }
+
+  /// Returns the only statement containing the expression, or -1. Both
+  /// temporary allocation and binding must select the same source ordinal.
+  public long aggregateContainingStatement(
+    long count,
+    borrow mut words rows,
+    long start,
+    long length
+  ) {
+    if (validRange(start, length) == false) {
+      return -1;
+    }
+
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_STATEMENTS {
+      long first = rows[16384 + row];
+      long size = rows[20480 + row];
+      if (validRange(first, size) == false) {
+        return -1;
+      }
+
+      if (contains(first, size, start, length)) {
+        if (-1 < selected) {
+          return -1;
+        }
+
+        selected = row;
+      }
+
+      row += 1;
+    }
+
+    return selected;
+  }
+
+  /// A destination can establish its own function. Pass -1 for that lookup.
+  /// A missing definition returns -1. Ambiguity returns -2 and must never
+  /// fall through to name lookup.
+  public long aggregateDefinitionRow(
+    long count,
+    borrow mut words rows,
+    long function,
+    long start,
+    long length
+  ) {
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (rows[5120 + row] == start) {
+        if (rows[6144 + row] == length) {
+          boolean matches = function == -1;
+          if (rows[row] == function) {
+            matches = true;
+          }
+
+          if (matches) {
+            if (-1 < selected) {
+              return -2;
+            }
+
+            selected = row;
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return selected;
+  }
+
+  // In evaluation order a later operation either starts after this one
+  // or encloses it. The first enclosing row is the parent. Its own pass
+  // checks all later rows, so a crossing or duplicate cannot hide here.
+  private long parent(long row, long count, borrow mut words rows) {
+    long start = rows[1280 + row];
+    long length = rows[1536 + row];
+    long next = row + 1;
+    while (next < count) limit MAX_OPERATIONS {
+      long first = rows[1280 + next];
+      long size = rows[1536 + next];
+      if (first < start + length) {
+        if (size < length + 1) {
+          return -2;
+        }
+
+        if (contains(first, size, start, length) == false) {
+          return -2;
+        }
+
+        return next;
+      }
+
+      next += 1;
+    }
+
+    return -1;
+  }
+
+  // The primitive frontend records a whole declaration. Narrow just its
+  // definition to the outer expression so the binding pass can find it.
+  private boolean narrow(
+    long count,
+    borrow mut words rows,
+    long function,
+    long start,
+    long length
+  ) {
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (rows[row] == function) {
+        long first = rows[5120 + row];
+        long size = rows[6144 + row];
+        if (validRange(first, size) == false) {
+          return false;
+        }
+
+        if (contains(first, size, start, length)) {
+          if (-1 < selected) {
+            return false;
+          }
+
+          selected = row;
+        }
+      }
+
+      row += 1;
+    }
+
+    if (selected < 0) {
+      return false;
+    }
+
+    set(rows, 5120 + selected, start);
+    set(rows, 6144 + selected, length);
+    return true;
+  }
+
+  private long stage(
+    long count,
+    borrow mut words operations,
+    long statementCount,
+    borrow mut words statements,
+    long valueCount,
+    borrow mut words values,
+    borrow mut words locals
+  ) {
+    // A nested operation can refer to the last row. Check every extent
+    // before comparing the ends of any two expressions.
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long first = operations[1280 + row];
+      long size = operations[1536 + row];
+      if (validRange(first, size) == false) {
+        return -1;
+      }
+
+      long name = operations[256 + row];
+      long width = operations[512 + row];
+      if (validRange(name, width) == false) {
+        return -1;
+      }
+
+      if (contains(first, size, name, width) == false) {
+        return -1;
+      }
+
+      row += 1;
+    }
+
+    long next = valueCount;
+    row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long start = operations[1280 + row];
+      long length = operations[1536 + row];
+      long statement = aggregateContainingStatement(statementCount, statements, start, length);
+      if (statement < 0) {
+        return -1;
+      }
+
+      long function = statements[statement];
+      if (function < 0) {
+        return -1;
+      }
+
+      if (MAX_FUNCTIONS - 1 < function) {
+        return -1;
+      }
+
+      if (statements[8192 + statement] < 0) {
+        return -1;
+      }
+
+      long enclosing = parent(row, count, operations);
+      if (enclosing == -2) {
+        return -1;
+      }
+
+      long definition = aggregateDefinitionRow(next, values, function, start, length);
+      if (definition == -2) {
+        return -1;
+      }
+
+      if (definition == -1) {
+        if (-1 < enclosing) {
+          long local = locals[function];
+          if (local < 0) {
+            return -1;
+          }
+
+          if (MAX_LOCALS - 1 < local) {
+            return -1;
+          }
+
+          if (next == MAX_VALUES) {
+            return -1;
+          }
+
+          set(values, next, function);
+          set(values, 1024 + next, operations[256 + row]);
+          set(values, 2048 + next, operations[512 + row]);
+          set(values, 3072 + next, local);
+          set(values, 4096 + next, statements[8192 + statement]);
+          set(values, 5120 + next, start);
+          set(values, 6144 + next, length);
+          set(locals, function, local + 1);
+          next += 1;
+        } else {
+          if (narrow(next, values, function, start, length) == false) {
+            return -1;
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return next;
+  }
+
+  private void copy(long columns, long count, borrow mut words source, borrow mut words target) {
+    long column = 0;
+    while (column < columns) limit 7 {
+      long start = column * MAX_VALUES;
+      long row = start;
+      while (row < start + count) limit MAX_VALUES {
+        set(target, row, source[row]);
+        row += 1;
+      }
+
+      column += 1;
+    }
+  }
 
   /// Appends one local for each nested operation not already named by the frontend.
   public AggregateExpressionTemporaryPlan appendAggregateExpressionTemporaries(
@@ -39,206 +312,35 @@ classical class AggregateExpressionTemporaries {
     assert(-1 < valueCount);
     assert(valueCount < MAX_VALUES + 1);
     assert(bufferLength(valueRows) == VALUE_ROWS);
-    assert(bufferLength(functionLocalCounts) == FUNCTION_LOCAL_ROWS);
+    assert(bufferLength(functionLocalCounts) == MAX_FUNCTIONS);
 
     region staging = new region(/* bytes= */ 57856, /* allocations= */ 2);
-    words stagedValues = allocate(staging, VALUE_ROWS);
-    words stagedLocalCounts = allocate(staging, FUNCTION_LOCAL_ROWS);
-    long copiedValueColumn = 0;
-    while (copiedValueColumn < 7) limit 7 {
-      long copiedValue = 0;
-      while (copiedValue < valueCount) limit MAX_VALUES {
-        set(
-          stagedValues,
-          copiedValueColumn * MAX_VALUES + copiedValue,
-          valueRows[copiedValueColumn * MAX_VALUES + copiedValue]
-        );
-        copiedValue += 1;
-      }
+    words values = allocate(staging, VALUE_ROWS);
+    words locals = allocate(staging, MAX_FUNCTIONS);
+    copy(7, valueCount, valueRows, values);
+    copy(1, MAX_FUNCTIONS, functionLocalCounts, locals);
 
-      copiedValueColumn += 1;
+    long next = stage(
+      operationCount,
+      operationRows,
+      statementCount,
+      statementRows,
+      valueCount,
+      values,
+      locals
+    );
+    if (-1 < next) {
+      copy(7, next, values, valueRows);
+      copy(1, MAX_FUNCTIONS, locals, functionLocalCounts);
     }
 
-    long row = 0;
-    while (row < FUNCTION_LOCAL_ROWS) limit FUNCTION_LOCAL_ROWS {
-      set(stagedLocalCounts, row, functionLocalCounts[row]);
-      row += 1;
-    }
-
-    boolean valid = true;
-    long temporaryCount = 0;
-    long operation = 0;
-    while (operation < operationCount) limit MAX_OPERATIONS {
-      long expressionStart = operationRows[1280 + operation];
-      long expressionLength = operationRows[1536 + operation];
-      if (expressionStart < 0) {
-        valid = false;
-      }
-
-      if (expressionLength < 1) {
-        valid = false;
-      }
-
-      long selectedStatement = -1;
-      long statementMatches = 0;
-      long statement = 0;
-      while (statement < statementCount) limit MAX_STATEMENTS {
-        long statementStart = statementRows[16384 + statement];
-        long statementLength = statementRows[20480 + statement];
-        if (statementStart < expressionStart + 1) {
-          if (expressionStart + expressionLength < statementStart + statementLength + 1) {
-            selectedStatement = statement;
-            statementMatches += 1;
-          }
-        }
-
-        statement += 1;
-      }
-
-      if (statementMatches != 1) {
-        valid = false;
-      }
-
-      long function = 0;
-      if (-1 < selectedStatement) {
-        function = statementRows[selectedStatement];
-      }
-
-      if (function < 0) {
-        valid = false;
-      }
-
-      if (MAX_FUNCTIONS < function + 1) {
-        valid = false;
-      }
-
-      long exactMatches = 0;
-      long value = 0;
-      while (value < valueCount + temporaryCount) limit MAX_VALUES {
-        if (stagedValues[value] == function) {
-          if (stagedValues[5120 + value] == expressionStart) {
-            if (stagedValues[6144 + value] == expressionLength) {
-              exactMatches += 1;
-            }
-          }
-        }
-
-        value += 1;
-      }
-
-      if (1 < exactMatches) {
-        valid = false;
-      }
-
-      if (exactMatches == 0) {
-        boolean nested = false;
-        long owner = 0;
-        while (owner < operationCount) limit MAX_OPERATIONS {
-          if (owner != operation) {
-            long ownerStart = operationRows[1280 + owner];
-            long ownerEnd = ownerStart + operationRows[1536 + owner];
-            if (ownerStart < expressionStart + 1) {
-              if (expressionStart + expressionLength < ownerEnd + 1) {
-                nested = true;
-              }
-            }
-          }
-
-          owner += 1;
-        }
-
-        if (nested) {
-          long local = stagedLocalCounts[function];
-          if (local < 0) {
-            valid = false;
-          }
-
-          if (MAX_LOCALS < local + 1) {
-            valid = false;
-          }
-
-          if (MAX_VALUES < valueCount + temporaryCount + 1) {
-            valid = false;
-          } else {
-            long target = valueCount + temporaryCount;
-            set(stagedValues, target, function);
-            set(stagedValues, 1024 + target, operationRows[256 + operation]);
-            set(stagedValues, 2048 + target, operationRows[512 + operation]);
-            set(stagedValues, 3072 + target, local);
-            if (-1 < selectedStatement) {
-              set(stagedValues, 4096 + target, statementRows[8192 + selectedStatement]);
-            }
-
-            set(stagedValues, 5120 + target, expressionStart);
-            set(stagedValues, 6144 + target, expressionLength);
-            set(stagedLocalCounts, function, local + 1);
-            temporaryCount += 1;
-          }
-        } else {
-          long outerValue = -1;
-          long outerMatches = 0;
-          value = 0;
-          while (value < valueCount + temporaryCount) limit MAX_VALUES {
-            if (stagedValues[value] == function) {
-              long valueStart = stagedValues[5120 + value];
-              long valueEnd = valueStart + stagedValues[6144 + value];
-              if (valueStart < expressionStart + 1) {
-                if (expressionStart + expressionLength < valueEnd + 1) {
-                  outerValue = value;
-                  outerMatches += 1;
-                }
-              }
-            }
-
-            value += 1;
-          }
-
-          if (outerMatches != 1) {
-            valid = false;
-          } else {
-            set(stagedValues, 5120 + outerValue, expressionStart);
-            set(stagedValues, 6144 + outerValue, expressionLength);
-          }
-        }
-      }
-
-      operation += 1;
-    }
-
-    if (valid) {
-      long publishedValueColumn = 0;
-      while (publishedValueColumn < 7) limit 7 {
-        long publishedValue = 0;
-        while (publishedValue < valueCount + temporaryCount) limit MAX_VALUES {
-          set(
-            valueRows,
-            publishedValueColumn * MAX_VALUES + publishedValue,
-            stagedValues[publishedValueColumn * MAX_VALUES + publishedValue]
-          );
-          publishedValue += 1;
-        }
-
-        publishedValueColumn += 1;
-      }
-
-      row = 0;
-      while (row < FUNCTION_LOCAL_ROWS) limit FUNCTION_LOCAL_ROWS {
-        set(functionLocalCounts, row, stagedLocalCounts[row]);
-        row += 1;
-      }
-    }
-
-    drop(stagedLocalCounts);
-    drop(stagedValues);
+    drop(locals);
+    drop(values);
     drop(staging);
-    if (valid == false) {
+    if (next < 0) {
       return new AggregateExpressionTemporaryPlan(valueCount, 0, false);
     }
 
-    return new AggregateExpressionTemporaryPlan(
-      valueCount + temporaryCount,
-      temporaryCount,
-      true
-    );
+    return new AggregateExpressionTemporaryPlan(next, next - valueCount, true);
   }
 }

@@ -42,7 +42,50 @@ final class NativeCompilerAggregateExpressionTemporariesExampleTest {
     assertEquals(3, machine.global("functionLocalCount"));
   }
 
+  @Test
+  void rejectsInvalidOwnersAndExtentsBeforeIndexingPrivateColumns() throws Exception {
+    for (String change : new String[] {
+        "set(operations, 1280, 0); set(operations, 1536, 22);",
+        "set(statements, 0, 64);", "set(statements, 0, -1);",
+        "set(statements, 8192, -1);", "set(operations, 256, 22);",
+        "set(operations, 512, 9223372036854775807);",
+        "set(statements, 20480, 9223372036854775807);",
+        "set(operations, 1281, 9223372036854775807);",
+        "set(operations, 1536, 9223372036854775807);",
+        "set(operations, 1537, 0);", "set(functionLocals, 0, 256);",
+        "set(functionLocals, 0, 9223372036854775807);"
+    }) {
+      var machine = new VirtualMachine(program(change),
+          "new Outer(new Inner())".getBytes(StandardCharsets.UTF_8), 1);
+      machine.run();
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(1, machine.global("valueCount"), change);
+      assertEquals(91, machine.global("temporaryLocal"), change);
+    }
+  }
+
+  @Test
+  void appendsTheLastLocalAndRewindsEveryValueColumn() throws Exception {
+    var machine = new VirtualMachine(program("set(functionLocals, 0, 255);"),
+        "new Outer(new Inner())".getBytes(StandardCharsets.UTF_8), 1);
+    var before = machine.snapshot();
+    machine.run();
+    assertEquals(1, machine.global("valid"));
+    assertEquals(255, machine.global("temporaryLocal"));
+    assertEquals(256, machine.global("functionLocalCount"));
+
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(before, machine.snapshot());
+  }
+
   private static Program program(int outerDefinitionStart) throws Exception {
+    return program("set(values, 5120, " + outerDefinitionStart + ");");
+  }
+
+  private static Program program(String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.aggregate_expression_temporaries"));
@@ -78,10 +121,10 @@ final class NativeCompilerAggregateExpressionTemporariesExampleTest {
             set(statements, 20480, 22);
             set(values, 0, 0);
             set(values, 3072, 2);
-            set(values, 5120, %d);
             set(values, 6144, 22);
             set(values, 3073, 91);
             set(functionLocals, 0, 3);
+            %s
             AggregateExpressionTemporaryPlan plan = appendAggregateExpressionTemporaries(
               /* operationCount= */ 2,
               operations,
@@ -106,7 +149,7 @@ final class NativeCompilerAggregateExpressionTemporariesExampleTest {
             drop(products);
           }
         }
-        """.formatted(outerDefinitionStart));
+        """.formatted(change));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.aggregate_expression_temporaries");
   }
