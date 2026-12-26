@@ -17,10 +17,16 @@ classical class AggregateInstructionComposition {
   /// Reports the exact merged source-local instruction extent.
   public record AggregateCompositionPlan(long instructionCount, boolean valid) {}
 
-  // Both products order their rows by function, then direction. A row
-  // from a later run stays pending until that run starts. An earlier or
-  // malformed row will still be pending when we check complete coverage.
-  private boolean belongs(borrow mut words rows, long stride, long count, long row, long run) {
+  /// Projection and composition visit functions in the same order. A row
+  /// from a later run stays pending until that run starts. An earlier or
+  /// malformed row will still be pending when we check complete coverage.
+  public boolean inAggregateRun(
+    borrow mut words rows,
+    long stride,
+    long count,
+    long row,
+    long run
+  ) {
     if (row == count) {
       return false;
     }
@@ -81,7 +87,8 @@ classical class AggregateInstructionComposition {
     return length;
   }
 
-  private long copyPrimitive(
+  /// Copy a checked instruction row while keeping its original byte offset.
+  public long copyPrimitiveInstruction(
     borrow mut words source,
     long index,
     borrow mut words instructions,
@@ -131,7 +138,7 @@ classical class AggregateInstructionComposition {
         // Only a primitive advances the splice ordinal. Equal ordinals
         // enter in source order, including after the last primitive.
         long row = primitive + operation;
-        boolean splice = belongs(placements, MAX_OPERATIONS, operations, operation, run);
+        boolean splice = inAggregateRun(placements, MAX_OPERATIONS, operations, operation, run);
         if (splice) {
           splice = placements[2 * MAX_OPERATIONS + operation] == ordinal;
         }
@@ -154,11 +161,13 @@ classical class AggregateInstructionComposition {
           cursor += added;
           operation += 1;
         } else {
-          if (belongs(original, MAX_INSTRUCTIONS, count, primitive, run) == false) {
+          if (
+            inAggregateRun(original, MAX_INSTRUCTIONS, count, primitive, run) == false
+          ) {
             break;
           }
 
-          long copied = copyPrimitive(original, primitive, instructions, row);
+          long copied = copyPrimitiveInstruction(original, primitive, instructions, row);
           if (copied < 0) {
             return false;
           }
@@ -181,7 +190,8 @@ classical class AggregateInstructionComposition {
     return primitive + operation == count + operations;
   }
 
-  private void copyRows(
+  /// Only the active prefix of each fixed-stride column belongs to the run.
+  public void copyAggregateColumns(
     borrow mut words source,
     borrow mut words destination,
     long count,
@@ -244,7 +254,7 @@ classical class AggregateInstructionComposition {
     words functions = allocate(staging, FUNCTION_ROWS);
     words instructions = allocate(staging, INSTRUCTION_ROWS);
     words selectors = allocate(staging, MAX_INSTRUCTIONS);
-    copyRows(primitiveFunctionRows, functions, functionCount, MAX_FUNCTIONS, 10);
+    copyAggregateColumns(primitiveFunctionRows, functions, functionCount, MAX_FUNCTIONS, 10);
     boolean valid = merge(
       functionCount,
       functions,
@@ -261,9 +271,9 @@ classical class AggregateInstructionComposition {
     long count = 0;
     if (valid) {
       count = primitiveInstructionCount + operationCount;
-      copyRows(functions, composedFunctionRows, functionCount, MAX_FUNCTIONS, 10);
-      copyRows(instructions, composedInstructionRows, count, MAX_INSTRUCTIONS, 6);
-      copyRows(selectors, artifactSelectors, count, MAX_INSTRUCTIONS, 1);
+      copyAggregateColumns(functions, composedFunctionRows, functionCount, MAX_FUNCTIONS, 10);
+      copyAggregateColumns(instructions, composedInstructionRows, count, MAX_INSTRUCTIONS, 6);
+      copyAggregateColumns(selectors, artifactSelectors, count, MAX_INSTRUCTIONS, 1);
     }
 
     drop(selectors);
