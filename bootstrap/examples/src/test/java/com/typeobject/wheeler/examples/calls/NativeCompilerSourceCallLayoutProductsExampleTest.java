@@ -60,6 +60,8 @@ final class NativeCompilerSourceCallLayoutProductsExampleTest {
     CompilerMachineRunner.runWithoutRewindHistory(excess);
     assertEquals(0, excess.global("valid"));
     for (String mutation : new String[] {
+        "set(sourceCalls, 512, 63);",
+        "set(sourceCalls, 514, 1);",
         "set(sourceCalls, 768, 4096);",
         "set(argumentStarts, 0, -9223372036854775807 - 1);",
         "set(targetParameterStarts, 0, -9223372036854775807 - 1);",
@@ -129,6 +131,7 @@ final class NativeCompilerSourceCallLayoutProductsExampleTest {
             words resolvedCalls = allocate(rows, /* length= */ 1024);
             words callWidths = allocate(rows, /* length= */ 256);
             set(sourceCalls, 0, 10);
+            set(sourceCalls, 512, ARITY);
             set(sourceCalls, 768, 0);
             set(sourceCalls, 1, 20);
             set(sourceCalls, 769, 1);

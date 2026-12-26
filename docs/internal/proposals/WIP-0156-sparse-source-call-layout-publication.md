@@ -15,7 +15,7 @@
 
 Publish only active source-call layout rows. `SourceCallLayoutProducts.w` formerly copied all 4,096 statement widths into and out of private staging, all 1,024 resolved call words, and all 256 call-local widths.
 
-The layout product changes only statements that own calls. It now stages and publishes those rows.
+The layout pass checks the physical widths that statement planning already measured. It writes only the call rows and call-local widths.
 
 ## Call rows
 
@@ -30,9 +30,9 @@ The product still validates target bounds, argument windows, exact arity, every 
 
 ## Width rows
 
-Each call owns one source statement. The product stages that statement's measured physical width only after its complete call validates.
+Each call owns one source statement. The source span, argument run and target signature must agree on arity. A forwarded result saves one destination local. The derived call width must match the statement width exactly.
 
-After every call validates, it publishes `c` call-local widths and updates only the `c` owning statement rows. Other statement widths retain their prior measured products.
+After every call validates, the pass publishes `c` call-local widths. Leaving statement storage untouched removes a 4,096-word staging buffer.
 
 ## Atomicity
 
@@ -45,7 +45,7 @@ No capacity changes:
 - 256 source calls
 - four resolved call columns
 - 4,096 source statements
-- seven arguments per call
+- 64 arguments per call under [WIP-0502](WIP-0502-sixty-four-argument-retained-source-calls.md)
 - 4,096 local type rows
 
 Worst-case work remains bounded by the same call and statement capacities. Modules with few calls no longer copy unrelated statement rows.
@@ -62,7 +62,7 @@ The compiler archive contains 3,006,315 bytes with SHA-256 `a0bd0c9c8537a1f1e6cd
 
 - [x] Four resolved call columns publish exactly `callCount` rows.
 - [x] Call-local widths publish exactly `callCount` rows.
-- [x] Only call-owning statement widths are staged and updated.
+- [x] The layout pass checks each owning statement width without rewriting it.
 - [x] Noncall statement widths retain prior measured products.
 - [x] Every active row publishes after complete call validation.
 - [x] Focused structured call tests pass.

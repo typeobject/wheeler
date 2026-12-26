@@ -22,7 +22,8 @@ classical class CallableInstructionPrefixes {
   /// Reports one complete source-ordered loop instruction-prefix product.
   public record CallableInstructionPrefixPlan(long loopCount, boolean valid) {}
 
-  private long statementForLoop(
+  /// A loop belongs to the unique statement with its owner and ordinal.
+  public long statementForLoop(
     long loop,
     long loopCount,
     borrow mut words loopRows,

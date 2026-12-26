@@ -36,9 +36,9 @@ classical class SourceCallLayoutProducts {
   private const long MAX_STATEMENTS = 4096;
   private const long RESULT_LOCALS = 1;
   private const long DECLARATION_LOCALS = 1;
-  private const long STAGING_WORDS = CALL_ROWS + MAX_STATEMENTS + CALL_COUNT_LIMIT;
+  private const long STAGING_WORDS = CALL_ROWS + CALL_COUNT_LIMIT;
   private const long STAGING_BYTES = STAGING_WORDS * ENCODING_WIDTH_U64;
-  private const long STAGING_BUFFERS = 3;
+  private const long STAGING_BUFFERS = 2;
 
   /// Reports one complete call-kind and physical-width product set.
   public record SourceCallLayoutPlan(long callCount, long localTypeCount, boolean valid) {}
@@ -241,7 +241,172 @@ classical class SourceCallLayoutProducts {
     return -1;
   }
 
-  /// Validates and publishes exact typed call-statement widths atomically.
+  /// Check both coordinates before using the instruction and byte counters.
+  public boolean validSourceCallShape(long kind, long arity) {
+    if (arity < 0) {
+      return false;
+    }
+
+    if (SOURCE_CALL_ARITY_LIMIT < arity) {
+      return false;
+    }
+
+    return validSourceCallKind(kind);
+  }
+
+  // Source arguments form a dense run. Target parameters need only fit
+  // the signature table. Check both windows before comparing their types.
+  private boolean argumentsMatch(
+    long first,
+    long arity,
+    borrow mut words arguments,
+    long parameter,
+    borrow mut words types
+  ) {
+    if (arity < 0) {
+      return false;
+    }
+
+    if (SOURCE_CALL_ARITY_LIMIT < arity) {
+      return false;
+    }
+
+    if (SOURCE_CALL_ARGUMENT_LIMIT - arity < first) {
+      return false;
+    }
+
+    if (parameter < 0) {
+      return false;
+    }
+
+    if (bufferLength(types) - arity < parameter) {
+      return false;
+    }
+
+    long index = 0;
+    while (index < arity) limit SOURCE_CALL_ARITY_LIMIT {
+      long expected = types[parameter + index];
+      if (expected < 1) {
+        return false;
+      }
+
+      if (arguments[SOURCE_CALL_ARGUMENT_TYPE_ROW + first + index] != expected) {
+        return false;
+      }
+
+      index += 1;
+    }
+
+    return true;
+  }
+
+  // Forwarding a result skips the local that would hold its declaration.
+  // Void calls have neither a result slot nor a destination.
+  private long destination(long type, long arity, long measured) {
+    long kind = kindForSourceResult(type);
+    if (kind < 0) {
+      return -1;
+    }
+
+    if (measured == sourceCallLocalCount(kind, arity) - DECLARATION_LOCALS) {
+      if (kind == CALL_VALUE_SIGNED) {
+        kind = CALL_FORWARD_SIGNED;
+      }
+
+      if (kind == CALL_VALUE_BOOLEAN) {
+        kind = CALL_FORWARD_BOOLEAN;
+      }
+    }
+
+    if (sourceCallLocalCount(kind, arity) != measured) {
+      return -1;
+    }
+
+    return kind;
+  }
+
+  private long stage(
+    long count,
+    borrow mut words source,
+    borrow mut words owners,
+    borrow mut words starts,
+    borrow mut words counts,
+    borrow mut words arguments,
+    long targets,
+    borrow mut words parameters,
+    borrow mut words arities,
+    borrow mut words types,
+    borrow mut words results,
+    borrow mut words statements,
+    borrow mut words measured,
+    borrow mut words calls,
+    borrow mut words widths
+  ) {
+    long locals = 0;
+    long first = 0;
+    long call = 0;
+    while (call < count) limit CALL_COUNT_LIMIT {
+      long target = source[768 + call];
+      if (target < 0) {
+        return -1;
+      }
+
+      if (targets - 1 < target) {
+        return -1;
+      }
+
+      long statement = owners[call];
+      if (statement < 0) {
+        return -1;
+      }
+
+      if (MAX_STATEMENTS - 1 < statement) {
+        return -1;
+      }
+
+      long arity = counts[call];
+      if (starts[call] != first) {
+        return -1;
+      }
+
+      if (source[512 + call] != arity) {
+        return -1;
+      }
+
+      if (arities[target] != arity) {
+        return -1;
+      }
+
+      if (
+        argumentsMatch(first, arity, arguments, parameters[target], types) == false
+      ) {
+        return -1;
+      }
+
+      long width = measured[statement];
+      long kind = destination(results[target], arity, width);
+      if (kind < 0) {
+        return -1;
+      }
+
+      if (MAX_SIGNATURE_TYPES - locals < width) {
+        return -1;
+      }
+
+      set(widths, call, width);
+      set(calls, call, statements[statement]);
+      set(calls, 256 + call, kind);
+      set(calls, 512 + call, source[call]);
+      set(calls, 768 + call, target);
+      locals += width;
+      first += arity;
+      call += 1;
+    }
+
+    return locals;
+  }
+
+  /// Validate and publish exact typed call-statement widths atomically.
   public SourceCallLayoutPlan materializeSourceCallLayoutProducts(
     long callCount,
     borrow mut words sourceCalls,
@@ -279,146 +444,28 @@ classical class SourceCallLayoutProducts {
 
     region staging = new region(STAGING_BYTES, STAGING_BUFFERS);
     words stagedCalls = allocate(staging, CALL_ROWS);
-    words stagedWidths = allocate(staging, MAX_STATEMENTS);
     words stagedCallWidths = allocate(staging, CALL_COUNT_LIMIT);
-    boolean valid = true;
-    long localTypeCount = 0;
-    long argumentEnd = 0;
-    long call = 0;
-    while (call < callCount) limit CALL_COUNT_LIMIT {
-      long target = sourceCalls[768 + call];
-      long ownedStatement = callStatements[call];
-      long firstArgument = callArgumentStarts[call];
-      long arity = callArgumentCounts[call];
-      if (target < 0) {
-        valid = false;
-      }
+    long locals = stage(
+      callCount,
+      sourceCalls,
+      callStatements,
+      callArgumentStarts,
+      callArgumentCounts,
+      arguments,
+      targetCount,
+      targetParameterStarts,
+      targetParameterCounts,
+      targetParameterTypes,
+      targetResultTypes,
+      statementRows,
+      statementPhysicalWidths,
+      stagedCalls,
+      stagedCallWidths
+    );
 
-      if (targetCount - 1 < target) {
-        valid = false;
-      }
-
-      if (ownedStatement < 0) {
-        valid = false;
-      }
-
-      if (MAX_STATEMENTS - 1 < ownedStatement) {
-        valid = false;
-      }
-
-      if (firstArgument != argumentEnd) {
-        valid = false;
-      }
-
-      if (arity < 0) {
-        valid = false;
-      }
-
-      if (SOURCE_CALL_ARITY_LIMIT < arity) {
-        valid = false;
-      }
-
-      if (firstArgument < 0) {
-        valid = false;
-      }
-
-      if (SOURCE_CALL_ARGUMENT_LIMIT < firstArgument) {
-        valid = false;
-      }
-
-      if (valid) {
-        if (SOURCE_CALL_ARGUMENT_LIMIT - firstArgument < arity) {
-          valid = false;
-        }
-      }
-
-      long kind = -1;
-      if (-1 < target) {
-        if (target < targetCount) {
-          kind = kindForSourceResult(targetResultTypes[target]);
-          if (targetParameterCounts[target] != arity) {
-            valid = false;
-          }
-        }
-      }
-
-      if (validSourceCallKind(kind) == false) {
-        valid = false;
-      }
-
-      if (valid) {
-        long firstParameter = targetParameterStarts[target];
-        if (firstParameter < 0) {
-          valid = false;
-        }
-
-        if (16384 - arity < firstParameter) {
-          valid = false;
-        }
-
-        if (valid) {
-          long argument = 0;
-          while (argument < arity) limit SOURCE_CALL_ARITY_LIMIT {
-            long expectedType = targetParameterTypes[firstParameter + argument];
-            if (expectedType < 1) {
-              valid = false;
-            }
-
-            if (
-              arguments[SOURCE_CALL_ARGUMENT_TYPE_ROW + firstArgument + argument] != expectedType
-            ) {
-              valid = false;
-            }
-
-            argument += 1;
-          }
-        }
-      }
-
-      if (valid) {
-        long width = sourceCallLocalCount(kind, arity);
-        if (statementPhysicalWidths[ownedStatement] == width - 1) {
-          if (kind == CALL_VALUE_SIGNED) {
-            kind = CALL_FORWARD_SIGNED;
-          }
-
-          if (kind == CALL_VALUE_BOOLEAN) {
-            kind = CALL_FORWARD_BOOLEAN;
-          }
-
-          width = sourceCallLocalCount(kind, arity);
-        }
-
-        if (statementPhysicalWidths[ownedStatement] != width) {
-          valid = false;
-        }
-
-        if (255 < width) {
-          valid = false;
-        } else {
-          set(stagedWidths, ownedStatement, width);
-          set(stagedCallWidths, call, width);
-          set(stagedCalls, call, statementRows[ownedStatement]);
-          set(stagedCalls, 256 + call, kind);
-          set(stagedCalls, 512 + call, sourceCalls[call]);
-          set(stagedCalls, 768 + call, target);
-          localTypeCount += width;
-        }
-      }
-
-      if (valid) {
-        argumentEnd = firstArgument + arity;
-      }
-
-      call += 1;
-    }
-
-    if (MAX_SIGNATURE_TYPES < localTypeCount) {
-      valid = false;
-    }
-
-    SourceCallLayoutPlan result = new SourceCallLayoutPlan(callCount, localTypeCount, valid);
-    if (valid) {
+    // The statement widths already hold the measured values. Only the call
+    // rows and per-call widths need a private copy before publication.
+    if (-1 < locals) {
       long column = 0;
       while (column < 4) limit 4 {
         long callRow = 0;
@@ -436,17 +483,18 @@ classical class SourceCallLayoutProducts {
 
       long publishedCall = 0;
       while (publishedCall < callCount) limit CALL_COUNT_LIMIT {
-        long publishedStatement = callStatements[publishedCall];
-        set(statementPhysicalWidths, publishedStatement, stagedWidths[publishedStatement]);
         set(callLocalWidths, publishedCall, stagedCallWidths[publishedCall]);
         publishedCall += 1;
       }
     }
 
     drop(stagedCallWidths);
-    drop(stagedWidths);
     drop(stagedCalls);
     drop(staging);
-    return result;
+    if (locals < 0) {
+      return new SourceCallLayoutPlan(0, 0, false);
+    }
+
+    return new SourceCallLayoutPlan(callCount, locals, true);
   }
 }
