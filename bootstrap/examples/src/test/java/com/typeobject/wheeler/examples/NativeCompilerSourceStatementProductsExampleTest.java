@@ -71,6 +71,40 @@ final class NativeCompilerSourceStatementProductsExampleTest {
   }
 
   @Test
+  void acceptsTheLastStatementAndRejectsTheNextBeforePublishing() throws Exception {
+    var full = scanBody("x = 1;".repeat(64));
+    assertEquals(1, full.global("valid"));
+    assertEquals(64, full.global("statementCount"));
+    assertEquals(0, full.global("secondBlock"));
+
+    var excess = scanBody("x = 1;".repeat(65));
+    assertEquals(0, excess.global("valid"));
+    assertEquals(0, excess.global("statementCount"));
+    assertEquals(91, excess.global("secondStart"));
+  }
+
+  @Test
+  void rejectsCrossedDelimitersAfterCompleteStatements() throws Exception {
+    var invalid = scanBody("x = 1; y = 2; use(a[i)];");
+    assertEquals(0, invalid.global("valid"));
+    assertEquals(0, invalid.global("statementCount"));
+    assertEquals(91, invalid.global("secondStart"));
+
+    var valid = scanBody("x = 1; use(a[i]);");
+    assertEquals(1, valid.global("valid"));
+    assertEquals(2, valid.global("statementCount"));
+    assertEquals(0, valid.global("secondBlock"));
+    assertEquals("use(a[i]);".length(), valid.global("secondLength"));
+  }
+
+  private static VirtualMachine scanBody(String statements) throws Exception {
+    byte[] source = ("{" + statements + "}").getBytes(StandardCharsets.UTF_8);
+    var machine = new VirtualMachine(oneBodyProgram(0, source.length), source, 1);
+    machine.run();
+    return machine;
+  }
+
+  @Test
   void rejectsAStaleBodyExtentBeforeStatementPublication() throws Exception {
     VirtualMachine machine = new VirtualMachine(
         program(/* staleFirstBody= */ true), SOURCE.getBytes(StandardCharsets.UTF_8), 1);
@@ -80,6 +114,25 @@ final class NativeCompilerSourceStatementProductsExampleTest {
     assertEquals(0, machine.global("valid"));
     assertEquals(0, machine.global("statementCount"));
     assertEquals(91, machine.global("firstStart"));
+  }
+
+  @Test
+  void rejectsDuplicateOrReversedOrdinalsBeforePublishingFrames() throws Exception {
+    for (String change : new String[] {
+        "set(statements, 8193, 1);",
+        "set(statements, 8192, 2); set(statements, 8193, 1);",
+        "set(statements, 8194, 9223372036854775807);"
+    }) {
+      var machine = new VirtualMachine(program(false, change),
+          SOURCE.getBytes(StandardCharsets.UTF_8), 1);
+      machine.run();
+
+      assertEquals(1, machine.global("valid"));
+      assertEquals(0, machine.global("valueCount"));
+      assertEquals(81, machine.global("parameterLocal"));
+      assertEquals(82, machine.global("firstFunctionLocals"));
+      assertEquals(83, machine.global("firstStatementWidth"));
+    }
   }
 
   private static Program oneBodyProgram(int bodyStart, int bodyLength) throws Exception {
@@ -97,6 +150,7 @@ final class NativeCompilerSourceStatementProductsExampleTest {
         classical class LoopStatementProductsExample {
           state long valid = 0;
           state long statementCount = 0;
+          state long secondBlock = 0;
           state long secondStart = 0;
           state long secondLength = 0;
 
@@ -107,6 +161,8 @@ final class NativeCompilerSourceStatementProductsExampleTest {
             words statements = allocate(products, /* length= */ 24576);
             set(bodyStarts, 0, %d);
             set(bodyLengths, 0, %d);
+            set(statements, 16385, 91);
+
             SourceStatementProductPlan plan = materializeSourceStatementProducts(
               input,
               /* archiveSourceStart= */ 0,
@@ -120,6 +176,7 @@ final class NativeCompilerSourceStatementProductsExampleTest {
               valid = 1;
             }
             statementCount = plan.statementCount;
+            secondBlock = statements[4097];
             secondStart = statements[16385];
             secondLength = statements[20481];
             setOutputLength(output, 0);
@@ -134,6 +191,10 @@ final class NativeCompilerSourceStatementProductsExampleTest {
   }
 
   private static Program program(boolean staleFirstBody) throws Exception {
+    return program(staleFirstBody, "");
+  }
+
+  private static Program program(boolean staleFirstBody, String changeOrdinals) throws Exception {
     int firstStart = SOURCE.indexOf("{ Pair y");
     int firstEnd = SOURCE.indexOf("}", firstStart) + 1;
     int secondStart = SOURCE.indexOf("{ return 2");
@@ -195,6 +256,11 @@ final class NativeCompilerSourceStatementProductsExampleTest {
             );
             if (plan.valid) {
               valid = 1;
+              set(values, 3072, 81);
+              set(functionLocals, 0, 82);
+              set(statementLocals, 4096, 83);
+              %s
+
               SourceValueProductPlan valuePlan = materializeSourceValueProducts(
                 input,
                 output, /* globalCount= */ 0, /* globalProductStart= */ 0, bodyLengths,
@@ -210,7 +276,7 @@ final class NativeCompilerSourceStatementProductsExampleTest {
                 functionLocals,
                 statementLocals
               );
-              assert(valuePlan.valid);
+              assert(valuePlan.valid == %s);
               valueCount = valuePlan.valueCount;
               parameterLocal = values[3072];
               destinationLocal = values[3073];
@@ -245,7 +311,9 @@ final class NativeCompilerSourceStatementProductsExampleTest {
             firstStart,
             firstEnd - firstStart - (staleFirstBody ? 1 : 0),
             secondStart,
-            secondEnd - secondStart));
+            secondEnd - secondStart,
+            changeOrdinals,
+            changeOrdinals.isEmpty()));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.source_statement_products");
   }

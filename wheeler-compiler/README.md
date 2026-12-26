@@ -125,7 +125,12 @@ frame, code, and artifact limits are separate contracts.
 ### Structured products
 
 `SourceStatementProducts.w` owns callable statement ranges and balanced block
-trees. `SourceValueProducts.w` binds prior named values and exact types.
+trees. `Tokens.w` pairs delimiters once per scan so statement and aggregate
+walks can skip complete child groups. `SourceValueProducts.w` orders the
+block rows by callable and ordinal, then checks that their byte offsets
+increase. `StatementFrames.w` measures each initializer before its destination
+enters scope. These passes publish only after the last statement succeeds.
+
 `DirectStatementProducts.w` lowers admitted root statements. Structured loop
 owners resolve signed conditions, bounded limits, nested one-arm guards,
 mutations, buffer operations, and calls into source-independent rows.

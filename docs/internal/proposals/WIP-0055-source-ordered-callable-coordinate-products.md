@@ -104,6 +104,7 @@ Failure leaves coordinate, code, type, relocation, and artifact outputs untouche
 ## Progress
 
 - [x] WIP-0052 publishes exact root and nested loop code and type extents.
+- [x] `SourceValueProducts.w` indexes each callable's statements by ordinal and checks the resulting order against the original source offsets. `StatementFrames.w` measures each initializer before adding its destination. Duplicate or reversed ordinals leave the caller's names, local counts and statement widths untouched.
 - [x] WIP-0054 composes one root structured window into a byte-identical `CoreParsing.w` artifact.
 - [x] Root assertions contribute their exact four instructions to later loop targets.
 - [x] `CallableCoordinateProducts.w` accepts up to 64 callables and 4,096 product rows, validates owners, exact source extents, strict parent containment, explicit logical and physical widths, product kinds, instruction counts, code lengths, and 256-local, 32,768-instruction, 262,144-byte, and 4,096-type ceilings before publication. It orders each callable by source coordinate rather than storage row. One private pass publishes physical local starts and ends, callable-local instruction starts, global code and type starts, exact extents, and callable totals. A deliberately shuffled two-root fixture includes a nested first root, direct work between roots, a trailing assertion, and a return. It publishes 30 contiguous locals, 31 instructions, and 736 code bytes. A logical gap or overlapping root extent leaves sentinel coordinate and callable rows untouched.
