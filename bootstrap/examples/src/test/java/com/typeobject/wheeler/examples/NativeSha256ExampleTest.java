@@ -2,6 +2,7 @@ package com.typeobject.wheeler.examples;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
@@ -33,9 +34,21 @@ class NativeSha256ExampleTest {
       transitions += 1;
     }
 
-    assertEquals(45_704_772, transitions);
+    assertEquals(47_205_036, transitions);
     assertEquals(MachineStatus.HALTED, machine.status());
     assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(input), machine.hostOutput());
+  }
+
+  @Test
+  void everyDigestFunctionFitsTheNativeFrame() throws Exception {
+    var functions = program().functions().stream()
+        .filter(function -> function.name().startsWith("wheeler.crypto.sha256::"))
+        .toList();
+    assertTrue(functions.stream().anyMatch(function -> function.name().endsWith("::hashSha256Range")));
+    for (var function : functions) {
+      assertTrue(function.localCount() <= 256,
+          () -> function.name() + " needs " + function.localCount() + " locals");
+    }
   }
 
   @Test
@@ -47,6 +60,8 @@ class NativeSha256ExampleTest {
     assertDigest(program, sequence(56), false);
     assertDigest(program, sequence(64), false);
     assertDigest(program, sequence(100), false);
+    assertDigest(program, sequence(120), true);
+    assertDigest(program, sequence(129), false);
   }
 
   private static Program program() throws Exception {

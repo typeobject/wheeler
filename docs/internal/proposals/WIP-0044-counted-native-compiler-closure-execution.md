@@ -146,7 +146,7 @@ Compatibility wrappers do not remain in production. The seven-frame path stays o
 
 ## Progress
 
-- [x] Core ranged SHA-256 admits every block in a 16 MiB physical evidence file.
+- [x] Core ranged SHA-256 admits every block in a 16 MiB physical evidence file. Input loading, schedule expansion and block compression share three buffers. Each phase fits the native frame of 256 locals. Digest checks cover a full block followed by two padding blocks and rewind.
 - [x] `compiler/closure/ArchiveSources.w` validates the outer archive digest, every entry digest, canonical sorted paths, complete framing, and exact path/data offsets before publishing any column.
 - [x] Archive source columns admit 1,024 entries. Entry 1,025 fails before hashing or mutation. WIP-0478 widens archive columns and WIP-0479 carries their coordinates through closure planning.
 - [x] `PackageTarget.w` parses the complete canonical package manifest and binds one untested `compiler` tool target to the bootstrap root module and source path. Noncanonical layout and another target kind publish nothing.
