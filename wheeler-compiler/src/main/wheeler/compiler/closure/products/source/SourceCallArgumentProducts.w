@@ -458,14 +458,6 @@ classical class SourceCallArgumentProducts {
       return false;
     }
 
-    if (arity < 0) {
-      return false;
-    }
-
-    if (SOURCE_CALL_ARITY_LIMIT < arity) {
-      return false;
-    }
-
     long start = starts[first];
     if (validRange(start, statementLength, bufferLength(source)) == false) {
       return false;
@@ -481,6 +473,52 @@ classical class SourceCallArgumentProducts {
     }
 
     long name = tokenAtStart(callStart, count, starts);
+    if (name < 0) {
+      return false;
+    }
+
+    if (lengths[name] != callLength) {
+      return false;
+    }
+
+    return sourceCallWindow(
+      source,
+      kinds,
+      starts,
+      lengths,
+      first,
+      name,
+      last,
+      arity,
+      headTokens
+    );
+  }
+
+  /// Check one scanner window. Its first unread token is the statement
+  /// semicolon or the closing parenthesis of a guard, never a call suffix.
+  public boolean sourceCallWindow(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    long name,
+    long last,
+    long arity,
+    long headTokens
+  ) {
+    if (scannerWindow(kinds, starts, lengths, last, first) == false) {
+      return false;
+    }
+
+    if (arity < 0) {
+      return false;
+    }
+
+    if (SOURCE_CALL_ARITY_LIMIT < arity) {
+      return false;
+    }
+
     if (last - 3 < name) {
       return false;
     }
@@ -493,10 +531,6 @@ classical class SourceCallArgumentProducts {
 
     long token = firstArgument(source, kinds, starts, last, name, arity);
     if (token < 0) {
-      return false;
-    }
-
-    if (lengths[name] != callLength) {
       return false;
     }
 

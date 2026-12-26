@@ -33,7 +33,7 @@ Its final `return valid` already follows the ordinary direct source-return path.
 
 `writeDirectConditionalReturn` now admits `TYPE_BOOLEAN` when the child relation kind is exactly `RESULT_RELATION_SOURCE`. The existing source relation supplies one local, one canonical `LOCAL_MOVE`, one `RETURN_VALUE`, and a Boolean local-type row.
 
-The change does not admit Boolean arithmetic or a computed Boolean child. A non-source Boolean relation keeps failure code 35. `rejectsComparisonConditionalReturns` continues to pin that boundary.
+This milestone rejected computed Boolean children with failure code 35. WIP-0054 later joined the predicate and child frames. `emitsComparisonConditionalReturns` now checks the entire artifact against stage 0.
 
 No new opcode, relation kind, table, bound, or fallback path enters the compiler. The existing direct return writer and type mapper remain authoritative.
 

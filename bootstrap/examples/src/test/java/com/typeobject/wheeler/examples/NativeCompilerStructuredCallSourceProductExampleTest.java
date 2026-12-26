@@ -69,6 +69,13 @@ final class NativeCompilerStructuredCallSourceProductExampleTest {
   }
 
   @Test
+  void rejectsAnOperatorAfterThePredicateCall() throws Exception {
+    String extra = callConditionalSource("return true;")
+        .replace("if (recurse(value))", "if (recurse(value) == false)");
+    assertRejected(extra, 1, 2, 0, 2);
+  }
+
+  @Test
   void rejectsMultipleCallConditionalChildrenBeforePublication() throws Exception {
     assertRejected(callConditionalSource("return false;\n      return true;"), 1, 2, 0, 2);
   }
@@ -128,14 +135,14 @@ final class NativeCompilerStructuredCallSourceProductExampleTest {
 
   @Test
   void rejectsABooleanProductForASignedCallConditionalChild() throws Exception {
-    String source = callConditionalSource("return RESULT;")
+    String source = importedCallConditionalSource("return RESULT;")
         .replace("classical class StructuredCall {",
             "classical class StructuredCall {\n  private const boolean RESULT = true;");
     int bodyStart = source.indexOf("{", source.indexOf("recurse("));
     int bodyLength = SourceRanges.matchingClose(source, bodyStart) - bodyStart + 1;
     SymbolProduct result = new SymbolProduct("RESULT", 2, 1, 1);
     Program driver = driverWithSymbol(
-        bodyStart, bodyLength, 1, 2, 0, false, 1, 1, 0, result, 2);
+        bodyStart, bodyLength, 1, 2, 0, true, 2, 2, 0, result, 1);
     VirtualMachine machine = new VirtualMachine(
         driver, source.getBytes(StandardCharsets.UTF_8), 32_768);
 

@@ -248,7 +248,13 @@ classical class DirectStatementProducts {
                 if (statementValid) {
                   DirectCallConditionalReturn callConditional = directCallConditionalReturn(
                     source,
+                    constantNames,
+                    constants,
                     symbolNames,
+                    globalNames,
+                    globalCount,
+                    globalProductStart,
+                    globals,
                     token,
                     semanticCount,
                     tokenKinds,
@@ -263,13 +269,17 @@ classical class DirectStatementProducts {
                     symbolValues,
                     symbolResolved,
                     callRows[512 + statementCall],
+                    stagedCallKinds[statementCall],
+                    callArgumentCounts[statementCall],
                     callLocalWidths[statementCall],
                     owner,
                     statement,
                     statementCount,
                     statementRows,
                     statementLocalRows,
-                    statementPhysicalStarts
+                    statementPhysicalStarts,
+                    valueCount,
+                    valueRows
                   );
                   if (callConditional.valid) {
                     set(stagedCallKinds, statementCall, callConditional.callKind);

@@ -131,9 +131,15 @@ block rows by callable and ordinal, then checks that their byte offsets
 increase. `StatementFrames.w` measures each initializer before its destination
 enters scope. These passes publish only after the last statement succeeds.
 
-`DirectStatementProducts.w` lowers admitted root statements. Structured loop
-owners resolve signed conditions, bounded limits, nested one-arm guards,
-mutations, buffer operations, and calls into source-independent rows.
+`DirectStatementProducts.w` lowers root statements. `GuardedReturns.w` joins
+a one-arm `if` to its single `return`. A bare Boolean takes one local and a
+comparison takes three. The child starts in the next local. Both branches
+skip the entire child, including the jump after its return. A call predicate
+must cover the whole condition and can guard a literal or constant return.
+
+Structured loop owners resolve signed conditions, loop limits, nested
+one-arm guards, mutations, buffer operations and calls into rows that no
+longer need the source.
 
 Callable plans join direct and loop instruction windows in source order and
 publish matching local-type windows. Aggregate owners retain nominal identities,

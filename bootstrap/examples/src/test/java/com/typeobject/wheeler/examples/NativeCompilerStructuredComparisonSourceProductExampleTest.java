@@ -417,8 +417,8 @@ final class NativeCompilerStructuredComparisonSourceProductExampleTest {
   }
 
   @Test
-  void rejectsComparisonConditionalReturns() throws Exception {
-    String malformed = SOURCE.replace(
+  void emitsComparisonConditionalReturns() throws Exception {
+    String comparison = SOURCE.replace(
         "public long copyOffset(",
         "public boolean copyOffset(").replace(
             "    long index = 0;\n",
@@ -429,7 +429,10 @@ final class NativeCompilerStructuredComparisonSourceProductExampleTest {
                     "    return length;\n",
                     "    return length < sourceStart;\n");
 
-    assertNoArtifact(malformed, 2);
+    assertArtifact(comparison);
+    assertNoArtifact(comparison.replace("if (length < sourceStart)", "if (length < false)"), 2);
+    assertNoArtifact(comparison.replace("if (length < sourceStart)", "if (length)"), 2);
+    assertNoArtifact(comparison.replace("if (length < sourceStart)", "if (length < 3) extra)"), 2);
   }
 
   @Test

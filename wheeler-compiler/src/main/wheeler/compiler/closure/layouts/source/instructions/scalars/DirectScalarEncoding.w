@@ -466,28 +466,40 @@ classical class DirectScalarEncoding {
       length += SOURCE_LOAD_BYTES + RESULT_OPERATION_BYTES;
     }
 
-    if (store) {
+    if (destinationOpcode == OPCODE_JUMP_IF_ZERO) {
       if (destinationOperand < 0) {
         return rejected();
       }
 
-      if (MAX_SOURCE_GLOBALS - 1 < destinationOperand) {
+      if (32767 < destinationOperand) {
         return rejected();
       }
 
       length += SOURCE_LOAD_BYTES;
     } else {
-      if (destinationOpcode != OPCODE_RETURN_VALUE) {
-        if (destinationOpcode != OPCODE_EXPECT_TRUE) {
+      if (store) {
+        if (destinationOperand < 0) {
           return rejected();
         }
-      }
 
-      if (destinationOperand != 0) {
-        return rejected();
-      }
+        if (MAX_SOURCE_GLOBALS - 1 < destinationOperand) {
+          return rejected();
+        }
 
-      length += RETURN_BYTES;
+        length += SOURCE_LOAD_BYTES;
+      } else {
+        if (destinationOpcode != OPCODE_RETURN_VALUE) {
+          if (destinationOpcode != OPCODE_EXPECT_TRUE) {
+            return rejected();
+          }
+        }
+
+        if (destinationOperand != 0) {
+          return rejected();
+        }
+
+        length += RETURN_BYTES;
+      }
     }
 
     if (MAX_FRAME_LOCALS - locals < destination) {
@@ -572,7 +584,11 @@ classical class DirectScalarEncoding {
     if (unary) {
       cursor = writeUnary(output, cursor, destinationOpcode, value);
     } else {
-      cursor = writeScalarStore(output, cursor, destinationOperand, value, destinationOpcode);
+      if (destinationOpcode == OPCODE_JUMP_IF_ZERO) {
+        cursor = writeBinary(output, cursor, destinationOpcode, value, destinationOperand);
+      } else {
+        cursor = writeScalarStore(output, cursor, destinationOperand, value, destinationOpcode);
+      }
     }
 
     assert(cursor == resultPlan.next);

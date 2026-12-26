@@ -238,6 +238,10 @@ protects. Expansion needs measured evidence and a separate patch.
 - [x] WIP-0502 through WIP-0504 cover retained arity, storage loans, complete call
   windows, and the shared 256-local frame boundary.
 - [x] Ordinary calls evaluate signed and Boolean literals, state reads and scoped constants in argument order. A global updated by an earlier call reads its current value. A qualified constant stays visible when a local constant hides its bare name. The binary entry matches stage 0 at both signed extremes and rejects invalid later arguments before publication.
+- [x] One-arm root guards use the scalar frame and instruction widths for both
+  the predicate and the return. A computed Boolean child now matches stage 0.
+  A Boolean call can guard a literal or scoped constant. A trailing operator
+  after that call rejects the complete product before publication.
 - [x] WIP-0505 separates carrier frame coordinates from serialized result prefixes.
 - [x] Retained source-local emission and final linking share a manifest product and
   encoder. Final section emission no longer rereads a root artifact for these facts.
