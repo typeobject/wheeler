@@ -161,6 +161,11 @@ The direct writer makes both scalar branches point just past the guard.
 the guard. That count includes earlier calls and complete loops. Neither
 branch depends on the order of the product tables.
 
+`LoopScalarRelations.w` binds operands after the scalar parser checks the
+complete declaration, assignment, assertion or nested predicate. The loop
+writer accepts a single load for an update. It rejects trailing tokens
+before the first operand can stand in for the whole expression.
+
 `StructuredSourceCoordinates.w` maps named values after the compiler knows
 the width of every statement. Calls, loop conditions and loop bodies read
 the same slots. `PhysicalLoopBodyProducts.w` takes each nested guard's base

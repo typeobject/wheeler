@@ -234,6 +234,45 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void bindsSignedLoopOperandsThroughTheirTerminators() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableRoot("", """
+        private long sum(long limitValue) {
+          long index = 0;
+          long total = 44;
+          while (index < limitValue) limit 2 {
+            long delta = -1;
+            boolean ready = delta == -1;
+            assert(ready);
+            assert(delta == -1);
+            if (delta == -1) { total += -1; }
+            index += 1;
+          }
+          return total;
+        }
+        entry void main() { outcome = sum(2); }
+        """);
+    assertCompiles(fixture, 42);
+  }
+
+  @Test
+  void rejectsLoopOperandPrefixesBeforePublishingAnyBytes() throws Exception {
+    var compiler = serializedCompiler();
+    for (String statement : List.of("index += 1 + ;", "index + = 1;", "index = 1 false;",
+        "index = index 1;", "boolean ok = true false;", "boolean ok = index = = 0;",
+        "if (index = = 0) { index += 1; }", "index += -9223372036854775809;")) {
+      var fixture = NativeCompilerProductFixtures.executableRoot("", """
+          entry void main() {
+            long index = 0;
+            while (index < 2) limit 2 { %s }
+            outcome = index;
+          }
+          """.formatted(statement));
+      var input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+      assertRejected(compiler, input, 4096);
+    }
+  }
+
+  @Test
   void placesGuardTargetsAfterLoopsInTheCurrentFunction() throws Exception {
     var fixture = NativeCompilerProductFixtures.executableRoot("", """
         private long choose(long limitValue, boolean early) {

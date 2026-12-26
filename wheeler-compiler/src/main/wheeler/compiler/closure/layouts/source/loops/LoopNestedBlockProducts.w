@@ -12,11 +12,6 @@ import wheeler.compiler.opcodes;
 
 classical class LoopNestedBlockProducts {
   private const long BLOCK_PARENT_ROW = 1024;
-  private const long CONDITION_EQ_LITERAL = 1;
-  private const long CONDITION_LT_LITERAL = 2;
-  private const long CONDITION_BOOLEAN = 3;
-  private const long CONDITION_EQ_LOCAL = 5;
-  private const long CONDITION_LT_LOCAL = 6;
   private const long MAX_CODE_BYTES = 262144;
   private const long STATEMENT_BLOCK_ROW = 4096;
   private const long STATEMENT_FIRST_CHILD_ROW = 20480;
@@ -154,6 +149,14 @@ classical class LoopNestedBlockProducts {
 
     if (255 < guard.left) {
       return false;
+    }
+
+    if (guard.kind == CONDITION_BOOLEAN_LITERAL) {
+      if (guard.right != 0) {
+        if (guard.right != 1) {
+          return false;
+        }
+      }
     }
 
     if (localGuardOperand(guard.kind)) {

@@ -3,6 +3,7 @@
 module wheeler.compiler.closure.structured_source_coordinates;
 
 import wheeler.compiler.closure.loop_body_layouts;
+import wheeler.compiler.closure.loop_body_values;
 
 classical class StructuredSourceCoordinates {
   private const long MAX_STATEMENTS = 4096;
@@ -208,28 +209,6 @@ classical class StructuredSourceCoordinates {
     }
   }
 
-  private long valueRow(long owner, long local, long valueCount, borrow mut words valueRows) {
-    long selected = -1;
-    long matches = 0;
-    long value = 0;
-    while (value < valueCount) limit 1024 {
-      if (valueRows[value] == owner) {
-        if (valueRows[3072 + value] == local) {
-          selected = value;
-          matches += 1;
-        }
-      }
-
-      value += 1;
-    }
-
-    if (matches != 1) {
-      return -1;
-    }
-
-    return selected;
-  }
-
   /// The two sides of a loop condition use the same named slots as its
   /// body. A literal has no slot, even when its bits match a local number.
   public void mapLoopConditions(
@@ -247,7 +226,7 @@ classical class StructuredSourceCoordinates {
       while (kind < 1024 + condition) limit 2 {
         if (conditions[kind] == 1) {
           long local = conditions[kind + 256];
-          long row = valueRow(loops[loop], local, valueCount, values);
+          long row = loopValueRow(loops[loop], local, valueCount, values);
           assert(-1 < row);
           set(conditions, kind + 256, positions[row]);
         }
@@ -271,7 +250,7 @@ classical class StructuredSourceCoordinates {
     borrow mut words valueRows,
     borrow mut words statementPhysicalStarts
   ) {
-    long selected = valueRow(owner, local, valueCount, valueRows);
+    long selected = loopValueRow(owner, local, valueCount, valueRows);
     if (selected < 0) {
       return -1;
     }

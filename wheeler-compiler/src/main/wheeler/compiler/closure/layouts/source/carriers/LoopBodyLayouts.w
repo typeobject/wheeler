@@ -15,6 +15,20 @@ classical class LoopBodyLayouts {
   public const long NESTED_CONDITION_LITERAL_ROW = 12288;
   /// Row containing each nested control's first private local.
   public const long NESTED_LOCAL_BASE_ROW = 16384;
+
+  /// The guard writer and frame planner share these six predicate forms.
+  public const long CONDITION_EQ_LITERAL = 1;
+  /// Compare a signed local with a literal upper bound.
+  public const long CONDITION_LT_LITERAL = 2;
+  /// Load a single Boolean value.
+  public const long CONDITION_BOOLEAN = 3;
+  /// Compare a Boolean local with true or false.
+  public const long CONDITION_BOOLEAN_LITERAL = 4;
+  /// Compare two signed locals for equality.
+  public const long CONDITION_EQ_LOCAL = 5;
+  /// Compare two signed locals in source order.
+  public const long CONDITION_LT_LOCAL = 6;
+
   /// Row containing each statement's first private local.
   public const long BODY_LOCAL_BASE_ROW = 4096;
   /// Row containing each closed body opcode.

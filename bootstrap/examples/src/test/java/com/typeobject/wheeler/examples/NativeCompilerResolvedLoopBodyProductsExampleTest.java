@@ -107,6 +107,16 @@ final class NativeCompilerResolvedLoopBodyProductsExampleTest {
     for (TestCase testCase : new TestCase[] {
         new TestCase(SOURCE.replace("cursor += delta;", "return;"), false),
         new TestCase(SOURCE.replace("ready = false;", "ready = 0;"), false),
+        new TestCase(SOURCE.replace("cursor += delta;", "cursor += ready;"), false),
+        new TestCase(SOURCE.replace("cursor += delta;", "ready -= delta;"), false),
+        new TestCase(SOURCE.replace("cursor += delta;", "cursor += delta 1;"), false),
+        new TestCase(SOURCE.replace("cursor = delta;", "cursor = delta true;"), false),
+        new TestCase(SOURCE.replace("assert(ready);", "assert(cursor);"), false),
+        new TestCase(SOURCE.replace("assert(ready);", "assert(ready < 3);"), false),
+        new TestCase(SOURCE.replace("assert(cursor == 0);", "assert(cursor = = 0);"), false),
+        new TestCase(SOURCE.replace("assert(ready);", "assert(ready) delta;"), false),
+        new TestCase(SOURCE.replace("cursor += delta;", "if (cursor == false) { cursor += 1; }"),
+            false),
         new TestCase(SOURCE, true)
     }) {
       VirtualMachine machine = new VirtualMachine(

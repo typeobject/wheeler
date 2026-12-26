@@ -129,6 +129,11 @@ Direct statements and loop limits resolve constants against packed name bytes.
 They do not search raw source for a representative use. Unused names cannot alias
 the module header, and invalid matching products cannot hide behind valid ones.
 
+Loop bodies accept negative signed literals in declarations, comparisons and
+updates. An update takes one signed literal or signed local. Both bytes of
+`+=`, `-=` and `^=` must be adjacent. The compiler rejects a trailing operand
+or a split operator before it publishes the artifact.
+
 Nominal carrier coordinates name actual frame locals. They do not count the
 optional serialized function result type. Final type linking preserves that
 result and rejects carriers outside the frame. Complete type-linker artifacts
