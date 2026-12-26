@@ -18,7 +18,7 @@ classical class ScalarHelperPrograms {
   private MinimalProgramResult program(
     borrow mut words tokenStarts,
     borrow mut words tokenLengths,
-    ResolvedScalarHelperTable resolved,
+    ScalarHelperTable resolved,
     HelperBody entry,
     ClassLayout layout,
     boolean library
@@ -46,29 +46,7 @@ classical class ScalarHelperPrograms {
       entry.callFunctions,
       entry.callCount,
       resolved.helperCount,
-      resolved.first,
-      resolved.second,
-      resolved.third,
-      resolved.fourth,
-      resolved.fifth,
-      resolved.sixth,
-      resolved.seventh,
-      resolved.eighth,
-      resolved.ninth,
-      resolved.tenth,
-      resolved.eleventh,
-      resolved.twelfth,
-      resolved.thirteenth,
-      resolved.fourteenth,
-      resolved.fifteenth,
-      resolved.sixteenth,
-      resolved.seventeenth,
-      resolved.eighteenth,
-      resolved.nineteenth,
-      resolved.twentieth,
-      resolved.twentyFirst,
-      resolved.twentySecond,
-      resolved.twentyThird,
+      resolved.helpers,
       absent,
       0,
       0,
@@ -76,41 +54,6 @@ classical class ScalarHelperPrograms {
       library
     );
     return new MinimalProgramResult.Value(result);
-  }
-
-  private ResolvedHelperBody resolveEntryCalls(
-    borrow utf8 source,
-    HelperBody entry,
-    ResolvedScalarHelperTable helpers
-  ) {
-    return resolvedHelperBody(
-      source,
-      entry,
-      helpers.first,
-      helpers.second,
-      helpers.third,
-      helpers.fourth,
-      helpers.fifth,
-      helpers.sixth,
-      helpers.seventh,
-      helpers.eighth,
-      helpers.ninth,
-      helpers.tenth,
-      helpers.eleventh,
-      helpers.twelfth,
-      helpers.thirteenth,
-      helpers.fourteenth,
-      helpers.fifteenth,
-      helpers.sixteenth,
-      helpers.seventeenth,
-      helpers.eighteenth,
-      helpers.nineteenth,
-      helpers.twentieth,
-      helpers.twentyFirst,
-      helpers.twentySecond,
-      helpers.twentyThird,
-      helpers.helperCount
-    );
   }
 
   private ResolvedHelperBody resolveEntryBody(
@@ -121,7 +64,7 @@ classical class ScalarHelperPrograms {
     borrow mut words statementStarts,
     long count,
     long entryStart,
-    ResolvedScalarHelperTable helpers
+    ScalarHelperTable helpers
   ) {
     long bodyStart = minimalBodyStart(
       source,
@@ -206,7 +149,7 @@ classical class ScalarHelperPrograms {
       emptyHelperCallIdentities(),
       calls.count
     );
-    return resolveEntryCalls(source, unresolvedEntry, helpers);
+    return resolvedHelperBody(source, unresolvedEntry, helpers);
   }
 
   /// Builds one resolved program from one through twenty-three scalar helpers.
@@ -228,7 +171,7 @@ classical class ScalarHelperPrograms {
       count,
       layout
     );
-    ResolvedScalarHelperTable resolved = resolveScalarHelperTable(source, parsed);
+    ScalarHelperTable resolved = resolveScalarHelperTable(source, parsed);
     if (resolved.valid) {} else {
       return new MinimalProgramResult.Error(0);
     }

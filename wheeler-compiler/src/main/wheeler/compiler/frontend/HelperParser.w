@@ -1,4 +1,4 @@
-//! Parses helper functions in the bounded bootstrap source profile.
+//! Parses a single helper, its optional inverse proof and its entry.
 
 module wheeler.compiler.helper_parser;
 
@@ -8,6 +8,7 @@ import wheeler.compiler.class_layouts;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.helper_abi;
 import wheeler.compiler.helper_calls;
+import wheeler.compiler.helper_parameter_types;
 import wheeler.compiler.helper_programs;
 import wheeler.compiler.helper_signatures;
 import wheeler.compiler.ir;
@@ -18,146 +19,538 @@ import wheeler.compiler.statement_opcodes;
 import wheeler.compiler.statements;
 import wheeler.compiler.structure;
 import wheeler.compiler.tokens;
+import wheeler.compiler.type_codes;
 
 classical class HelperParser {
-  private MinimalProgramResult finishEntry(
+  private record HelperHeader(long name, long kind, HelperParameters parameters) {}
+
+  private record ProofHeader(long entryStart, long token) {}
+
+  private long signatureKind(long result, boolean reversible, HelperParameters parameters) {
+    long count = parameters.count;
+    if (count < 0) {
+      return -1;
+    }
+
+    if (2 < count) {
+      return -1;
+    }
+
+    if (result == TOKEN_VOID) {
+      if (0 < count) {
+        return -1;
+      }
+
+      if (reversible) {
+        return HELPER_REVERSIBLE;
+      }
+
+      return HELPER_VOID;
+    }
+
+    // The single-helper encodings distinguish two equal parameter types.
+    // The wider scalar table handles mixed signatures on its own path.
+    long type = parameters.types[0];
+    if (count == 2) {
+      if (parameters.types[1] == type) {} else {
+        return -1;
+      }
+    }
+
+    if (result == TOKEN_LONG) {
+      if (0 < count) {
+        if (type == TYPE_SIGNED) {} else {
+          return -1;
+        }
+      }
+
+      if (reversible) {
+        if (count == 0) {
+          return HELPER_REVERSIBLE_SIGNED;
+        }
+
+        if (count == 1) {
+          return HELPER_REVERSIBLE_SIGNED_ONE;
+        }
+
+        return HELPER_REVERSIBLE_SIGNED_TWO;
+      }
+
+      return signedScalarHelperKind(count);
+    }
+
+    if (reversible) {
+      return -1;
+    }
+
+    if (result == TOKEN_BOOLEAN) {
+      if (count == 0) {
+        return HELPER_BOOLEAN;
+      }
+
+      if (type == TYPE_SIGNED) {
+        if (count == 1) {
+          return HELPER_BOOLEAN_SIGNED_ONE;
+        }
+
+        return HELPER_BOOLEAN_SIGNED_TWO;
+      }
+
+      if (type == TYPE_BOOLEAN) {
+        if (count == 1) {
+          return HELPER_BOOLEAN_ONE;
+        }
+
+        return HELPER_BOOLEAN_TWO;
+      }
+    }
+
+    return -1;
+  }
+
+  private long resultToken(
+    borrow utf8 source,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    long start
+  ) {
+    long visibility = sourceTokenCode(source, tokenStarts, tokenLengths, start);
+    if (visibility == TOKEN_PUBLIC) {
+      return start + 1;
+    }
+
+    if (visibility == TOKEN_PRIVATE) {
+      return start + 1;
+    }
+
+    return start;
+  }
+
+  private boolean validName(
     borrow utf8 source,
     borrow mut words tokenKinds,
     borrow mut words tokenStarts,
     borrow mut words tokenLengths,
-    long count,
-    long closeStart,
-    ClassLayout layout,
-    long nameToken,
-    long helperKind,
-    long proofToken,
-    long proofCount,
-    long helperCallCount,
-    long preReverseStatement,
-    borrow mut words helperStarts,
-    long helperStatementCount
+    long name
   ) {
-    long entryStatement = -1;
-    long entryClose = closeStart;
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, entryClose, PUNCTUATION_CLOSE_BRACE)
-    ) {
-      entryClose = closeStart;
-    } else {
-      long entryWidth = statementWidth(
-        source,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        closeStart
-      );
-      if (entryWidth < 1) {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      entryStatement = closeStart;
-      entryClose += entryWidth;
+    if (tokenKinds[name] == 1) {} else {
+      return false;
     }
 
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, entryClose, PUNCTUATION_CLOSE_BRACE)
-    ) {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, entryClose + 1, PUNCTUATION_CLOSE_BRACE)
-      ) {
-        if (count == entryClose + 2) {
-          return helperProgram(
-            source,
-            tokenStarts,
-            tokenLengths,
-            layout,
-            nameToken,
-            helperKind,
-            proofToken,
-            proofCount,
-            entryStatement,
-            helperCallCount,
-            preReverseStatement,
-            0,
-            helperStarts,
-            helperStatementCount,
-            false
-          );
-        }
-      }
+    if (256 < tokenLengths[name]) {
+      return false;
     }
 
-    return new MinimalProgramResult.Error(0);
+    if (classConstantNameExists(source, tokenStarts, tokenLengths, name)) {
+      return false;
+    }
+
+    return punctuationAt(source, tokenKinds, tokenStarts, name + 1, PUNCTUATION_OPEN_PAREN);
   }
 
-  private record ProofHeader(long entryStart, long token, long count) {}
+  private boolean directReturnValid(
+    borrow utf8 source,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    HelperHeader header,
+    long start
+  ) {
+    // A direct signed return uses its first parameter on the left. The
+    // second operand may name a signed class constant instead of a parameter.
+    long right = 0;
+    if (header.kind == HELPER_SIGNED_TWO) {
+      right = 1;
+    } else {
+      if (header.kind == HELPER_SIGNED_ONE) {} else {
+        return true;
+      }
+    }
+
+    long first = header.parameters.names[0];
+    if (sameTokenText(source, tokenStarts, tokenLengths, first, start + 1) == false) {
+      return false;
+    }
+
+    long opcode = statementOpcode(source, tokenStarts, tokenLengths, start);
+    if (returnLocalPairStatement(opcode) == false) {
+      return right == 0;
+    }
+
+    long other = header.parameters.names[right];
+    if (sameTokenText(source, tokenStarts, tokenLengths, other, start + 3)) {
+      return true;
+    }
+
+    return classConstantHasType(source, tokenStarts, tokenLengths, start + 3, true);
+  }
 
   private ProofHeader proofHeader(
     borrow utf8 source,
     borrow mut words tokenKinds,
     borrow mut words tokenStarts,
     borrow mut words tokenLengths,
-    long entryStart,
-    long nameToken,
-    long helperKind
+    long start,
+    HelperHeader header
   ) {
-    ProofHeader absent = new ProofHeader(entryStart, -1, 0);
-    if (reversibleHelper(helperKind)) {} else {
+    ProofHeader absent = new ProofHeader(start, -1);
+    if (reversibleHelper(header.kind) == false) {
+      return absent;
+    }
+
+    if (sourceTokenCode(source, tokenStarts, tokenLengths, start) == TOKEN_THEOREM) {} else {
+      return absent;
+    }
+
+    if (tokenKinds[start + 1] == 1) {} else {
+      return absent;
+    }
+
+    if (sourceTokenCode(source, tokenStarts, tokenLengths, start + 2) == TOKEN_PROVES) {} else {
       return absent;
     }
 
     if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, entryStart) == TOKEN_THEOREM
+      sourceTokenCode(source, tokenStarts, tokenLengths, start + 3) == TOKEN_INVERSE
     ) {} else {
       return absent;
     }
 
-    if (tokenKinds[entryStart + 1] == 1) {} else {
-      return absent;
-    }
-
     if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, entryStart + 2) == TOKEN_PROVES
-    ) {} else {
-      return absent;
-    }
-
-    if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, entryStart + 3) == TOKEN_INVERSE
-    ) {} else {
-      return absent;
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, entryStart + 4, PUNCTUATION_OPEN_PAREN)
-        == false
+      punctuationAt(source, tokenKinds, tokenStarts, start + 4, PUNCTUATION_OPEN_PAREN) == false
     ) {
       return absent;
     }
 
     if (
-      sameTokenText(source, tokenStarts, tokenLengths, nameToken, entryStart + 5) == false
+      sameTokenText(source, tokenStarts, tokenLengths, header.name, start + 5) == false
     ) {
       return absent;
     }
 
     if (
-      punctuationAt(source, tokenKinds, tokenStarts, entryStart + 6, PUNCTUATION_CLOSE_PAREN)
-        == false
+      punctuationAt(source, tokenKinds, tokenStarts, start + 6, PUNCTUATION_CLOSE_PAREN) == false
     ) {
       return absent;
     }
 
     if (
-      punctuationAt(source, tokenKinds, tokenStarts, entryStart + 7, PUNCTUATION_SEMICOLON) == false
+      punctuationAt(source, tokenKinds, tokenStarts, start + 7, PUNCTUATION_SEMICOLON) == false
     ) {
       return absent;
     }
 
-    return new ProofHeader(entryStart + 8, entryStart + 1, 1);
+    return new ProofHeader(start + 8, start + 1);
   }
 
-  /// Parses helper and entry declarations from the bounded compiler source profile.
+  private HelperEntry invalidEntry() {
+    return new HelperEntry(-1, 0, 0, false);
+  }
+
+  private boolean closesEntry(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    long cursor,
+    long count
+  ) {
+    if (cursor + 2 == count) {} else {
+      return false;
+    }
+
+    if (
+      punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_CLOSE_BRACE) == false
+    ) {
+      return false;
+    }
+
+    return punctuationAt(source, tokenKinds, tokenStarts, cursor + 1, PUNCTUATION_CLOSE_BRACE);
+  }
+
+  private HelperEntry resultEntry(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words starts,
+    long count,
+    long name,
+    long start
+  ) {
+    BodyScan body = scanBody(source, tokenKinds, tokenStarts, tokenLengths, starts, start);
+    if (body.valid == false) {
+      return invalidEntry();
+    }
+
+    if (closesEntry(source, tokenKinds, tokenStarts, body.end, count) == false) {
+      return invalidEntry();
+    }
+
+    boolean called = false;
+    long index = 0;
+    while (index < body.count) limit MAX_MINIMAL_STATEMENTS {
+      long target = resultCallTargetToken(source, tokenStarts, tokenLengths, starts[index]);
+      if (-1 < target) {
+        if (sameTokenText(source, tokenStarts, tokenLengths, name, target) == false) {
+          return invalidEntry();
+        }
+
+        called = true;
+      }
+
+      index += 1;
+    }
+
+    if (called == false) {
+      return invalidEntry();
+    }
+
+    return new HelperEntry(body.count, 0, 0, false);
+  }
+
+  private long reverseEnd(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    long name,
+    long cursor,
+    long calls
+  ) {
+    if (sourceTokenCode(source, tokenStarts, tokenLengths, cursor) == TOKEN_REVERSE) {} else {
+      return -1;
+    }
+
+    if (
+      punctuationAt(source, tokenKinds, tokenStarts, cursor + 1, PUNCTUATION_OPEN_BRACE) == false
+    ) {
+      return -1;
+    }
+
+    // The reverse block must undo exactly the forward calls we counted.
+    cursor += 2;
+    long index = 0;
+    while (index < calls) limit 2 {
+      if (
+        callValid(source, tokenKinds, tokenStarts, tokenLengths, name, cursor) == false
+      ) {
+        return -1;
+      }
+
+      cursor += 4;
+      index += 1;
+    }
+
+    if (
+      punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_CLOSE_BRACE)
+    ) {
+      return cursor + 1;
+    }
+
+    return -1;
+  }
+
+  private HelperEntry voidEntry(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words starts,
+    long count,
+    HelperHeader header,
+    long cursor
+  ) {
+    if (
+      callValid(source, tokenKinds, tokenStarts, tokenLengths, header.name, cursor) == false
+    ) {
+      return invalidEntry();
+    }
+
+    long calls = 1;
+    cursor += 4;
+    if (
+      callValid(source, tokenKinds, tokenStarts, tokenLengths, header.name, cursor)
+    ) {
+      calls += 1;
+      cursor += 4;
+    }
+
+    long before = 0;
+    if (header.kind == HELPER_REVERSIBLE) {
+      if (sourceTokenCode(source, tokenStarts, tokenLengths, cursor) == TOKEN_REVERSE) {} else {
+        long width = statementWidth(source, tokenKinds, tokenStarts, tokenLengths, cursor);
+        if (width < 1) {
+          return invalidEntry();
+        }
+
+        set(starts, 0, cursor);
+        before = 1;
+        cursor += width;
+      }
+
+      cursor = reverseEnd(
+        source,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        header.name,
+        cursor,
+        calls
+      );
+      if (cursor < 0) {
+        return invalidEntry();
+      }
+    }
+
+    long statements = before;
+    if (
+      punctuationAt(source, tokenKinds, tokenStarts, cursor, PUNCTUATION_CLOSE_BRACE) == false
+    ) {
+      long lastWidth = statementWidth(source, tokenKinds, tokenStarts, tokenLengths, cursor);
+      if (lastWidth < 1) {
+        return invalidEntry();
+      }
+
+      set(starts, statements, cursor);
+      statements += 1;
+      cursor += lastWidth;
+    }
+
+    if (closesEntry(source, tokenKinds, tokenStarts, cursor, count) == false) {
+      return invalidEntry();
+    }
+
+    return new HelperEntry(statements, calls, before, false);
+  }
+
+  private HelperEntry parseEntry(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words starts,
+    long count,
+    HelperHeader header,
+    long start
+  ) {
+    if (
+      punctuationAt(source, tokenKinds, tokenStarts, start, PUNCTUATION_CLOSE_BRACE)
+    ) {
+      if (count == start + 1) {
+        if (resultSlotHelper(header.kind) == false) {
+          return new HelperEntry(0, 0, 0, true);
+        }
+      }
+
+      return invalidEntry();
+    }
+
+    long body = minimalBodyStart(source, tokenKinds, tokenStarts, tokenLengths, start);
+    if (body < 1) {
+      return invalidEntry();
+    }
+
+    if (HELPER_REVERSIBLE < header.kind) {
+      return resultEntry(
+        source,
+        tokenKinds,
+        tokenStarts,
+        tokenLengths,
+        starts,
+        count,
+        header.name,
+        body
+      );
+    }
+
+    return voidEntry(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      starts,
+      count,
+      header,
+      body
+    );
+  }
+
+  private MinimalProgramResult parseBodies(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words starts,
+    long count,
+    ClassLayout layout,
+    HelperHeader header
+  ) {
+    long open = header.parameters.nextToken;
+    if (
+      punctuationAt(source, tokenKinds, tokenStarts, open, PUNCTUATION_OPEN_BRACE) == false
+    ) {
+      return new MinimalProgramResult.Error(0);
+    }
+
+    BodyScan body = scanBody(source, tokenKinds, tokenStarts, tokenLengths, starts, open + 1);
+    if (body.valid == false) {
+      return new MinimalProgramResult.Error(0);
+    }
+
+    if (body.count == 1) {
+      if (
+        directReturnValid(source, tokenStarts, tokenLengths, header, starts[0]) == false
+      ) {
+        return new MinimalProgramResult.Error(0);
+      }
+    }
+
+    CheckedHelper helper = checkHelperBody(
+      source,
+      tokenStarts,
+      tokenLengths,
+      starts,
+      body.count,
+      header.name,
+      header.kind,
+      header.parameters
+    );
+    if (helper.valid == false) {
+      return new MinimalProgramResult.Error(0);
+    }
+
+    // The helper now owns immutable statement columns. Its starts can hold
+    // the entry, including all sixty-four rows of a full result entry.
+    ProofHeader proof = proofHeader(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      body.end + 1,
+      header
+    );
+    HelperEntry entry = parseEntry(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      starts,
+      count,
+      header,
+      proof.entryStart
+    );
+    return helperProgram(
+      source,
+      tokenStarts,
+      tokenLengths,
+      starts,
+      layout,
+      helper.body,
+      proof.token,
+      entry
+    );
+  }
+
+  /// Parses the helper and entry after the class layout has consumed constants.
   public MinimalProgramResult parseHelperProgram(
     borrow utf8 source,
     borrow mut words tokenKinds,
@@ -167,606 +560,40 @@ classical class HelperParser {
     long count,
     ClassLayout layout
   ) {
-    long memberStart = layout.memberStart;
-    long helperKind = HELPER_VOID;
-    long voidToken = memberStart;
-    long visibility = sourceTokenCode(source, tokenStarts, tokenLengths, voidToken);
-    if (visibility == TOKEN_PUBLIC) {
-      voidToken += 1;
-    } else {
-      if (visibility == TOKEN_PRIVATE) {
-        voidToken += 1;
-      }
+    long token = resultToken(source, tokenStarts, tokenLengths, layout.memberStart);
+    boolean reversible = sourceTokenCode(source, tokenStarts, tokenLengths, token) == TOKEN_REV;
+    if (reversible) {
+      token += 1;
     }
 
-    if (sourceTokenCode(source, tokenStarts, tokenLengths, voidToken) == TOKEN_REV) {
-      helperKind = HELPER_REVERSIBLE;
-      voidToken += 1;
-    }
-
-    long helperType = sourceTokenCode(source, tokenStarts, tokenLengths, voidToken);
-    if (helperType == TOKEN_VOID) {} else {
-      if (helperType == TOKEN_LONG) {
-        if (helperKind == HELPER_VOID) {
-          helperKind = HELPER_SIGNED;
-        } else {
-          if (helperKind == HELPER_REVERSIBLE) {
-            helperKind = HELPER_REVERSIBLE_SIGNED;
-          } else {
-            return new MinimalProgramResult.Error(0);
-          }
-        }
-      } else {
-        if (helperType == TOKEN_BOOLEAN) {
-          if (helperKind == HELPER_VOID) {
-            helperKind = HELPER_BOOLEAN;
-          } else {
-            return new MinimalProgramResult.Error(0);
-          }
-        } else {
-          return new MinimalProgramResult.Error(0);
-        }
-      }
-    }
-
-    long nameToken = voidToken + 1;
-    if (tokenKinds[nameToken] == 1) {} else {
+    long name = token + 1;
+    if (validName(source, tokenKinds, tokenStarts, tokenLengths, name) == false) {
       return new MinimalProgramResult.Error(0);
     }
 
-    if (tokenLengths[nameToken] < 257) {} else {
+    long result = sourceTokenCode(source, tokenStarts, tokenLengths, token);
+    HelperParameters parameters = parseHelperParameters(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      name + 2
+    );
+    long kind = signatureKind(result, reversible, parameters);
+    if (kind < 0) {
       return new MinimalProgramResult.Error(0);
     }
 
-    if (classConstantNameExists(source, tokenStarts, tokenLengths, nameToken)) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, nameToken + 1, PUNCTUATION_OPEN_PAREN) == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    long parameterToken = -1;
-    long secondParameterToken = -1;
-    long closeParameters = nameToken + 2;
-    if (helperKind == HELPER_SIGNED) {
-      if (
-        sourceTokenCode(source, tokenStarts, tokenLengths, closeParameters) == TOKEN_LONG
-      ) {
-        parameterToken = nameToken + 3;
-        if (tokenKinds[parameterToken] == 1) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        if (tokenLengths[parameterToken] < 257) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        closeParameters = nameToken + 4;
-        helperKind = HELPER_SIGNED_ONE;
-        if (
-          punctuationAt(source, tokenKinds, tokenStarts, closeParameters, PUNCTUATION_COMMA)
-        ) {
-          if (
-            sourceTokenCode(source, tokenStarts, tokenLengths, closeParameters + 1) == TOKEN_LONG
-          ) {
-            secondParameterToken = closeParameters + 2;
-            if (tokenKinds[secondParameterToken] == 1) {} else {
-              return new MinimalProgramResult.Error(0);
-            }
-
-            if (tokenLengths[secondParameterToken] < 257) {} else {
-              return new MinimalProgramResult.Error(0);
-            }
-
-            if (
-              sameTokenText(
-                source,
-                tokenStarts,
-                tokenLengths,
-                parameterToken,
-                secondParameterToken
-              )
-            ) {
-              return new MinimalProgramResult.Error(0);
-            }
-
-            closeParameters += 3;
-            helperKind = HELPER_SIGNED_TWO;
-          }
-        }
-      }
-    }
-
-    if (helperKind == HELPER_REVERSIBLE_SIGNED) {
-      if (
-        sourceTokenCode(source, tokenStarts, tokenLengths, closeParameters) == TOKEN_LONG
-      ) {
-        parameterToken = nameToken + 3;
-        if (tokenKinds[parameterToken] == 1) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        if (tokenLengths[parameterToken] < 257) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        closeParameters = nameToken + 4;
-        helperKind = HELPER_REVERSIBLE_SIGNED_ONE;
-        if (
-          punctuationAt(source, tokenKinds, tokenStarts, closeParameters, PUNCTUATION_COMMA)
-        ) {
-          if (
-            sourceTokenCode(source, tokenStarts, tokenLengths, closeParameters + 1) == TOKEN_LONG
-          ) {
-            secondParameterToken = closeParameters + 2;
-            if (tokenKinds[secondParameterToken] == 1) {} else {
-              return new MinimalProgramResult.Error(0);
-            }
-
-            if (tokenLengths[secondParameterToken] < 257) {} else {
-              return new MinimalProgramResult.Error(0);
-            }
-
-            if (
-              sameTokenText(
-                source,
-                tokenStarts,
-                tokenLengths,
-                parameterToken,
-                secondParameterToken
-              )
-            ) {
-              return new MinimalProgramResult.Error(0);
-            }
-
-            closeParameters += 3;
-            helperKind = HELPER_REVERSIBLE_SIGNED_TWO;
-          }
-        }
-      }
-    }
-
-    if (helperKind == HELPER_BOOLEAN) {
-      long booleanParameterType = sourceTokenCode(
-        source,
-        tokenStarts,
-        tokenLengths,
-        closeParameters
-      );
-      boolean booleanParameter = booleanParameterType == TOKEN_BOOLEAN;
-      boolean signedBooleanParameter = booleanParameterType == TOKEN_LONG;
-      boolean acceptedBooleanParameter = booleanParameter;
-      if (signedBooleanParameter) {
-        acceptedBooleanParameter = true;
-      }
-
-      if (acceptedBooleanParameter) {
-        parameterToken = nameToken + 3;
-        if (tokenKinds[parameterToken] == 1) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        if (tokenLengths[parameterToken] < 257) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        closeParameters = nameToken + 4;
-        helperKind = HELPER_BOOLEAN_ONE;
-        if (signedBooleanParameter) {
-          helperKind = HELPER_BOOLEAN_SIGNED_ONE;
-        }
-      }
-    }
-
-    boolean oneBooleanParameter = helperKind == HELPER_BOOLEAN_ONE;
-    if (helperKind == HELPER_BOOLEAN_SIGNED_ONE) {
-      oneBooleanParameter = true;
-    }
-
-    if (oneBooleanParameter) {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, closeParameters, PUNCTUATION_COMMA)
-      ) {
-        long expectedParameterType = TOKEN_BOOLEAN;
-        if (helperKind == HELPER_BOOLEAN_SIGNED_ONE) {
-          expectedParameterType = TOKEN_LONG;
-        }
-
-        if (
-          sourceTokenCode(source, tokenStarts, tokenLengths, closeParameters + 1)
-            == expectedParameterType
-        ) {
-          secondParameterToken = closeParameters + 2;
-          if (tokenKinds[secondParameterToken] == 1) {} else {
-            return new MinimalProgramResult.Error(0);
-          }
-
-          if (tokenLengths[secondParameterToken] < 257) {} else {
-            return new MinimalProgramResult.Error(0);
-          }
-
-          if (
-            sameTokenText(
-              source,
-              tokenStarts,
-              tokenLengths,
-              parameterToken,
-              secondParameterToken
-            )
-          ) {
-            return new MinimalProgramResult.Error(0);
-          }
-
-          closeParameters += 3;
-          helperKind = HELPER_BOOLEAN_TWO;
-          if (expectedParameterType == TOKEN_LONG) {
-            helperKind = HELPER_BOOLEAN_SIGNED_TWO;
-          }
-        } else {
-          return new MinimalProgramResult.Error(0);
-        }
-      }
-    }
-
-    if (0 < parameterToken) {
-      if (classValueNameExists(source, tokenStarts, tokenLengths, parameterToken)) {
-        return new MinimalProgramResult.Error(0);
-      }
-    }
-
-    if (0 < secondParameterToken) {
-      if (
-        classValueNameExists(source, tokenStarts, tokenLengths, secondParameterToken)
-      ) {
-        return new MinimalProgramResult.Error(0);
-      }
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, closeParameters, PUNCTUATION_CLOSE_PAREN)
-        == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        closeParameters + 1,
-        PUNCTUATION_OPEN_BRACE
-      ) == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    long helperBody = closeParameters + 2;
-    BodyScan statements = scanBody(
+    HelperHeader header = new HelperHeader(name, kind, parameters);
+    return parseBodies(
       source,
       tokenKinds,
       tokenStarts,
       tokenLengths,
       statementStarts,
-      helperBody
-    );
-    if (statements.valid == false) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (helperKind == HELPER_SIGNED_ONE) {
-      if (statements.count == 1) {
-        long returnStart = statementStarts[0];
-        if (
-          sameTokenText(source, tokenStarts, tokenLengths, parameterToken, returnStart + 1) == false
-        ) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        long returnOpcode = statementOpcode(source, tokenStarts, tokenLengths, returnStart);
-        if (returnLocalPairStatement(returnOpcode)) {
-          if (
-            sameTokenText(source, tokenStarts, tokenLengths, parameterToken, returnStart + 3)
-              == false
-          ) {
-            if (
-              classConstantHasType(source, tokenStarts, tokenLengths, returnStart + 3, true)
-                == false
-            ) {
-              return new MinimalProgramResult.Error(0);
-            }
-          }
-        }
-      }
-    }
-
-    if (helperKind == HELPER_SIGNED_TWO) {
-      if (statements.count == 1) {
-        long pairReturnStart = statementStarts[0];
-        long pairReturnOpcode = statementOpcode(
-          source,
-          tokenStarts,
-          tokenLengths,
-          pairReturnStart
-        );
-        if (returnLocalPairStatement(pairReturnOpcode) == false) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        if (
-          sameTokenText(source, tokenStarts, tokenLengths, parameterToken, pairReturnStart + 1)
-            == false
-        ) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        if (
-          sameTokenText(
-            source,
-            tokenStarts,
-            tokenLengths,
-            secondParameterToken,
-            pairReturnStart + 3
-          ) == false
-        ) {
-          if (
-            classConstantHasType(source, tokenStarts, tokenLengths, pairReturnStart + 3, true)
-              == false
-          ) {
-            return new MinimalProgramResult.Error(0);
-          }
-        }
-      }
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, statements.end, PUNCTUATION_CLOSE_BRACE)
-        == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    ProofHeader proof = proofHeader(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      statements.end + 1,
-      nameToken,
-      helperKind
-    );
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, proof.entryStart, PUNCTUATION_CLOSE_BRACE)
-    ) {
-      if (count == proof.entryStart + 1) {
-        if (resultSlotHelper(helperKind)) {} else {
-          return helperProgram(
-            source,
-            tokenStarts,
-            tokenLengths,
-            layout,
-            nameToken,
-            helperKind,
-            proof.token,
-            proof.count,
-            -1,
-            0,
-            -1,
-            0,
-            statementStarts,
-            statements.count,
-            true
-          );
-        }
-      }
-    }
-
-    long entryBody = minimalBodyStart(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      proof.entryStart
-    );
-    if (entryBody < 1) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (HELPER_REVERSIBLE < helperKind) {
-      long resultEntryCount = 0;
-      long resultCallCount = 0;
-      long entryCursor = entryBody;
-      while (
-        punctuationAt(source, tokenKinds, tokenStarts, entryCursor, PUNCTUATION_CLOSE_BRACE)
-          == false
-      ) limit MAX_MINIMAL_STATEMENTS {
-        if (resultEntryCount < MAX_MINIMAL_STATEMENTS) {} else {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        long entryWidth = statementWidth(
-          source,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          entryCursor
-        );
-        if (entryWidth < 1) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        set(statementStarts, MAX_HELPER_RESOLUTION_STARTS + resultEntryCount, entryCursor);
-        long callTarget = resultCallTargetToken(source, tokenStarts, tokenLengths, entryCursor);
-        if (-1 < callTarget) {
-          if (
-            sameTokenText(source, tokenStarts, tokenLengths, nameToken, callTarget) == false
-          ) {
-            return new MinimalProgramResult.Error(0);
-          }
-
-          resultCallCount += 1;
-        }
-
-        resultEntryCount += 1;
-        entryCursor += entryWidth;
-      }
-
-      if (0 < resultCallCount) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, entryCursor, PUNCTUATION_CLOSE_BRACE)
-      ) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      if (
-        punctuationAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          entryCursor + 1,
-          PUNCTUATION_CLOSE_BRACE
-        )
-      ) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      if (count == entryCursor + 2) {} else {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      return helperProgram(
-        source,
-        tokenStarts,
-        tokenLengths,
-        layout,
-        nameToken,
-        helperKind,
-        proof.token,
-        proof.count,
-        -1,
-        0,
-        -1,
-        resultEntryCount,
-        statementStarts,
-        statements.count,
-        false
-      );
-    }
-
-    if (
-      callValid(source, tokenKinds, tokenStarts, tokenLengths, nameToken, entryBody) == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    long helperCallCount = 1;
-    long afterCalls = entryBody + 4;
-    if (
-      callValid(source, tokenKinds, tokenStarts, tokenLengths, nameToken, afterCalls)
-    ) {
-      helperCallCount = 2;
-      afterCalls += 4;
-    }
-
-    long preReverseStatement = -1;
-    if (helperKind == HELPER_REVERSIBLE) {
-      long reverseWordCode = sourceTokenCode(source, tokenStarts, tokenLengths, afterCalls);
-      if (reverseWordCode == TOKEN_REVERSE) {} else {
-        long preReverseWidth = statementWidth(
-          source,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          afterCalls
-        );
-        if (preReverseWidth < 1) {
-          return new MinimalProgramResult.Error(0);
-        }
-
-        preReverseStatement = afterCalls;
-        afterCalls += preReverseWidth;
-      }
-    }
-
-    if (helperKind == HELPER_VOID) {
-      return finishEntry(
-        source,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        count,
-        afterCalls,
-        layout,
-        nameToken,
-        helperKind,
-        proof.token,
-        proof.count,
-        helperCallCount,
-        -1,
-        statementStarts,
-        statements.count
-      );
-    }
-
-    if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, afterCalls) == TOKEN_REVERSE
-    ) {} else {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, afterCalls + 1, PUNCTUATION_OPEN_BRACE)
-        == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    long reverseCall = afterCalls + 2;
-    if (
-      callValid(source, tokenKinds, tokenStarts, tokenLengths, nameToken, reverseCall) == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    long reverseEnd = reverseCall + 4;
-    if (helperCallCount == 2) {
-      if (
-        callValid(source, tokenKinds, tokenStarts, tokenLengths, nameToken, reverseEnd) == false
-      ) {
-        return new MinimalProgramResult.Error(0);
-      }
-
-      reverseEnd += 4;
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, reverseEnd, PUNCTUATION_CLOSE_BRACE) == false
-    ) {
-      return new MinimalProgramResult.Error(0);
-    }
-
-    return finishEntry(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
       count,
-      reverseEnd + 1,
       layout,
-      nameToken,
-      helperKind,
-      proof.token,
-      proof.count,
-      helperCallCount,
-      preReverseStatement,
-      statementStarts,
-      statements.count
+      header
     );
   }
 }

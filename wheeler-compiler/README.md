@@ -358,10 +358,17 @@ same calculation drives the function descriptors. Code offsets count bytes
 and type offsets count words. A helper with a result adds one type word before
 its locals. Each function in `Core.w` fits the interpreter's 256-local frame.
 
-`frontend/helpers` owns table parsing and resolution. `HelperBody.parameterCount`
-and its type column drive descriptors and code generation. Helper-kind encodings
-do not recover arity. Focused call, return, intrinsic, and mutation owners keep
-syntax admission separate from typed resolution and encoding.
+`frontend/helpers` reads each parameter once. Name lookup sees the parameter
+markers before the body statements. Calls and code generation use statement
+indices starting at zero. The entry reuses the start table once the helper owns
+its opcode and operand columns. `HelperBody.parameterCount` and the saved type
+column drive the function descriptor.
+
+The parser adds each helper to the head of an immutable list. Resolution reads
+the complete list so a call can refer to a later helper. `declaredHelper` counts
+back from the last declaration to recover the function ID. The string writer
+compares each pair of names once and gives the larger name one more rank.
+String order therefore leaves function IDs alone.
 
 The graph fixtures cover one through seven imports. One import links directly.
 Larger fixtures use counted plans for edges, roots, reachability, visibility,

@@ -148,6 +148,28 @@ classical class ScalarHelperTables {
       return true;
     }
 
+    return resultParametersMatch(
+      caller,
+      candidate,
+      opcode,
+      argumentCount,
+      firstSource,
+      secondSource
+    );
+  }
+
+  // Result calls pack the source coordinates differently at each width.
+  // Keep the original operands for calls with more than four arguments.
+  private boolean resultParametersMatch(
+    HelperBody caller,
+    HelperBody candidate,
+    long opcode,
+    long argumentCount,
+    long firstSource,
+    long secondSource
+  ) {
+    long wideFirstSources = firstSource;
+    long wideLastSources = secondSource;
     if (earlyUtf8Call(opcode)) {
       firstSource = firstSource / EARLY_UTF8_CALL_SOURCE_SCALE;
       secondSource = secondSource % EARLY_UTF8_CALL_SOURCE_SCALE;
@@ -274,208 +296,14 @@ classical class ScalarHelperTables {
     );
   }
 
-  /// Selects one helper from twenty-three fixed table slots.
-  public HelperBody selectedBody(
-    HelperBody first,
-    HelperBody second,
-    HelperBody third,
-    HelperBody fourth,
-    HelperBody fifth,
-    HelperBody sixth,
-    HelperBody seventh,
-    HelperBody eighth,
-    HelperBody ninth,
-    HelperBody tenth,
-    HelperBody eleventh,
-    HelperBody twelfth,
-    HelperBody thirteenth,
-    HelperBody fourteenth,
-    HelperBody fifteenth,
-    HelperBody sixteenth,
-    HelperBody seventeenth,
-    HelperBody eighteenth,
-    HelperBody nineteenth,
-    HelperBody twentieth,
-    HelperBody twentyFirst,
-    HelperBody twentySecond,
-    HelperBody twentyThird,
-    long index
-  ) {
-    if (index == 0) {
-      return first;
-    }
-
-    if (index == 1) {
-      return second;
-    }
-
-    if (index == 2) {
-      return third;
-    }
-
-    if (index == 3) {
-      return fourth;
-    }
-
-    if (index == 4) {
-      return fifth;
-    }
-
-    if (index == 5) {
-      return sixth;
-    }
-
-    if (index == 6) {
-      return seventh;
-    }
-
-    if (index == 7) {
-      return eighth;
-    }
-
-    if (index == 8) {
-      return ninth;
-    }
-
-    if (index == 9) {
-      return tenth;
-    }
-
-    if (index == 10) {
-      return eleventh;
-    }
-
-    if (index == 11) {
-      return twelfth;
-    }
-
-    if (index == 12) {
-      return thirteenth;
-    }
-
-    if (index == 13) {
-      return fourteenth;
-    }
-
-    if (index == 14) {
-      return fifteenth;
-    }
-
-    if (index == 15) {
-      return sixteenth;
-    }
-
-    if (index == 16) {
-      return seventeenth;
-    }
-
-    if (index == 17) {
-      return eighteenth;
-    }
-
-    if (index == 18) {
-      return nineteenth;
-    }
-
-    if (index == 19) {
-      return twentieth;
-    }
-
-    if (index == 20) {
-      return twentyFirst;
-    }
-
-    if (index == 21) {
-      return twentySecond;
-    }
-
-    return twentyThird;
-  }
-
-  /// Checks that all occupied helper names are distinct.
-  public boolean uniqueHelpers(
-    borrow utf8 source,
-    HelperBody first,
-    HelperBody second,
-    HelperBody third,
-    HelperBody fourth,
-    HelperBody fifth,
-    HelperBody sixth,
-    HelperBody seventh,
-    HelperBody eighth,
-    HelperBody ninth,
-    HelperBody tenth,
-    HelperBody eleventh,
-    HelperBody twelfth,
-    HelperBody thirteenth,
-    HelperBody fourteenth,
-    HelperBody fifteenth,
-    HelperBody sixteenth,
-    HelperBody seventeenth,
-    HelperBody eighteenth,
-    HelperBody nineteenth,
-    HelperBody twentieth,
-    HelperBody twentyFirst,
-    HelperBody twentySecond,
-    HelperBody twentyThird,
-    long helperCount
-  ) {
+  /// Checks every pair of names before a call can select a declaration.
+  public boolean uniqueHelpers(borrow utf8 source, HelperList helpers, long helperCount) {
     long left = 0;
     while (left < helperCount) limit MAX_SCALAR_HELPERS {
-      HelperBody leftBody = selectedBody(
-        first,
-        second,
-        third,
-        fourth,
-        fifth,
-        sixth,
-        seventh,
-        eighth,
-        ninth,
-        tenth,
-        eleventh,
-        twelfth,
-        thirteenth,
-        fourteenth,
-        fifteenth,
-        sixteenth,
-        seventeenth,
-        eighteenth,
-        nineteenth,
-        twentieth,
-        twentyFirst,
-        twentySecond,
-        twentyThird,
-        left
-      );
+      HelperBody leftBody = declaredHelper(helpers, helperCount, left);
       long right = left + 1;
       while (right < helperCount) limit MAX_SCALAR_HELPERS {
-        HelperBody rightBody = selectedBody(
-          first,
-          second,
-          third,
-          fourth,
-          fifth,
-          sixth,
-          seventh,
-          eighth,
-          ninth,
-          tenth,
-          eleventh,
-          twelfth,
-          thirteenth,
-          fourteenth,
-          fifteenth,
-          sixteenth,
-          seventeenth,
-          eighteenth,
-          nineteenth,
-          twentieth,
-          twentyFirst,
-          twentySecond,
-          twentyThird,
-          right
-        );
+        HelperBody rightBody = declaredHelper(helpers, helperCount, right);
         if (compareHelpers(source, leftBody, rightBody) == 0) {
           return false;
         }
@@ -596,29 +424,7 @@ classical class ScalarHelperTables {
     long argumentCount,
     long firstSource,
     long secondSource,
-    HelperBody first,
-    HelperBody second,
-    HelperBody third,
-    HelperBody fourth,
-    HelperBody fifth,
-    HelperBody sixth,
-    HelperBody seventh,
-    HelperBody eighth,
-    HelperBody ninth,
-    HelperBody tenth,
-    HelperBody eleventh,
-    HelperBody twelfth,
-    HelperBody thirteenth,
-    HelperBody fourteenth,
-    HelperBody fifteenth,
-    HelperBody sixteenth,
-    HelperBody seventeenth,
-    HelperBody eighteenth,
-    HelperBody nineteenth,
-    HelperBody twentieth,
-    HelperBody twentyFirst,
-    HelperBody twentySecond,
-    HelperBody twentyThird,
+    HelperList helpers,
     long helperCount
   ) {
     if (target.length == 0) {
@@ -628,32 +434,7 @@ classical class ScalarHelperTables {
     long found = -1;
     long helper = 0;
     while (helper < helperCount) limit MAX_SCALAR_HELPERS {
-      HelperBody candidate = selectedBody(
-        first,
-        second,
-        third,
-        fourth,
-        fifth,
-        sixth,
-        seventh,
-        eighth,
-        ninth,
-        tenth,
-        eleventh,
-        twelfth,
-        thirteenth,
-        fourteenth,
-        fifteenth,
-        sixteenth,
-        seventeenth,
-        eighteenth,
-        nineteenth,
-        twentieth,
-        twentyFirst,
-        twentySecond,
-        twentyThird,
-        helper
-      );
+      HelperBody candidate = declaredHelper(helpers, helperCount, helper);
       long order = compareAsciiSlices(
         source,
         target.start,
@@ -742,33 +523,11 @@ classical class ScalarHelperTables {
     return found;
   }
 
-  /// Resolves both call sites carried by one helper body.
+  /// Resolves the active call sites in one helper body.
   public ResolvedCalls resolveCalls(
     borrow utf8 source,
     HelperBody caller,
-    HelperBody first,
-    HelperBody second,
-    HelperBody third,
-    HelperBody fourth,
-    HelperBody fifth,
-    HelperBody sixth,
-    HelperBody seventh,
-    HelperBody eighth,
-    HelperBody ninth,
-    HelperBody tenth,
-    HelperBody eleventh,
-    HelperBody twelfth,
-    HelperBody thirteenth,
-    HelperBody fourteenth,
-    HelperBody fifteenth,
-    HelperBody sixteenth,
-    HelperBody seventeenth,
-    HelperBody eighteenth,
-    HelperBody nineteenth,
-    HelperBody twentieth,
-    HelperBody twentyFirst,
-    HelperBody twentySecond,
-    HelperBody twentyThird,
+    HelperList helpers,
     long helperCount
   ) {
     region callArena = new region(/* bytes= */ 512, /* allocations= */ 1);
@@ -834,29 +593,7 @@ classical class ScalarHelperTables {
           argumentCount,
           caller.operands[callStatement],
           caller.secondaryOperands[callStatement],
-          first,
-          second,
-          third,
-          fourth,
-          fifth,
-          sixth,
-          seventh,
-          eighth,
-          ninth,
-          tenth,
-          eleventh,
-          twelfth,
-          thirteenth,
-          fourteenth,
-          fifteenth,
-          sixteenth,
-          seventeenth,
-          eighteenth,
-          nineteenth,
-          twentieth,
-          twentyFirst,
-          twentySecond,
-          twentyThird,
+          helpers,
           helperCount
         );
         if (-1 < function) {
@@ -869,8 +606,7 @@ classical class ScalarHelperTables {
       call += 1;
     }
 
-    long[64] functions = freezeHelperCallColumn(functionWork);
-    drop(functionWork);
+    long[64] functions = freezeStatementColumn(functionWork);
     drop(callArena);
     return new ResolvedCalls(functions, valid);
   }

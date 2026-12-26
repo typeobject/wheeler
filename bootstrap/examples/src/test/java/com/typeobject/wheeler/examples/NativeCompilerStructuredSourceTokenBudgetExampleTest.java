@@ -3,7 +3,9 @@ package com.typeobject.wheeler.examples;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.typeobject.wheeler.compiler.SourceModuleInspection;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
+import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
@@ -23,22 +25,52 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
 
   @Test
   void keepsTheBootstrapCoreWithinTheScannerAndFrameLimits() throws Exception {
-    checkOwner("compiler/Core.w");
+    checkFrames("compiler/Core.w");
+  }
 
+  @Test
+  void keepsScalarHelpersWithinTheScannerAndFrameLimits() throws Exception {
+    String helpers = "compiler/frontend/helpers/";
+    checkFrames(
+        "compiler/frontend/Sequences.w",
+        "compiler/frontend/Parser.w",
+        "compiler/frontend/HelperParser.w",
+        "compiler/ir/Ir.w",
+        "compiler/backend/LibraryStrings.w",
+        helpers + "Programs.w",
+        helpers + "HelperCallSites.w",
+        helpers + "HelperParameterTypes.w",
+        helpers + "ScalarHelperLibraries.w",
+        helpers + "ScalarHelperTables.w",
+        helpers + "ScalarHelperParsing.w",
+        helpers + "ScalarHelperResolution.w",
+        helpers + "ScalarHelperCallResolution.w",
+        helpers + "ScalarHelperPrograms.w");
+  }
+
+  private static void checkFrames(String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.
-    var core = CompilerSources.minimalCompilerProgram().functions().stream()
-        .filter(function -> function.name().startsWith("wheeler.compiler.compiler_core::"))
-        .toList();
-    assertFalse(core.isEmpty());
+    var functions = CompilerSources.minimalCompilerProgram().functions();
+    var scanner = scanner();
+    for (String owner : owners) {
+      byte[] source = checkOwner(scanner, owner);
+      String prefix = SourceModuleInspection.inspect(source).name() + "::";
+      var members = functions.stream().filter(f -> f.name().startsWith(prefix)).toList();
+      assertFalse(members.isEmpty(), owner);
 
-    for (var function : core) {
-      assertTrue(function.localCount() <= 256,
-          () -> function.name() + " needs " + function.localCount() + " locals");
+      for (var function : members) {
+        assertTrue(function.localCount() <= 256,
+            () -> function.name() + " needs " + function.localCount() + " locals");
+      }
     }
   }
 
   private static void checkOwner(String owner) throws Exception {
+    checkOwner(scanner(), owner);
+  }
+
+  private static Program scanner() throws Exception {
     var sources = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.module_linker"));
     sources.put("StructuredSourceTokens.w", """
         module example.structured_source_tokens;
@@ -65,8 +97,10 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
           }
         }
         """);
-    var program = new WheelerCompiler().compileModuleFiles(sources, "example.structured_source_tokens");
+    return new WheelerCompiler().compileModuleFiles(sources, "example.structured_source_tokens");
+  }
 
+  private static byte[] checkOwner(Program program, String owner) throws Exception {
     byte[] input = CompilerSources.read(owner).getBytes(StandardCharsets.UTF_8);
     int sourceBytes = 32_768;
     assertTrue(input.length <= sourceBytes, owner + " exceeds its native source window");
@@ -76,5 +110,6 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
 
     // The native scanner enforces capacity before discarding comments.
     assertTrue(0 < machine.global("count"), owner + " exceeds its native token arena");
+    return input;
   }
 }

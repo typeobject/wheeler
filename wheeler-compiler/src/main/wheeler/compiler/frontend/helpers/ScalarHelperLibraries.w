@@ -7,13 +7,10 @@ import wheeler.compiler.body_parser;
 import wheeler.compiler.borrowed_intrinsic_kinds;
 import wheeler.compiler.call_forms;
 import wheeler.compiler.class_constants;
-import wheeler.compiler.class_layouts;
 import wheeler.compiler.compiler_program_limits;
-import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.conditionals;
 import wheeler.compiler.early_comparison_forms;
 import wheeler.compiler.early_utf8_call_forms;
-import wheeler.compiler.encoding;
 import wheeler.compiler.helper_abi;
 import wheeler.compiler.helper_call_sites;
 import wheeler.compiler.helper_parameter_types;
@@ -182,11 +179,6 @@ classical class ScalarHelperLibraries {
         }
       }
 
-      boolean bufferLength = opcode == STATEMENT_RETURN_BUFFER_LENGTH;
-      if (opcode == STATEMENT_LOCAL_BUFFER_LENGTH) {
-        bufferLength = true;
-      }
-
       if (ownedUtf8CopyLoop(opcode)) {
         long copySource = sequence.operands[statement] % COPY_LOOP_SOURCE_SCALE;
         if (copySource < parameterCount) {} else {
@@ -198,228 +190,194 @@ classical class ScalarHelperLibraries {
         }
       }
 
-      boolean borrowedWrite = opcode == STATEMENT_SET_WORD;
-      if (opcode == STATEMENT_SET_BYTE) {
-        borrowedWrite = true;
+      long owner = sequence.operands[statement];
+      long sources = sequence.secondaryOperands[statement];
+      if (
+        writeSourcesValid(opcode, owner, sources, parameterTypes, parameterCount) == false
+      ) {
+        return false;
       }
 
-      if (opcode == STATEMENT_SET_OWNED_BYTE) {
-        borrowedWrite = true;
-      }
-
-      if (opcode == STATEMENT_MAP_PUT) {
-        borrowedWrite = true;
-      }
-
-      if (borrowedWrite) {
-        long writeOwner = sequence.operands[statement];
-        if (writeOwner < 0) {
-          return false;
-        }
-
-        if (opcode == STATEMENT_SET_OWNED_BYTE) {
-          if (parameterCount < writeOwner) {} else {
-            return false;
-          }
-        } else {
-          if (writeOwner < parameterCount) {} else {
-            return false;
-          }
-
-          long requiredOwnerType = TYPE_WORDS_BORROW;
-          if (opcode == STATEMENT_SET_BYTE) {
-            requiredOwnerType = TYPE_BYTES_BORROW;
-          }
-
-          if (opcode == STATEMENT_MAP_PUT) {
-            requiredOwnerType = TYPE_LONG_MAP_BORROW;
-          }
-
-          if (parameterTypes[writeOwner] == requiredOwnerType) {} else {
-            return false;
-          }
-        }
-
-        long packedSources = sequence.secondaryOperands[statement];
-        if (packedSources < 0) {
-          return false;
-        }
-
-        long writeIndex = packedSources / INTRINSIC_LOCAL_SOURCE_COUNT;
-        long writeValue = packedSources % INTRINSIC_LOCAL_SOURCE_COUNT;
-        if (writeIndex < INTRINSIC_LOCAL_SOURCE_COUNT) {} else {
-          return false;
-        }
-
-        if (writeIndex < parameterCount) {
-          if (parameterTypes[writeIndex] == TYPE_SIGNED) {} else {
-            return false;
-          }
-        }
-
-        if (writeValue < parameterCount) {
-          if (parameterTypes[writeValue] == TYPE_SIGNED) {} else {
-            return false;
-          }
-        }
-      }
-
-      boolean mapRead = opcode == STATEMENT_LOCAL_MAP_GET;
-      if (opcode == STATEMENT_LOCAL_MAP_HAS) {
-        mapRead = true;
-      }
-
-      if (opcode == STATEMENT_RETURN_MAP_GET) {
-        mapRead = true;
-      }
-
-      if (opcode == STATEMENT_RETURN_MAP_HAS) {
-        mapRead = true;
-      }
-
-      if (mapRead) {
-        long mapLocal = sequence.operands[statement];
-        if (mapLocal < 0) {
-          return false;
-        }
-
-        if (mapLocal < parameterCount) {} else {
-          return false;
-        }
-
-        if (parameterTypes[mapLocal] == TYPE_LONG_MAP_BORROW) {} else {
-          return false;
-        }
-
-        long keyLocal = sequence.secondaryOperands[statement];
-        if (keyLocal < 0) {
-          return false;
-        }
-
-        if (keyLocal < parameterCount) {
-          if (parameterTypes[keyLocal] == TYPE_SIGNED) {} else {
-            return false;
-          }
-        }
-      }
-
-      boolean indexedBufferRead = opcode == STATEMENT_LOCAL_BUFFER_GET;
-      if (opcode == STATEMENT_RETURN_BUFFER_GET) {
-        indexedBufferRead = true;
-      }
-
-      if (indexedBufferRead) {
-        long bufferLocal = sequence.operands[statement];
-        if (bufferLocal < 0) {
-          return false;
-        }
-
-        if (bufferLocal < parameterCount) {} else {
-          return false;
-        }
-
-        long bufferType = parameterTypes[bufferLocal] % TYPE_SOURCE_METADATA_SCALE;
-        boolean indexableBuffer = bufferType == TYPE_ARRAY;
-        if (bufferType == TYPE_BYTE_VIEW) {
-          indexableBuffer = true;
-        }
-
-        if (bufferType == TYPE_BYTES_BORROW) {
-          indexableBuffer = true;
-        }
-
-        if (bufferType == TYPE_WORDS_BORROW) {
-          indexableBuffer = true;
-        }
-
-        if (indexableBuffer == false) {
-          return false;
-        }
-
-        long bufferIndex = sequence.secondaryOperands[statement];
-        if (bufferIndex < 0) {
-          return false;
-        }
-
-        if (bufferIndex < parameterCount) {
-          if (parameterTypes[bufferIndex] == TYPE_SIGNED) {} else {
-            return false;
-          }
-        }
-      }
-
-      boolean utf8IndexedRead = opcode == STATEMENT_LOCAL_UTF8_SCALAR;
-      if (opcode == STATEMENT_LOCAL_UTF8_WIDTH) {
-        utf8IndexedRead = true;
-      }
-
-      if (opcode == STATEMENT_RETURN_UTF8_SCALAR) {
-        utf8IndexedRead = true;
-      }
-
-      if (opcode == STATEMENT_RETURN_UTF8_WIDTH) {
-        utf8IndexedRead = true;
-      }
-
-      if (utf8IndexedRead) {
-        long utf8Local = sequence.operands[statement];
-        if (utf8Local < 0) {
-          return false;
-        }
-
-        if (utf8Local < parameterCount) {} else {
-          return false;
-        }
-
-        if (parameterTypes[utf8Local] == TYPE_UTF8_BORROW) {} else {
-          return false;
-        }
-
-        long indexLocal = sequence.secondaryOperands[statement];
-        if (indexLocal < 0) {
-          return false;
-        }
-
-        if (indexLocal < parameterCount) {
-          if (parameterTypes[indexLocal] == TYPE_SIGNED) {} else {
-            return false;
-          }
-        }
-      }
-
-      if (bufferLength) {
-        long sourceLocal = sequence.operands[statement];
-        if (sourceLocal < 0) {
-          return false;
-        }
-
-        if (sourceLocal < parameterCount) {} else {
-          return false;
-        }
-
-        long sourceType = parameterTypes[sourceLocal] % TYPE_SOURCE_METADATA_SCALE;
-        boolean buffer = sourceType == TYPE_UTF8_BORROW;
-        if (sourceType == TYPE_BYTE_VIEW) {
-          buffer = true;
-        }
-
-        if (sourceType == TYPE_BYTES_BORROW) {
-          buffer = true;
-        }
-
-        if (sourceType == TYPE_WORDS_BORROW) {
-          buffer = true;
-        }
-
-        if (buffer == false) {
-          return false;
-        }
+      if (
+        readSourcesValid(opcode, owner, sources, parameterTypes, parameterCount) == false
+      ) {
+        return false;
       }
 
       statement += 1;
     }
 
     return true;
+  }
+
+  // The signature describes the parameter prefix. Statement resolution
+  // checks the types of locals introduced later in the body.
+  private boolean signedSource(long local, long[16] types, long count) {
+    if (local < 0) {
+      return false;
+    }
+
+    if (local < count) {
+      return types[local] == TYPE_SIGNED;
+    }
+
+    return true;
+  }
+
+  private boolean writeSourcesValid(
+    long opcode,
+    long owner,
+    long sources,
+    long[16] types,
+    long count
+  ) {
+    long required = 0;
+    if (opcode == STATEMENT_SET_WORD) {
+      required = TYPE_WORDS_BORROW;
+    }
+
+    if (opcode == STATEMENT_SET_BYTE) {
+      required = TYPE_BYTES_BORROW;
+    }
+
+    if (opcode == STATEMENT_MAP_PUT) {
+      required = TYPE_LONG_MAP_BORROW;
+    }
+
+    if (opcode == STATEMENT_SET_OWNED_BYTE) {
+      if (count < owner) {} else {
+        return false;
+      }
+    } else {
+      if (required == 0) {
+        return true;
+      }
+
+      if (owner < 0) {
+        return false;
+      }
+
+      if (owner < count) {} else {
+        return false;
+      }
+
+      if (types[owner] == required) {} else {
+        return false;
+      }
+    }
+
+    // Both the index and the value occupy one digit of the packed operand.
+    if (sources < 0) {
+      return false;
+    }
+
+    long index = sources / INTRINSIC_LOCAL_SOURCE_COUNT;
+    if (index < INTRINSIC_LOCAL_SOURCE_COUNT) {} else {
+      return false;
+    }
+
+    if (signedSource(index, types, count) == false) {
+      return false;
+    }
+
+    return signedSource(sources % INTRINSIC_LOCAL_SOURCE_COUNT, types, count);
+  }
+
+  private boolean readSourcesValid(
+    long opcode,
+    long owner,
+    long index,
+    long[16] types,
+    long count
+  ) {
+    boolean map = opcode == STATEMENT_LOCAL_MAP_GET;
+    if (opcode == STATEMENT_LOCAL_MAP_HAS) {
+      map = true;
+    }
+
+    if (opcode == STATEMENT_RETURN_MAP_GET) {
+      map = true;
+    }
+
+    if (opcode == STATEMENT_RETURN_MAP_HAS) {
+      map = true;
+    }
+
+    boolean text = opcode == STATEMENT_LOCAL_UTF8_SCALAR;
+    if (opcode == STATEMENT_LOCAL_UTF8_WIDTH) {
+      text = true;
+    }
+
+    if (opcode == STATEMENT_RETURN_UTF8_SCALAR) {
+      text = true;
+    }
+
+    if (opcode == STATEMENT_RETURN_UTF8_WIDTH) {
+      text = true;
+    }
+
+    boolean length = opcode == STATEMENT_LOCAL_BUFFER_LENGTH;
+    if (opcode == STATEMENT_RETURN_BUFFER_LENGTH) {
+      length = true;
+    }
+
+    boolean indexed = map;
+    if (text) {
+      indexed = true;
+    }
+
+    if (opcode == STATEMENT_LOCAL_BUFFER_GET) {
+      indexed = true;
+    }
+
+    if (opcode == STATEMENT_RETURN_BUFFER_GET) {
+      indexed = true;
+    }
+
+    if (length == false) {
+      if (indexed == false) {
+        return true;
+      }
+
+      if (signedSource(index, types, count) == false) {
+        return false;
+      }
+    }
+
+    if (owner < 0) {
+      return false;
+    }
+
+    if (owner < count) {} else {
+      return false;
+    }
+
+    if (map) {
+      return types[owner] == TYPE_LONG_MAP_BORROW;
+    }
+
+    if (text) {
+      return types[owner] == TYPE_UTF8_BORROW;
+    }
+
+    long type = types[owner] % TYPE_SOURCE_METADATA_SCALE;
+    if (type == TYPE_BYTE_VIEW) {
+      return true;
+    }
+
+    if (type == TYPE_WORDS_BORROW) {
+      return true;
+    }
+
+    if (type == TYPE_BYTES_BORROW) {
+      return true;
+    }
+
+    if (length) {
+      return type == TYPE_UTF8_BORROW;
+    }
+
+    return type == TYPE_ARRAY;
   }
 
   private boolean scalarSequenceValid(
@@ -689,77 +647,18 @@ classical class ScalarHelperLibraries {
       return invalidHelper();
     }
 
-    long parameterCount = 0;
-    long parameterCursor = returnTypeToken + 3;
-    while (
-      punctuationAt(source, tokenKinds, tokenStarts, parameterCursor, PUNCTUATION_CLOSE_PAREN)
-        == false
-    ) limit MAX_SCALAR_HELPER_PARAMETERS {
-      if (0 < parameterCount) {
-        if (
-          punctuationAt(source, tokenKinds, tokenStarts, parameterCursor, PUNCTUATION_COMMA)
-        ) {} else {
-          return invalidHelper();
-        }
-
-        parameterCursor += 1;
-      }
-
-      HelperParameter parsedParameter = parseHelperParameter(
-        source,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        parameterCursor
-      );
-      if (parsedParameter.valid) {} else {
-        return invalidHelper();
-      }
-
-      long parameterName = parsedParameter.nameToken;
-      if (classValueNameExists(source, tokenStarts, tokenLengths, parameterName)) {
-        return invalidHelper();
-      }
-
-      long priorParameter = 0;
-      while (priorParameter < parameterCount) limit MAX_SCALAR_HELPER_PARAMETERS {
-        HelperParameter prior = helperParameterAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          returnTypeToken,
-          priorParameter
-        );
-        if (prior.valid) {} else {
-          return invalidHelper();
-        }
-
-        long parameterOrder = compareAsciiSlices(
-          source,
-          tokenStarts[prior.nameToken],
-          tokenLengths[prior.nameToken],
-          tokenStarts[parameterName],
-          tokenLengths[parameterName]
-        );
-        if (parameterOrder == 0) {
-          return invalidHelper();
-        }
-
-        priorParameter += 1;
-      }
-
-      parameterCount += 1;
-      parameterCursor = parsedParameter.nextToken;
-    }
-
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, parameterCursor, PUNCTUATION_CLOSE_PAREN)
-    ) {} else {
+    HelperParameters parameters = parseHelperParameters(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      returnTypeToken + 3
+    );
+    long parameterCount = parameters.count;
+    if (parameterCount < 0) {
       return invalidHelper();
     }
 
-    long bodyOpen = parameterCursor + 1;
     long kind = signedScalarHelperKind(parameterCount);
     if (returnType == TOKEN_BOOLEAN) {
       kind = booleanScalarHelperKind(parameterCount);
@@ -777,6 +676,31 @@ classical class ScalarHelperLibraries {
       return invalidHelper();
     }
 
+    SourceRange name = new SourceRange(tokenStarts[nameToken], tokenLengths[nameToken]);
+    return parseScalarBody(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      statementStarts,
+      name,
+      kind,
+      parameters
+    );
+  }
+
+  private ParsedScalarHelper parseScalarBody(
+    borrow utf8 source,
+    borrow mut words tokenKinds,
+    borrow mut words tokenStarts,
+    borrow mut words tokenLengths,
+    borrow mut words statementStarts,
+    SourceRange name,
+    long kind,
+    HelperParameters parameters
+  ) {
+    long parameterCount = parameters.count;
+    long bodyOpen = parameters.nextToken;
     if (
       punctuationAt(source, tokenKinds, tokenStarts, bodyOpen, PUNCTUATION_OPEN_BRACE)
     ) {} else {
@@ -812,34 +736,7 @@ classical class ScalarHelperLibraries {
       return invalidHelper();
     }
 
-    if (0 < parameterCount) {
-      long shifted = statements.count;
-      while (0 < shifted) limit MAX_MINIMAL_STATEMENTS {
-        set(statementStarts, shifted + parameterCount - 1, statementStarts[shifted - 1]);
-        shifted -= 1;
-      }
-
-      long parameter = 0;
-      while (parameter < parameterCount) limit MAX_SCALAR_HELPER_PARAMETERS {
-        HelperParameter resolvedParameter = helperParameterAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          tokenLengths,
-          returnTypeToken,
-          parameter
-        );
-        assert(resolvedParameter.valid);
-        long parameterMarker = 0 - resolvedParameter.nameToken;
-        if (resolvedParameter.type == TYPE_BOOLEAN) {
-          parameterMarker -= BOOLEAN_PARAMETER_TOKEN_BIAS;
-        }
-
-        set(statementStarts, parameter, parameterMarker);
-        parameter += 1;
-      }
-    }
-
+    prependParameters(parameters, statementStarts, statements.count);
     StatementSequence sequence = parseStatementSequence(
       source,
       tokenStarts,
@@ -847,20 +744,13 @@ classical class ScalarHelperLibraries {
       statementStarts,
       statements.count
     );
-    long[16] parameterTypes = parsedHelperParameterTypes(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      returnTypeToken,
-      parameterCount
-    );
+    long[16] parameterTypes = parameters.types;
     if (scalarSequenceValid(sequence, kind, parameterTypes, parameterCount)) {} else {
       return invalidHelper();
     }
 
     HelperBody body = new HelperBody(
-      new SourceRange(tokenStarts[nameToken], tokenLengths[nameToken]),
+      name,
       sequence.opcodes,
       sequence.operands,
       sequence.secondaryOperands,

@@ -30,6 +30,13 @@ classical class CompilerIr {
     long callCount
   ) {}
 
+  /// Each declaration extends the immutable list at its head. The parser
+  /// can add a body without copying the earlier bodies or filling empty slots.
+  public variant HelperList {
+    case Empty();
+    case More(HelperBody body, HelperList previous);
+  }
+
   /// Defines immutable `MinimalProgram` values for this module.
   public record MinimalProgram(
     SourceRange name,
@@ -44,29 +51,7 @@ classical class CompilerIr {
     long[64] entryCallFunctions,
     long entryCallCount,
     long helperCount,
-    HelperBody firstHelper,
-    HelperBody secondHelper,
-    HelperBody thirdHelper,
-    HelperBody fourthHelper,
-    HelperBody fifthHelper,
-    HelperBody sixthHelper,
-    HelperBody seventhHelper,
-    HelperBody eighthHelper,
-    HelperBody ninthHelper,
-    HelperBody tenthHelper,
-    HelperBody eleventhHelper,
-    HelperBody twelfthHelper,
-    HelperBody thirteenthHelper,
-    HelperBody fourteenthHelper,
-    HelperBody fifteenthHelper,
-    HelperBody sixteenthHelper,
-    HelperBody seventeenthHelper,
-    HelperBody eighteenthHelper,
-    HelperBody nineteenthHelper,
-    HelperBody twentiethHelper,
-    HelperBody twentyFirstHelper,
-    HelperBody twentySecondHelper,
-    HelperBody twentyThirdHelper,
+    HelperList helpers,
     SourceRange proofName,
     long proofCount,
     long helperCallCount,
@@ -74,97 +59,42 @@ classical class CompilerIr {
     boolean library
   ) {}
 
-  /// Selects one helper from a validated bounded function table.
+  /// Function IDs follow declaration order. Start at the last declaration
+  /// and count back to the requested ID in either the parsed or resolved list.
+  public HelperBody declaredHelper(HelperList helpers, long count, long index) {
+    assert(-1 < index);
+    assert(index < count);
+    long remaining = count;
+    HelperList cursor = helpers;
+
+    while (index < remaining) limit MAX_SCALAR_HELPERS {
+      remaining -= 1;
+      match (cursor) {
+        case HelperList.More(HelperBody body, HelperList previous) {
+          if (index == remaining) {
+            return body;
+          }
+
+          cursor = previous;
+        }
+        case HelperList.Empty() {
+          assert(false);
+        }
+      }
+    }
+
+    assert(false);
+    return emptyHelperBody();
+  }
+
+  /// The entry-only layout still asks for the absent first helper's widths.
   public HelperBody helperAt(MinimalProgram program, long index) {
-    if (index == 0) {
-      return program.firstHelper;
+    if (program.helperCount == 0) {
+      assert(index == 0);
+      return emptyHelperBody();
     }
 
-    if (index == 1) {
-      return program.secondHelper;
-    }
-
-    if (index == 2) {
-      return program.thirdHelper;
-    }
-
-    if (index == 3) {
-      return program.fourthHelper;
-    }
-
-    if (index == 4) {
-      return program.fifthHelper;
-    }
-
-    if (index == 5) {
-      return program.sixthHelper;
-    }
-
-    if (index == 6) {
-      return program.seventhHelper;
-    }
-
-    if (index == 7) {
-      return program.eighthHelper;
-    }
-
-    if (index == 8) {
-      return program.ninthHelper;
-    }
-
-    if (index == 9) {
-      return program.tenthHelper;
-    }
-
-    if (index == 10) {
-      return program.eleventhHelper;
-    }
-
-    if (index == 11) {
-      return program.twelfthHelper;
-    }
-
-    if (index == 12) {
-      return program.thirteenthHelper;
-    }
-
-    if (index == 13) {
-      return program.fourteenthHelper;
-    }
-
-    if (index == 14) {
-      return program.fifteenthHelper;
-    }
-
-    if (index == 15) {
-      return program.sixteenthHelper;
-    }
-
-    if (index == 16) {
-      return program.seventeenthHelper;
-    }
-
-    if (index == 17) {
-      return program.eighteenthHelper;
-    }
-
-    if (index == 18) {
-      return program.nineteenthHelper;
-    }
-
-    if (index == 19) {
-      return program.twentiethHelper;
-    }
-
-    if (index == 20) {
-      return program.twentyFirstHelper;
-    }
-
-    if (index == 21) {
-      return program.twentySecondHelper;
-    }
-
-    return program.twentyThirdHelper;
+    return declaredHelper(program.helpers, program.helperCount, index);
   }
 
   /// Builds the canonical bounded parameter-type column for one scalar helper.
@@ -242,9 +172,10 @@ classical class CompilerIr {
     );
   }
 
-  /// Freezes one mutable helper-call column after bounded parsing or resolution.
-  public long[64] freezeHelperCallColumn(borrow mut words values) {
-    return new long[64](
+  /// Takes the completed column so each indexed read can use the same owner.
+  /// Borrowing it would add a loan temporary for every element in the array.
+  public long[64] freezeStatementColumn(words values) {
+    long[64] column = new long[64](
       values[0],
       values[1],
       values[2],
@@ -310,6 +241,8 @@ classical class CompilerIr {
       values[62],
       values[63]
     );
+    drop(values);
+    return column;
   }
 
   /// Returns one empty helper-call offset column.

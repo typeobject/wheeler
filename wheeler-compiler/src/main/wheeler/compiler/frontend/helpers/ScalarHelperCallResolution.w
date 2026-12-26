@@ -1,72 +1,22 @@
-//! Resolves one helper's calls against a complete bounded table.
+//! Resolves one helper's calls against the complete declaration table.
 
 module wheeler.compiler.scalar_helper_call_resolution;
 
 import wheeler.compiler.ir;
+import wheeler.compiler.scalar_helper_parsing;
 import wheeler.compiler.scalar_helper_tables;
 
 classical class ScalarHelperCallResolution {
-  /// Carries one helper after bounded call resolution.
+  /// Carries one helper after call resolution.
   public record ResolvedHelperBody(HelperBody body, boolean valid) {}
 
-  /// Resolves one helper against a complete bounded table.
+  /// Uses the same signature lookup for helper bodies and the program entry.
   public ResolvedHelperBody resolvedHelperBody(
     borrow utf8 source,
     HelperBody body,
-    HelperBody first,
-    HelperBody second,
-    HelperBody third,
-    HelperBody fourth,
-    HelperBody fifth,
-    HelperBody sixth,
-    HelperBody seventh,
-    HelperBody eighth,
-    HelperBody ninth,
-    HelperBody tenth,
-    HelperBody eleventh,
-    HelperBody twelfth,
-    HelperBody thirteenth,
-    HelperBody fourteenth,
-    HelperBody fifteenth,
-    HelperBody sixteenth,
-    HelperBody seventeenth,
-    HelperBody eighteenth,
-    HelperBody nineteenth,
-    HelperBody twentieth,
-    HelperBody twentyFirst,
-    HelperBody twentySecond,
-    HelperBody twentyThird,
-    long helperCount
+    ScalarHelperTable table
   ) {
-    ResolvedCalls calls = resolveCalls(
-      source,
-      body,
-      first,
-      second,
-      third,
-      fourth,
-      fifth,
-      sixth,
-      seventh,
-      eighth,
-      ninth,
-      tenth,
-      eleventh,
-      twelfth,
-      thirteenth,
-      fourteenth,
-      fifteenth,
-      sixteenth,
-      seventeenth,
-      eighteenth,
-      nineteenth,
-      twentieth,
-      twentyFirst,
-      twentySecond,
-      twentyThird,
-      helperCount
-    );
+    ResolvedCalls calls = resolveCalls(source, body, table.helpers, table.helperCount);
     return new ResolvedHelperBody(withCalls(body, calls), calls.valid);
   }
-
 }

@@ -561,6 +561,21 @@ class MinimalCompilerResultExampleTest {
             + "entry void main() { long answer = mask(47, 58); assert(answer == 42); } }");
   }
 
+  @Test
+  void reusesTheHelperStatementTableForAFullResultEntry() throws Exception {
+    // The parameters and the helper return occupy the first three rows.
+    // Reusing them for the entry must leave the saved result operands intact.
+    String source = "classical class FullEntry { "
+        + "rev long add(long left, long right) { return left + right; } "
+        + "entry void main() { long answer = add(20, 22); "
+        + "assert(answer == 42); ".repeat(63) + "} }";
+    Program compiler = CompilerSources.minimalCompilerProgram();
+    assertDifferentialHalt(compiler, source);
+
+    String excess = source.replace("} }", "assert(answer == 42); } }");
+    NativeCompilerSelfSourceExampleTest.assertNoPublication(compiler, excess);
+  }
+
   private static Program assertDifferentialHalt(Program writerProgram, String source) {
     VirtualMachine writer = writer(writerProgram, source);
     runWriter(writer, writerProgram, source);
