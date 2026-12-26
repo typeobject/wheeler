@@ -2,11 +2,11 @@
 
 module wheeler.compiler.closure.atomic_linked_container;
 
+import wheeler.compiler.closure.canonical_product_emitter;
 import wheeler.compiler.closure.linked_container;
 import wheeler.crypto.sha256;
 
 classical class AtomicLinkedContainer {
-  private const long CONTAINER_BYTES = 16777216;
   private const long IDENTITY_BYTES = 32;
   private const long SECTION_ROWS = 64;
 
@@ -28,26 +28,42 @@ classical class AtomicLinkedContainer {
     assert(bufferLength(sectionStarts) == SECTION_ROWS);
     assert(bufferLength(sectionLengths) == SECTION_ROWS);
     assert(0 < bufferLength(output));
-    assert(bufferLength(output) < CONTAINER_BYTES + 1);
+    assert(bufferLength(output) < CANONICAL_CONTAINER_BYTE_LIMIT + 1);
     assert(bufferLength(identity) == IDENTITY_BYTES);
-    region containerArena = new region(/* bytes= */ CONTAINER_BYTES, /* allocations= */ 1);
-    bytes stagedContainer = allocateBytes(containerArena, CONTAINER_BYTES);
-    long length = emitCanonicalContainer(
+
+    long length = canonicalContainerLength(
       sections,
       sectionBytes,
       sectionCount,
       sectionTypes,
       sectionStarts,
-      sectionLengths,
-      stagedContainer
+      sectionLengths
     );
     assert(length < bufferLength(output) + 1);
+
+    region containerArena = new region(
+      /* bytes= */ CANONICAL_CONTAINER_BYTE_LIMIT,
+      /* allocations= */ 1
+    );
+    CanonicalProductSections plan = new CanonicalProductSections(sectionBytes, sectionCount);
+    bytes stagedContainer = stageCanonicalProduct(
+      sections,
+      plan,
+      sectionTypes,
+      sectionStarts,
+      sectionLengths,
+      containerArena,
+      length
+    );
+
     region hashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
     region identityArena = new region(/* bytes= */ IDENTITY_BYTES, /* allocations= */ 1);
     bytes stagedIdentity = allocateBytes(identityArena, IDENTITY_BYTES);
     hashSha256Range(stagedContainer, /* start= */ 0, length, stagedIdentity, hashArena);
+
+    // No caller byte changes until the complete artifact and digest agree.
     long containerByte = 0;
-    while (containerByte < length) limit CONTAINER_BYTES {
+    while (containerByte < length) limit CANONICAL_CONTAINER_BYTE_LIMIT {
       setByte(output, containerByte, stagedContainer[containerByte]);
       containerByte += 1;
     }

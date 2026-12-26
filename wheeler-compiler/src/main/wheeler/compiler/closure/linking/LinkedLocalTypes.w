@@ -3,16 +3,14 @@
 module wheeler.compiler.closure.linked_local_types;
 
 import wheeler.compiler.closure.frame_local_projections;
+import wheeler.compiler.compiler_program_limits;
 import wheeler.core.encoding.binary;
 
 classical class LinkedLocalTypes {
   private const long CLOSURE_AGGREGATE_ROWS = 36864;
   private const long CARRIER_PROJECTION_ROWS = 65536;
   private const long CLOSURE_FUNCTION_ROWS = 49152;
-  private const long MAX_AGGREGATES = 4096;
   private const long MAX_ARTIFACTS = 512;
-  private const long MAX_CLOSURE_FUNCTIONS = 4096;
-  private const long MAX_CLOSURE_LOCAL_TYPES = 1048576;
   private const long MAX_MODULES = 512;
   private const long MAX_CARRIER_PROJECTIONS = 16384;
   private const long MAX_PROJECTIONS = 16384;

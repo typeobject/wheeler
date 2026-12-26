@@ -3,16 +3,13 @@
 module wheeler.compiler.closure.linked_aggregate_sections;
 
 import wheeler.compiler.closure.linked_local_types;
+import wheeler.compiler.compiler_program_limits;
 
 classical class LinkedAggregateSections {
   private const long AGGREGATE_ROWS = 36864;
   private const long CASE_ROWS = 32768;
   private const long GLOBAL_ROWS = 20480;
   private const long MEMBER_ROWS = 65536;
-  private const long MAX_AGGREGATES = 4096;
-  private const long MAX_CASES = 8192;
-  private const long MAX_GLOBALS = 4096;
-  private const long MAX_MEMBERS = 16384;
   private const long MAX_MODULES = 512;
   private const long MAX_STRINGS = 16384;
 

@@ -2,14 +2,14 @@
 
 module wheeler.compiler.closure.counted_function_products;
 
+import wheeler.compiler.compiler_program_limits;
+
 classical class CountedFunctionProducts {
   private const long ARTIFACT_SELECTOR_ROWS = 4096;
   private const long CLOSURE_FUNCTION_ROWS = 49152;
   private const long CLOSURE_INSTRUCTION_ROWS = 917504;
   private const long LOCAL_FUNCTION_ROWS = 640;
   private const long LOCAL_INSTRUCTION_ROWS = 24576;
-  private const long MAX_CLOSURE_FUNCTIONS = 4096;
-  private const long MAX_CLOSURE_INSTRUCTIONS = 131072;
   private const long MAX_FUNCTIONS_PER_MODULE = 64;
   private const long MAX_INSTRUCTIONS_PER_MODULE = 4096;
   private const long MAX_MODULES = 512;

@@ -1,4 +1,5 @@
-//! Verifies bounded owned-region and word-buffer instruction operands.
+//! Checks ownership, storage and host output operands against frame types.
+
 module wheeler.compiler.storage_verifier;
 
 import wheeler.compiler.opcodes;
@@ -7,562 +8,321 @@ import wheeler.compiler.type_codes;
 import wheeler.core.encoding.binary;
 
 classical class StorageVerifier {
-  private long localType(borrow byteview artifact, long activeTypes, long local) {
-    return readUnsigned(artifact, activeTypes + local * 4, 4);
+  // REGION_NEW declares a ceiling. The linker checks the bytecode contract
+  // without reserving the region. The interpreter also needs its own arena.
+  private const long REGION_BYTE_LIMIT = 1073741824;
+  private const long REGION_OBJECT_LIMIT = 65535;
+
+  /// An owner can only move. It cannot participate in scalar copy or equality.
+  public boolean ownedType(long code) {
+    if (code < TYPE_REGION) {
+      return false;
+    }
+
+    return code < TYPE_UTF8 + 1;
   }
 
-  private boolean localHasType(
-    borrow byteview artifact,
-    long activeTypes,
-    long local,
-    long expected
-  ) {
-    return localType(artifact, activeTypes, local) == expected;
+  /// All table indices occupy eight bytes on the wire and fit in four.
+  /// Reject a nonzero high word before computing an offset or window end.
+  public long indexOperand(borrow byteview artifact, long start) {
+    if (readUnsigned(artifact, start + 4, 4) != 0) {
+      return -1;
+    }
+
+    return readUnsigned(artifact, start, 4);
   }
 
-  private boolean ownedType(long typeCode) {
-    if (typeCode == TYPE_REGION) {
-      return true;
+  /// Zero is never a local type. Use it to report an invalid operand without
+  /// reading the next frame or treating a missing value as a signed local.
+  public long operandType(borrow byteview artifact, long types, long count, long start) {
+    long local = indexOperand(artifact, start);
+    if (local < 0) {
+      return 0;
     }
 
-    if (typeCode == TYPE_WORDS) {
-      return true;
+    if (local < count) {
+      return readUnsigned(artifact, types + local * 4, 4);
     }
 
-    if (typeCode == TYPE_BYTES) {
-      return true;
-    }
-
-    if (typeCode == TYPE_LONG_MAP) {
-      return true;
-    }
-
-    return typeCode == TYPE_UTF8;
+    return 0;
   }
 
-  private boolean ownerOrBorrow(long typeCode, long ownerType) {
-    if (typeCode == ownerType) {
+  private boolean ownerOrLoan(long code, long owner) {
+    if (code == owner) {
       return true;
     }
 
-    if (ownerType == TYPE_REGION) {
-      return typeCode == TYPE_REGION_BORROW;
+    if (owner == TYPE_REGION) {
+      return code == TYPE_REGION_BORROW;
     }
 
-    if (ownerType == TYPE_WORDS) {
-      return typeCode == TYPE_WORDS_BORROW;
+    if (owner == TYPE_WORDS) {
+      return code == TYPE_WORDS_BORROW;
     }
 
-    if (ownerType == TYPE_BYTES) {
-      return typeCode == TYPE_BYTES_BORROW;
+    if (owner == TYPE_BYTES) {
+      return code == TYPE_BYTES_BORROW;
     }
 
-    if (ownerType == TYPE_LONG_MAP) {
-      return typeCode == TYPE_LONG_MAP_BORROW;
+    if (owner == TYPE_UTF8) {
+      return code == TYPE_UTF8_BORROW;
+    }
+
+    return code == TYPE_LONG_MAP_BORROW;
+  }
+
+  private boolean textSequence(long code) {
+    if (ownerOrLoan(code, TYPE_BYTES)) {
+      return true;
+    }
+
+    return ownerOrLoan(code, TYPE_UTF8);
+  }
+
+  private boolean regionValid(borrow byteview artifact, long cursor, boolean linked) {
+    long size = indexOperand(artifact, cursor + 16);
+    long objects = indexOperand(artifact, cursor + 24);
+    if (size < 1) {
+      return false;
+    }
+
+    if (objects < 1) {
+      return false;
+    }
+
+    if (linked) {
+      if (REGION_BYTE_LIMIT < size) {
+        return false;
+      }
+
+      return objects < REGION_OBJECT_LIMIT + 1;
+    }
+
+    if (INTERPRETER_STORAGE_WORDS * 8 < size) {
+      return false;
+    }
+
+    return objects < INTERPRETER_STORAGE_COUNT + 1;
+  }
+
+  private boolean bufferLoan(long destination, long source) {
+    if (destination == TYPE_WORDS_BORROW) {
+      return ownerOrLoan(source, TYPE_WORDS);
+    }
+
+    if (destination == TYPE_BYTE_VIEW) {
+      if (source == TYPE_BYTE_VIEW) {
+        return true;
+      }
+    } else {
+      if (destination != TYPE_BYTES_BORROW) {
+        return false;
+      }
+    }
+
+    // A read-only host view cannot become a mutable bytes loan.
+    return ownerOrLoan(source, TYPE_BYTES);
+  }
+
+  private boolean pairValid(long opcode, long destination, long source) {
+    if (opcode == OPCODE_OWNED_MOVE) {
+      if (ownedType(destination)) {
+        return destination == source;
+      }
+
+      return false;
+    }
+
+    if (opcode == OPCODE_BUFFER_BORROW) {
+      return bufferLoan(destination, source);
+    }
+
+    if (opcode == OPCODE_UTF8_FREEZE) {
+      if (destination == TYPE_UTF8) {
+        return source == TYPE_BYTES;
+      }
+
+      return false;
+    }
+
+    if (opcode == OPCODE_REGION_BORROW) {
+      if (destination == TYPE_REGION_BORROW) {
+        return ownerOrLoan(source, TYPE_REGION);
+      }
+
+      return false;
+    }
+
+    if (opcode == OPCODE_MAP_BORROW) {
+      if (destination == TYPE_LONG_MAP_BORROW) {
+        return ownerOrLoan(source, TYPE_LONG_MAP);
+      }
+
+      return false;
+    }
+
+    if (opcode == OPCODE_UTF8_BORROW) {
+      if (destination == TYPE_UTF8_BORROW) {
+        return ownerOrLoan(source, TYPE_UTF8);
+      }
+
+      return false;
+    }
+
+    if (opcode == OPCODE_UTF8_VALID) {
+      if (destination == TYPE_BOOLEAN) {
+        return textSequence(source);
+      }
+
+      return false;
+    }
+
+    if (destination != TYPE_SIGNED) {
+      return false;
+    }
+
+    if (opcode == OPCODE_UTF8_COUNT) {
+      return textSequence(source);
+    }
+
+    if (opcode == OPCODE_BUFFER_LENGTH) {
+      if (source == TYPE_BYTE_VIEW) {
+        return true;
+      }
+
+      if (ownerOrLoan(source, TYPE_WORDS)) {
+        return true;
+      }
+
+      return textSequence(source);
     }
 
     return false;
   }
 
-  private boolean utf8SequenceType(long typeCode) {
-    if (typeCode == TYPE_BYTES) {
-      return true;
-    }
-
-    if (typeCode == TYPE_BYTES_BORROW) {
-      return true;
-    }
-
-    if (typeCode == TYPE_UTF8) {
-      return true;
-    }
-
-    return typeCode == TYPE_UTF8_BORROW;
-  }
-
-  private boolean allocationOpcode(long opcode) {
+  private boolean indexedValid(long opcode, long first, long second) {
+    // The last operand is always a signed length, key, index or value.
+    // Writes take the owner first. Reads take the destination first.
     if (opcode == OPCODE_WORDS_ALLOC) {
-      return true;
+      if (first == TYPE_WORDS) {
+        return ownerOrLoan(second, TYPE_REGION);
+      }
+
+      return false;
     }
 
     if (opcode == OPCODE_BYTES_ALLOC) {
-      return true;
-    }
-
-    return opcode == OPCODE_MAP_ALLOC;
-  }
-
-  private boolean getOpcode(long opcode) {
-    if (opcode == OPCODE_WORDS_GET) {
-      return true;
-    }
-
-    return opcode == OPCODE_BYTES_GET;
-  }
-
-  private boolean setOpcode(long opcode) {
-    if (opcode == OPCODE_WORDS_SET) {
-      return true;
-    }
-
-    return opcode == OPCODE_BYTES_SET;
-  }
-
-  /// Checks owned-storage instruction operands against live typed locals.
-  public long storageOperandsValid(
-    borrow byteview artifact,
-    long cursor,
-    long opcode,
-    long localCount,
-    long activeTypes
-  ) {
-    if (opcode < OPCODE_OWNED_MOVE) {
-      return -1;
-    }
-
-    if (OPCODE_REGION_BORROW < opcode) {
-      return -1;
-    }
-
-    long first = readUnsigned(artifact, cursor + 8, 8);
-    if (opcode == OPCODE_OWNED_MOVE) {
-      long source = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (source < localCount) {
-          long typeCode = localType(artifact, activeTypes, first);
-          if (ownedType(typeCode)) {
-            if (typeCode == localType(artifact, activeTypes, source)) {
-              return 1;
-            }
-          }
-        }
+      if (first == TYPE_BYTES) {
+        return ownerOrLoan(second, TYPE_REGION);
       }
 
-      return 0;
+      return false;
     }
 
-    if (opcode == OPCODE_REGION_NEW) {
-      long maxBytes = readUnsigned(artifact, cursor + 16, 8);
-      long maxObjects = readUnsigned(artifact, cursor + 24, 8);
-      if (first < localCount) {
-        if (localHasType(artifact, activeTypes, first, TYPE_REGION)) {
-          if (maxBytes < INTERPRETER_STORAGE_WORDS * 8 + 1) {
-            if (maxObjects < INTERPRETER_STORAGE_COUNT + 1) {
-              if (0 < maxBytes) {
-                if (0 < maxObjects) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
+    if (opcode == OPCODE_MAP_ALLOC) {
+      if (first == TYPE_LONG_MAP) {
+        return ownerOrLoan(second, TYPE_REGION);
       }
 
-      return 0;
+      return false;
     }
 
-    if (allocationOpcode(opcode)) {
-      long region = readUnsigned(artifact, cursor + 16, 8);
-      long length = readUnsigned(artifact, cursor + 24, 8);
-      long allocationType = TYPE_WORDS;
-      if (opcode == OPCODE_BYTES_ALLOC) {
-        allocationType = TYPE_BYTES;
+    if (second == TYPE_SIGNED) {
+      if (opcode == OPCODE_WORDS_SET) {
+        return ownerOrLoan(first, TYPE_WORDS);
       }
 
-      if (opcode == OPCODE_MAP_ALLOC) {
-        allocationType = TYPE_LONG_MAP;
-      }
-
-      if (first < localCount) {
-        if (region < localCount) {
-          if (length < localCount) {
-            if (localHasType(artifact, activeTypes, first, allocationType)) {
-              if (
-                ownerOrBorrow(localType(artifact, activeTypes, region), TYPE_REGION)
-              ) {
-                if (localHasType(artifact, activeTypes, length, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (getOpcode(opcode)) {
-      long getBuffer = readUnsigned(artifact, cursor + 16, 8);
-      long getIndex = readUnsigned(artifact, cursor + 24, 8);
-      long getExpectedType = TYPE_WORDS;
-      if (opcode == OPCODE_BYTES_GET) {
-        getExpectedType = TYPE_BYTES;
-      }
-
-      if (first < localCount) {
-        if (getBuffer < localCount) {
-          if (getIndex < localCount) {
-            if (localHasType(artifact, activeTypes, first, TYPE_SIGNED)) {
-              long getBufferType = localType(artifact, activeTypes, getBuffer);
-              boolean readable = ownerOrBorrow(getBufferType, getExpectedType);
-              if (opcode == OPCODE_BYTES_GET) {
-                if (getBufferType == TYPE_BYTE_VIEW) {
-                  readable = true;
-                }
-              }
-
-              if (readable) {
-                if (localHasType(artifact, activeTypes, getIndex, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (setOpcode(opcode)) {
-      long setIndex = readUnsigned(artifact, cursor + 16, 8);
-      long setValue = readUnsigned(artifact, cursor + 24, 8);
-      long setExpectedType = TYPE_WORDS;
       if (opcode == OPCODE_BYTES_SET) {
-        setExpectedType = TYPE_BYTES;
+        return ownerOrLoan(first, TYPE_BYTES);
       }
 
-      if (first < localCount) {
-        if (setIndex < localCount) {
-          if (setValue < localCount) {
-            if (
-              ownerOrBorrow(localType(artifact, activeTypes, first), setExpectedType)
-            ) {
-              if (localHasType(artifact, activeTypes, setIndex, TYPE_SIGNED)) {
-                if (localHasType(artifact, activeTypes, setValue, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
+      if (opcode == OPCODE_MAP_PUT) {
+        return ownerOrLoan(first, TYPE_LONG_MAP);
       }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_BUFFER_DROP) {
-      if (first < localCount) {
-        long dropType = localType(artifact, activeTypes, first);
-        if (dropType == TYPE_WORDS) {
-          return 1;
-        }
-
-        if (dropType == TYPE_BYTES) {
-          return 1;
-        }
-
-        if (dropType == TYPE_LONG_MAP) {
-          return 1;
-        }
-
-        if (dropType == TYPE_UTF8) {
-          return 1;
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_BUFFER_LENGTH) {
-      long lengthBuffer = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (lengthBuffer < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_SIGNED)) {
-            long lengthType = localType(artifact, activeTypes, lengthBuffer);
-            if (lengthType == TYPE_WORDS) {
-              return 1;
-            }
-
-            if (lengthType == TYPE_BYTES) {
-              return 1;
-            }
-
-            if (lengthType == TYPE_WORDS_BORROW) {
-              return 1;
-            }
-
-            if (lengthType == TYPE_BYTES_BORROW) {
-              return 1;
-            }
-
-            if (lengthType == TYPE_UTF8) {
-              return 1;
-            }
-
-            if (lengthType == TYPE_UTF8_BORROW) {
-              return 1;
-            }
-
-            if (lengthType == TYPE_BYTE_VIEW) {
-              return 1;
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_UTF8_VALID) {
-      long utf8Buffer = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (utf8Buffer < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_BOOLEAN)) {
-            if (utf8SequenceType(localType(artifact, activeTypes, utf8Buffer))) {
-              return 1;
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_UTF8_COUNT) {
-      long countBuffer = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (countBuffer < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_SIGNED)) {
-            if (utf8SequenceType(localType(artifact, activeTypes, countBuffer))) {
-              return 1;
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_UTF8_SCALAR) {
-      long scalarBuffer = readUnsigned(artifact, cursor + 16, 8);
-      long scalarIndex = readUnsigned(artifact, cursor + 24, 8);
-      if (first < localCount) {
-        if (scalarBuffer < localCount) {
-          if (scalarIndex < localCount) {
-            if (localHasType(artifact, activeTypes, first, TYPE_SIGNED)) {
-              if (utf8SequenceType(localType(artifact, activeTypes, scalarBuffer))) {
-                if (localHasType(artifact, activeTypes, scalarIndex, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_UTF8_WIDTH) {
-      long widthBuffer = readUnsigned(artifact, cursor + 16, 8);
-      long widthIndex = readUnsigned(artifact, cursor + 24, 8);
-      if (first < localCount) {
-        if (widthBuffer < localCount) {
-          if (widthIndex < localCount) {
-            if (localHasType(artifact, activeTypes, first, TYPE_SIGNED)) {
-              if (utf8SequenceType(localType(artifact, activeTypes, widthBuffer))) {
-                if (localHasType(artifact, activeTypes, widthIndex, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_MAP_PUT) {
-      long mapKey = readUnsigned(artifact, cursor + 16, 8);
-      long mapValue = readUnsigned(artifact, cursor + 24, 8);
-      if (first < localCount) {
-        if (mapKey < localCount) {
-          if (mapValue < localCount) {
-            if (
-              ownerOrBorrow(localType(artifact, activeTypes, first), TYPE_LONG_MAP)
-            ) {
-              if (localHasType(artifact, activeTypes, mapKey, TYPE_SIGNED)) {
-                if (localHasType(artifact, activeTypes, mapValue, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return 0;
-    }
-
-    if (opcode == OPCODE_MAP_GET) {
-      long getMap = readUnsigned(artifact, cursor + 16, 8);
-      long getMapKey = readUnsigned(artifact, cursor + 24, 8);
-      if (first < localCount) {
-        if (getMap < localCount) {
-          if (getMapKey < localCount) {
-            if (localHasType(artifact, activeTypes, first, TYPE_SIGNED)) {
-              if (
-                ownerOrBorrow(localType(artifact, activeTypes, getMap), TYPE_LONG_MAP)
-              ) {
-                if (localHasType(artifact, activeTypes, getMapKey, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      return 0;
     }
 
     if (opcode == OPCODE_MAP_HAS) {
-      long hasMap = readUnsigned(artifact, cursor + 16, 8);
-      long hasMapKey = readUnsigned(artifact, cursor + 24, 8);
-      if (first < localCount) {
-        if (hasMap < localCount) {
-          if (hasMapKey < localCount) {
-            if (localHasType(artifact, activeTypes, first, TYPE_BOOLEAN)) {
-              if (
-                ownerOrBorrow(localType(artifact, activeTypes, hasMap), TYPE_LONG_MAP)
-              ) {
-                if (localHasType(artifact, activeTypes, hasMapKey, TYPE_SIGNED)) {
-                  return 1;
-                }
-              }
-            }
-          }
-        }
+      if (first == TYPE_BOOLEAN) {
+        return ownerOrLoan(second, TYPE_LONG_MAP);
       }
 
-      return 0;
+      return false;
     }
 
-    if (opcode == OPCODE_UTF8_FREEZE) {
-      long freezeSource = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (freezeSource < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_UTF8)) {
-            if (localHasType(artifact, activeTypes, freezeSource, TYPE_BYTES)) {
-              return 1;
-            }
-          }
-        }
-      }
-
-      return 0;
+    if (first != TYPE_SIGNED) {
+      return false;
     }
 
-    if (opcode == OPCODE_UTF8_BORROW) {
-      long borrowSource = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (borrowSource < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_UTF8_BORROW)) {
-            long borrowSourceType = localType(artifact, activeTypes, borrowSource);
-            if (borrowSourceType == TYPE_UTF8) {
-              return 1;
-            }
-
-            if (borrowSourceType == TYPE_UTF8_BORROW) {
-              return 1;
-            }
-          }
-        }
-      }
-
-      return 0;
+    if (opcode == OPCODE_MAP_GET) {
+      return ownerOrLoan(second, TYPE_LONG_MAP);
     }
 
-    if (opcode == OPCODE_MAP_BORROW) {
-      long mapBorrowSource = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (mapBorrowSource < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_LONG_MAP_BORROW)) {
-            if (
-              ownerOrBorrow(localType(artifact, activeTypes, mapBorrowSource), TYPE_LONG_MAP)
-            ) {
-              return 1;
-            }
-          }
-        }
-      }
-
-      return 0;
+    if (opcode == OPCODE_WORDS_GET) {
+      return ownerOrLoan(second, TYPE_WORDS);
     }
 
-    if (opcode == OPCODE_BUFFER_BORROW) {
-      long bufferBorrowSource = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (bufferBorrowSource < localCount) {
-          long bufferBorrowDestinationType = localType(artifact, activeTypes, first);
-          long bufferBorrowSourceType = localType(artifact, activeTypes, bufferBorrowSource);
-          if (bufferBorrowDestinationType == TYPE_WORDS_BORROW) {
-            if (ownerOrBorrow(bufferBorrowSourceType, TYPE_WORDS)) {
-              return 1;
-            }
-          }
-
-          if (bufferBorrowDestinationType == TYPE_BYTES_BORROW) {
-            if (ownerOrBorrow(bufferBorrowSourceType, TYPE_BYTES)) {
-              return 1;
-            }
-          }
-
-          if (bufferBorrowDestinationType == TYPE_BYTE_VIEW) {
-            if (ownerOrBorrow(bufferBorrowSourceType, TYPE_BYTES)) {
-              return 1;
-            }
-
-            if (bufferBorrowSourceType == TYPE_BYTE_VIEW) {
-              return 1;
-            }
-          }
-        }
+    if (opcode == OPCODE_BYTES_GET) {
+      if (second == TYPE_BYTE_VIEW) {
+        return true;
       }
 
-      return 0;
+      return ownerOrLoan(second, TYPE_BYTES);
     }
 
-    if (opcode == OPCODE_REGION_BORROW) {
-      long regionBorrowSource = readUnsigned(artifact, cursor + 16, 8);
-      if (first < localCount) {
-        if (regionBorrowSource < localCount) {
-          if (localHasType(artifact, activeTypes, first, TYPE_REGION_BORROW)) {
-            if (
-              ownerOrBorrow(localType(artifact, activeTypes, regionBorrowSource), TYPE_REGION)
-            ) {
-              return 1;
-            }
-          }
-        }
+    if (opcode == OPCODE_UTF8_SCALAR) {
+      return textSequence(second);
+    }
+
+    if (opcode == OPCODE_UTF8_WIDTH) {
+      return textSequence(second);
+    }
+
+    return false;
+  }
+
+  /// The instruction reader has checked arity and byte extent. Only
+  /// REGION_NEW carries immediates in place of the second and third locals.
+  public boolean storageOperandsValid(
+    borrow byteview artifact,
+    long cursor,
+    long opcode,
+    long arity,
+    long count,
+    long types,
+    boolean linked
+  ) {
+    long first = operandType(artifact, types, count, cursor + 8);
+    if (opcode == OPCODE_REGION_NEW) {
+      if (first != TYPE_REGION) {
+        return false;
       }
 
-      return 0;
+      return regionValid(artifact, cursor, linked);
     }
 
     if (opcode == OPCODE_REGION_DROP) {
-      if (first < localCount) {
-        if (localHasType(artifact, activeTypes, first, TYPE_REGION)) {
-          return 1;
-        }
-      }
-
-      return 0;
+      return first == TYPE_REGION;
     }
 
-    return -1;
+    if (opcode == OPCODE_BUFFER_DROP) {
+      if (first == TYPE_REGION) {
+        return false;
+      }
+
+      return ownedType(first);
+    }
+
+    long second = operandType(artifact, types, count, cursor + 16);
+    if (arity == 2) {
+      return pairValid(opcode, first, second);
+    }
+
+    if (arity == 3) {
+      if (operandType(artifact, types, count, cursor + 24) == TYPE_SIGNED) {
+        return indexedValid(opcode, first, second);
+      }
+    }
+
+    return false;
   }
 }

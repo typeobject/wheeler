@@ -8,6 +8,7 @@ import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeException;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
+import com.typeobject.wheeler.core.bytecode.Opcode;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.proof.ProofRule;
 import com.typeobject.wheeler.core.vm.BufferKind;
@@ -19,11 +20,131 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /** Complete-buffer evidence for semantic verification before container publication. */
 final class NativeCompilerCanonicalPublicationExampleTest {
   private static final int CAPACITY = 8192;
+
+  @Test
+  void publishesForwardCallsPastTheInterpreterTableAndChecksTheFinalDescriptor() throws Exception {
+    StringBuilder members = new StringBuilder("entry void main() { assert(last(7) == 7); } ");
+    for (int index = 0; index < 23; index++) {
+      members.append("void helper").append(index).append("() {} ");
+    }
+
+    members.append("long last(long value) { return value; }");
+    byte[] artifact = new WheelerCompiler().compileToBytecode(
+        "classical class Forward { " + members + " }");
+    Program reference = new BytecodeReader().read(artifact);
+    assertEquals(25, reference.functions().size());
+    VirtualMachine machine = machine(artifact, CAPACITY, "");
+    MachineSnapshot before = machine.snapshot();
+    machine.run();
+    assertArrayEquals(artifact, machine.hostOutput());
+    new VirtualMachine(new BytecodeReader().read(machine.hostOutput())).run();
+    rewind(machine, before);
+
+    // The first call reads the final function's signature. A bad type
+    // offset must fail before the verifier follows that reference.
+    int last = sectionStart(artifact, 4) + Integer.BYTES + 24 * 40;
+    for (int field : new int[] {12, 28, 32, 36}) {
+      byte[] invalid = artifact.clone();
+      words(invalid).putInt(last + field, Integer.MAX_VALUE);
+      assertThrows(BytecodeException.class, () -> new BytecodeReader().read(invalid));
+      reject(invalid, CAPACITY, "", false);
+    }
+  }
+
+  @Test
+  void checksRecursiveReferencesAndLateNominalIdsBeforePublication() throws Exception {
+    StringBuilder source = new StringBuilder("module example.recursive; classical class Recursive { ");
+    for (int index = 0; index < 32; index++) {
+      source.append("record Row").append(index).append("(long value) {} ");
+    }
+
+    source.append("""
+          record Link(Chain next) {}
+          variant Chain {
+            case End();
+            case Next(Link link);
+          }
+          entry void main() {
+            Chain end = new Chain.End();
+            Link link = new Link(end);
+            Chain next = new Chain.Next(link);
+            match (next) {
+              case Chain.End() { assert(false); }
+              case Chain.Next(Link value) { assert(true); }
+            }
+          }
+        }
+        """);
+    Program reference = new WheelerCompiler().compileModuleFiles(
+        Map.of("Recursive.w", source.toString()), "example.recursive");
+    byte[] artifact = new BytecodeWriter().write(reference);
+    assertEquals(33, reference.recordTypes().size());
+    VirtualMachine machine = machine(artifact, CAPACITY, "");
+    machine.run();
+    assertArrayEquals(artifact, machine.hostOutput());
+    new VirtualMachine(new BytecodeReader().read(machine.hostOutput())).run();
+
+    int finalRecord = sectionStart(artifact, 2) + 8 + 32 * 20;
+    int constructor = instruction(artifact, Opcode.RECORD_NEW);
+    for (int offset : new int[] {finalRecord + 16, constructor + 16, constructor + 24}) {
+      byte[] invalid = artifact.clone();
+      words(invalid).putInt(offset, Integer.MAX_VALUE);
+      assertThrows(BytecodeException.class, () -> new BytecodeReader().read(invalid));
+      reject(invalid, CAPACITY, "", false);
+    }
+  }
+
+  @Test
+  void publishesAHostOutputEntryWithARegionAndRejectsBadOperands() throws Exception {
+    byte[] artifact = new WheelerCompiler().compileToBytecode("""
+        classical class Binary {
+          entry void main(borrow byteview source, borrow mut bytes output) {
+            region arena = new region(32768, 32);
+            bytes copy = allocateBytes(arena, 1);
+            setByte(copy, 0, source[0]);
+            setByte(output, 0, copy[0]);
+            setOutputLength(output, 1);
+            drop(copy);
+            drop(arena);
+          }
+        }
+        """);
+    VirtualMachine publisher = machine(artifact, CAPACITY, "");
+    publisher.run();
+    assertArrayEquals(artifact, publisher.hostOutput());
+    Program linked = new BytecodeReader().read(publisher.hostOutput());
+    VirtualMachine execution = VirtualMachine.withBinaryInput(linked, new byte[] {-1}, 4);
+    execution.run();
+    assertArrayEquals(new byte[] {-1}, execution.hostOutput());
+
+    int region = instruction(artifact, Opcode.REGION_NEW);
+    int publish = instruction(artifact, Opcode.OUTPUT_LENGTH);
+    int store = instruction(artifact, Opcode.BYTES_SET);
+    for (int offset : new int[] {region + 16, region + 24, publish + 8, publish + 16, store + 8}) {
+      byte[] invalid = artifact.clone();
+      words(invalid).putLong(offset, 0);
+      assertThrows(BytecodeException.class, () -> new BytecodeReader().read(invalid));
+      reject(invalid, CAPACITY, "", false);
+    }
+  }
+
+  private static int instruction(byte[] artifact, Opcode opcode) {
+    int start = sectionStart(artifact, 5);
+    int length = Math.toIntExact(words(artifact).getLong(40 + 5 * 32 + 16));
+    for (int cursor = start; cursor < start + length; cursor += words(artifact).getInt(cursor + 4)) {
+      if (Short.toUnsignedInt(words(artifact).getShort(cursor)) == opcode.code()) {
+        return cursor;
+      }
+    }
+
+    throw new AssertionError("missing instruction " + opcode);
+  }
 
   @Test
   void rejectsInvalidCodeWithoutPublishingAnyContainerByte() throws Exception {

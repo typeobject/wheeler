@@ -220,6 +220,10 @@ classical class InstructionForms {
       return 2;
     }
 
+    if (opcode == OPCODE_OUTPUT_LENGTH) {
+      return 2;
+    }
+
     return -1;
   }
 

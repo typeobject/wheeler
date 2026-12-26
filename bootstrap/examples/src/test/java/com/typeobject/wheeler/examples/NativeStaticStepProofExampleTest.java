@@ -59,6 +59,31 @@ final class NativeStaticStepProofExampleTest {
   }
 
   @Test
+  void countsOutputPublicationAsOneStepInBothVerifiers() throws Exception {
+    byte[] artifact = new WheelerCompiler().compileToBytecode("""
+        classical class Publish {
+          entry void main(borrow mut bytes output) {
+            setOutputLength(output, 0);
+          }
+
+          theorem Limit proves steps(main, 8);
+        }
+        """);
+    var body = new BytecodeReader().read(artifact).functions().getFirst().forward();
+    assertEquals(1, body.stream().filter(i -> i.opcode() == Opcode.OUTPUT_LENGTH).count());
+
+    // The final halt and the host publication each take one transition.
+    byte[] exact = bound(artifact, body.size());
+    new BytecodeReader().read(exact);
+    var linked = verifier("verifyLinkedArtifact");
+    check(linked, exact, 1);
+    reject(linked, bound(artifact, body.size() - 1));
+
+    // The interpreter has no host output capability.
+    check(verifier(), exact, 0);
+  }
+
+  @Test
   void checksExactFirstExcessSignedAndMalformedCertificateBounds() throws Exception {
     byte[] valid = StaticStepProofArtifacts.artifact(Opcode.UNCALL);
     Program verifier = verifier();
@@ -108,6 +133,10 @@ final class NativeStaticStepProofExampleTest {
   }
 
   private static Program verifier() throws Exception {
+    return verifier("verifyArtifact");
+  }
+
+  private static Program verifier(String function) throws Exception {
     var modules = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.verifier"));
     CoreSources.addBinaryClosure(modules);
     modules.put("StaticStepVerifier.w", """
@@ -116,10 +145,10 @@ final class NativeStaticStepProofExampleTest {
         classical class StaticStepVerifier {
           state long verification = 0;
           entry void main(borrow byteview artifact) {
-            verification = verifyArtifact(artifact, bufferLength(artifact));
+            verification = %s(artifact, bufferLength(artifact));
           }
         }
-        """);
+        """.formatted(function));
     return new WheelerCompiler().compileModuleFiles(modules, "example.static_step_verifier");
   }
 }

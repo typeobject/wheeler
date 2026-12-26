@@ -9,19 +9,67 @@ import wheeler.compiler.closure.linked_function_section;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.closure.linked_proof_section;
 import wheeler.compiler.closure.linked_string_section;
+import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.verifier;
 
 classical class CanonicalProductEmitter {
-  private const long MAX_CODE_BYTES = 4194304;
-
   /// Reports the unaligned section archive extent and canonical section count.
   public record CanonicalProductSections(long length, long sectionCount) {}
 
-  /// Emits final semantic sections without publishing the container output.
-  ///
-  /// The root manifest is a closed product, not an artifact view. The caller may release
-  /// source artifacts once their remaining string, type, and instruction ranges are copied.
-  /// After this call it publishes only the section archive and directory.
+  // All sections except proofs use consecutive type IDs. Keep their
+  // unaligned archive coordinates separate from the final file layout.
+  private CanonicalProductSections directory(
+    borrow mut words types,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long strings,
+    long aggregates,
+    long variants,
+    long functions,
+    long code,
+    long proofs
+  ) {
+    set(lengths, 0, 24);
+    set(lengths, 1, strings);
+    set(lengths, 2, aggregates);
+    set(lengths, 3, variants);
+    set(lengths, 4, functions);
+    set(lengths, 5, code);
+
+    long count = 6;
+    if (0 < proofs) {
+      set(lengths, 6, proofs);
+      count = 7;
+    }
+
+    long index = 0;
+    long cursor = 0;
+    while (index < count) limit 7 {
+      long kind = index + 1;
+      if (index == 6) {
+        kind = 10;
+      }
+
+      set(types, index, kind);
+      set(starts, index, cursor);
+      cursor += lengths[index];
+      index += 1;
+    }
+
+    return new CanonicalProductSections(cursor, count);
+  }
+
+  private void copyCode(borrow byteview code, long length, borrow mut bytes archive, long start) {
+    assert(length < bufferLength(archive) - start + 1);
+    long index = 0;
+    while (index < length) limit MAX_LINKED_CODE_BYTES {
+      setByte(archive, start + index, code[index]);
+      index += 1;
+    }
+  }
+
+  /// Writes final sections into a private archive. The caller can release
+  /// the source artifacts after copying their last string, type, and code ranges.
   public CanonicalProductSections emitCanonicalProductSections(
     ModuleManifestProduct rootManifest,
     long rootModule,
@@ -60,13 +108,11 @@ classical class CanonicalProductEmitter {
     borrow mut bytes sectionArchive
   ) {
     assert(-1 < linkedCodeBytes);
-    assert(linkedCodeBytes < MAX_CODE_BYTES + 1);
+    assert(linkedCodeBytes < MAX_LINKED_CODE_BYTES + 1);
     assert(linkedCodeBytes < bufferLength(linkedCode) + 1);
     assert(23 < bufferLength(sectionArchive));
 
     long cursor = 24;
-    set(sectionTypes, 1, 2);
-    set(sectionStarts, 1, cursor);
     long stringBytes = emitLinkedStringSectionAt(
       stringArchive,
       stringArchiveBytes,
@@ -77,8 +123,8 @@ classical class CanonicalProductEmitter {
       sectionArchive,
       cursor
     );
-    set(sectionLengths, 1, stringBytes);
     cursor += stringBytes;
+
     resolveLinkedFunctionNameIds(
       functionCount,
       closureStringCount,
@@ -87,8 +133,6 @@ classical class CanonicalProductEmitter {
       finalFunctionNameIds
     );
 
-    set(sectionTypes, 0, 1);
-    set(sectionStarts, 0, 0);
     long manifestBytes = emitLinkedManifestSection(
       rootManifest,
       rootModule,
@@ -101,10 +145,8 @@ classical class CanonicalProductEmitter {
       sectionArchive,
       /* outputStart= */ 0
     );
-    set(sectionLengths, 0, manifestBytes);
+    assert(manifestBytes == 24);
 
-    set(sectionTypes, 2, 3);
-    set(sectionStarts, 2, cursor);
     long typeBytes = emitLinkedTypeSection(
       globalCount,
       globalRows,
@@ -118,11 +160,8 @@ classical class CanonicalProductEmitter {
       sectionArchive,
       cursor
     );
-    set(sectionLengths, 2, typeBytes);
     cursor += typeBytes;
 
-    set(sectionTypes, 3, 4);
-    set(sectionStarts, 3, cursor);
     long variantBytes = emitLinkedVariantSection(
       aggregateCount,
       caseCount,
@@ -136,11 +175,8 @@ classical class CanonicalProductEmitter {
       sectionArchive,
       cursor
     );
-    set(sectionLengths, 3, variantBytes);
     cursor += variantBytes;
 
-    set(sectionTypes, 4, 5);
-    set(sectionStarts, 4, cursor);
     long functionBytes = emitLinkedFunctionSectionAt(
       functionCount,
       closureFunctionRows,
@@ -152,26 +188,14 @@ classical class CanonicalProductEmitter {
       sectionArchive,
       cursor
     );
-    set(sectionLengths, 4, functionBytes);
     cursor += functionBytes;
 
-    set(sectionTypes, 5, 6);
-    set(sectionStarts, 5, cursor);
-    assert(linkedCodeBytes < bufferLength(sectionArchive) - cursor + 1);
-    long codeByte = 0;
-    while (codeByte < linkedCodeBytes) limit MAX_CODE_BYTES {
-      setByte(sectionArchive, cursor + codeByte, linkedCode[codeByte]);
-      codeByte += 1;
-    }
-
-    set(sectionLengths, 5, linkedCodeBytes);
+    copyCode(linkedCode, linkedCodeBytes, sectionArchive, cursor);
     cursor += linkedCodeBytes;
 
-    long sectionCount = 6;
+    long proofBytes = 0;
     if (0 < proofCount) {
-      set(sectionTypes, 6, 10);
-      set(sectionStarts, 6, cursor);
-      long proofBytes = emitLinkedProofSection(
+      proofBytes = emitLinkedProofSection(
         proofCount,
         functionCount,
         closureStringCount,
@@ -180,12 +204,45 @@ classical class CanonicalProductEmitter {
         sectionArchive,
         cursor
       );
-      set(sectionLengths, 6, proofBytes);
-      cursor += proofBytes;
-      sectionCount = 7;
     }
 
-    return new CanonicalProductSections(cursor, sectionCount);
+    return directory(
+      sectionTypes,
+      sectionStarts,
+      sectionLengths,
+      stringBytes,
+      typeBytes,
+      variantBytes,
+      functionBytes,
+      linkedCodeBytes,
+      proofBytes
+    );
+  }
+
+  /// Both publication paths verify the same private bytes. The identity
+  /// publisher hashes these bytes before changing either caller buffer.
+  public bytes stageCanonicalProduct(
+    borrow byteview sectionArchive,
+    CanonicalProductSections sections,
+    borrow mut words sectionTypes,
+    borrow mut words sectionStarts,
+    borrow mut words sectionLengths,
+    borrow mut region staging,
+    long length
+  ) {
+    bytes artifact = allocateBytes(staging, length);
+    long emitted = emitCanonicalContainer(
+      sectionArchive,
+      sections.length,
+      sections.sectionCount,
+      sectionTypes,
+      sectionStarts,
+      sectionLengths,
+      artifact
+    );
+    assert(emitted == length);
+    assert(verifyLinkedArtifact(artifact, length) == 1);
+    return artifact;
   }
 
   /// Assembles and semantically verifies private bytes before changing caller output.
@@ -206,19 +263,18 @@ classical class CanonicalProductEmitter {
       sectionLengths
     );
     assert(artifactBytes < bufferLength(output) + 1);
+
     region staging = new region(/* bytes= */ CANONICAL_CONTAINER_BYTE_LIMIT, /* allocations= */ 1);
-    bytes stagedArtifact = allocateBytes(staging, artifactBytes);
-    long emittedBytes = emitCanonicalContainer(
+    bytes stagedArtifact = stageCanonicalProduct(
       sectionArchive,
-      sections.length,
-      sections.sectionCount,
+      sections,
       sectionTypes,
       sectionStarts,
       sectionLengths,
-      stagedArtifact
+      staging,
+      artifactBytes
     );
-    assert(emittedBytes == artifactBytes);
-    assert(verifyArtifact(stagedArtifact, artifactBytes) == 1);
+
     long outputByte = 0;
     while (outputByte < artifactBytes) limit CANONICAL_CONTAINER_BYTE_LIMIT {
       setByte(output, outputByte, stagedArtifact[outputByte]);

@@ -255,10 +255,10 @@ classical class StaticStepOpcodes {
       return true;
     }
 
-    return false;
+    return opcode == OPCODE_OUTPUT_LENGTH;
   }
 
-  /// Reports explicit native instruction membership, not artifact or operand validity.
+  /// Reports whether one instruction can appear in a straight-line step proof.
   ///
   /// - Bounds: Unknown identities reject, including gaps between assigned opcodes.
   public boolean staticStepOpcodeAllowed(long opcode) {

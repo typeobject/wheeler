@@ -20,12 +20,12 @@ final class NativeStaticStepPolicyExampleTest {
   void checksEveryRegisteredOpcodeNumericGapsAndSignedExtremesAndRewinds() throws Exception {
     var rejected = EnumSet.of(Opcode.CALL, Opcode.UNCALL, Opcode.CALL_VALUE, Opcode.CALL_VOID,
         Opcode.CALL_RESULT_SLOT, Opcode.UNCALL_RESULT_SLOT, Opcode.JUMP, Opcode.JUMP_IF_ZERO,
-        Opcode.NOP, Opcode.SWAP, Opcode.SET_LOGGED, Opcode.CHECKPOINT, Opcode.COMMIT,
-        Opcode.OUTPUT_LENGTH);
+        Opcode.NOP, Opcode.SWAP, Opcode.SET_LOGGED, Opcode.CHECKPOINT, Opcode.COMMIT);
     var accepted = EnumSet.allOf(Opcode.class);
     accepted.removeAll(rejected);
     var codes = accepted.stream().map(opcode -> (long) opcode.code()).collect(Collectors.toSet());
-    assertEquals(61, codes.size());
+    assertEquals(62, codes.size());
+
     var candidates = new TreeSet<Long>(List.of(Long.MIN_VALUE, -1L, 65535L, 65536L, Long.MAX_VALUE));
     for (Opcode opcode : Opcode.values()) {
       candidates.add((long) opcode.code() - 1);

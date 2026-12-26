@@ -33,6 +33,27 @@ final class NativeEntryVerificationExampleTest {
   private static final int PARAMETER_FIELD = 7 * Integer.BYTES;
 
   @Test
+  void keepsTheInterpreterTableLimitAndRejectsMalformedForwardReferences() throws Exception {
+    Program verifier = verifier();
+    StringBuilder members = new StringBuilder("entry void main() { long n = last(7); } ");
+    for (int index = 0; index < 22; index++) {
+      members.append("void helper").append(index).append("() {} ");
+    }
+
+    members.append("long last(long n) { return n; }");
+    byte[] artifact = compile(members.toString());
+    assertEquals(24, new BytecodeReader().read(artifact).functions().size());
+    verify(verifier, artifact, true);
+    int finalDescriptor = section(artifact, FUNCTION_SECTION) + Integer.BYTES + 23 * DESCRIPTOR_BYTES;
+    view(artifact).putInt(finalDescriptor + 9 * Integer.BYTES, Integer.MAX_VALUE);
+    rejected(verifier, artifact);
+
+    byte[] tooMany = compile(members + " void extra() {}");
+    assertEquals(25, new BytecodeReader().read(tooMany).functions().size());
+    verify(verifier, tooMany, false);
+  }
+
+  @Test
   void verifiesCallsAndInverseCallsToTheFinalHelper() throws Exception {
     Program verifier = verifier();
     var covered = EnumSet.noneOf(Opcode.class);

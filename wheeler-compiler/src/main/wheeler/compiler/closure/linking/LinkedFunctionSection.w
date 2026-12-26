@@ -2,12 +2,11 @@
 
 module wheeler.compiler.closure.linked_function_section;
 
+import wheeler.compiler.compiler_program_limits;
+
 classical class LinkedFunctionSection {
   private const long CLOSURE_FUNCTION_ROWS = 49152;
   private const long FUNCTION_SECTION_BYTES = 4358152;
-  private const long MAX_CLOSURE_FUNCTIONS = 4096;
-  private const long MAX_CLOSURE_LOCAL_TYPES = 1048576;
-  private const long MAX_LINKED_CODE_BYTES = 4194304;
 
   private void writeUnsigned(long value, long width, borrow mut bytes output, long cursor) {
     assert(-1 < value);

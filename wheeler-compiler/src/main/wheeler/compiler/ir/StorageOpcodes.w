@@ -69,4 +69,6 @@ classical class StorageOpcodes {
   public const long OPCODE_BUFFER_BORROW = 0x0556;
   /// Names the compile-time `OPCODE_REGION_BORROW` value owned by this module.
   public const long OPCODE_REGION_BORROW = 0x0557;
+  /// Commits a length for the entry's borrowed host output.
+  public const long OPCODE_OUTPUT_LENGTH = 0x0558;
 }

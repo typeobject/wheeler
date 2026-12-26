@@ -24,6 +24,17 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsLinkedVerificationWithinTheScannerAndFrameLimits() throws Exception {
+    String verifier = "compiler/verification/";
+    checkFrames(verifier + "FunctionVerifier.w", verifier + "Verifier.w",
+        verifier + "InstructionVerifier.w", verifier + "AggregateVerifier.w",
+        verifier + "StorageVerifier.w", verifier + "StaticStepOpcodes.w",
+        verifier + "ProofVerifier.w", verifier + "ResultSlotVerifier.w",
+        "compiler/closure/emission/CanonicalProductEmitter.w",
+        "compiler/closure/linking/publication/AtomicLinkedContainer.w");
+  }
+
+  @Test
   void keepsTheBootstrapCoreWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames("compiler/Core.w");
   }

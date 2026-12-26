@@ -4,10 +4,10 @@ module wheeler.compiler.closure.source_call_relocation_link_products;
 
 import wheeler.compiler.closure.callable_function_rows;
 import wheeler.compiler.closure.imported_callable_stubs;
+import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.opcodes;
 
 classical class SourceCallRelocationLinkProducts {
-  private const long MAX_CLOSURE_INSTRUCTIONS = 131072;
   private const long MAX_RELOCATIONS = 256;
 
   /// Reports the retained local prefix and every resolved source relocation.
