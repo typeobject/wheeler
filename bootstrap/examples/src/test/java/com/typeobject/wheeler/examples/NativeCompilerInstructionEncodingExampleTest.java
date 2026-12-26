@@ -42,6 +42,25 @@ final class NativeCompilerInstructionEncodingExampleTest {
   }
 
   @Test
+  void checksTheFifthIndexAndTheWholeVariantWindowBeforeWriting() throws Exception {
+    var machine = writer("""
+        setByte(output, 0, 71);
+        assert(writeQuinary(output, 0, OPCODE_VARIANT_NEW, 0, 1, 2, 3, -1) == -1);
+        assert(writeQuinary(output, 0, OPCODE_SLICE_NEW, 0, 1, 2, -1, 4) == -1);
+        assert(writeQuinary(output, 0, OPCODE_RECORD_NEW, 0, 1, 2, 3, 4) == -1);
+        assert(writeQuinary(output, 2, OPCODE_VARIANT_NEW, 0, 1, 2, 3, 4) == -1);
+        long end = writeQuinary(output, 1, OPCODE_VARIANT_NEW, 0, 1, 2, 3, 4);
+        setOutputLength(output, end);
+        """, 49);
+    machine.run();
+
+    ByteBuffer expected = ByteBuffer.allocate(49).order(ByteOrder.LITTLE_ENDIAN);
+    expected.put((byte) 71);
+    instruction(expected, Opcode.VARIANT_NEW, 0, 1, 2, 3, 4);
+    assertArrayEquals(expected.array(), machine.hostOutput());
+  }
+
+  @Test
   void rejectsBadFormsIndicesAndWindowsBeforeWritingTheHeader() throws Exception {
     // The last call needs one byte more than the space after the sentinel.
     var machine = writer("""
@@ -79,6 +98,7 @@ final class NativeCompilerInstructionEncodingExampleTest {
         module example.instruction_window;
         import wheeler.compiler.instruction_encoding;
         import wheeler.compiler.opcodes;
+        import wheeler.compiler.storage_opcodes;
         classical class InstructionWindow {
           entry void main(borrow mut bytes output) {
             %s

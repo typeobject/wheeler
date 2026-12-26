@@ -164,4 +164,42 @@ classical class InstructionEncoding {
 
     return writeUnsignedLittleEndian(output, cursor, fourth, U64);
   }
+
+  /// The five-operand forms construct a variant or a slice. All operands
+  /// are indices or extents, so a negative last operand rejects the whole row.
+  public long writeQuinary(
+    borrow mut bytes output,
+    long cursor,
+    long opcode,
+    long first,
+    long second,
+    long third,
+    long fourth,
+    long fifth
+  ) {
+    if (indices(first, second, third) == false) {
+      return -1;
+    }
+
+    if (fourth < 0) {
+      return -1;
+    }
+
+    if (fifth < 0) {
+      return -1;
+    }
+
+    if (
+      fits(bufferLength(output), cursor, opcode, INSTRUCTION_FORM_QUINARY) == false
+    ) {
+      return -1;
+    }
+
+    cursor = writeInstructionHeader(output, cursor, opcode, INSTRUCTION_FORM_QUINARY);
+    cursor = writeUnsignedLittleEndian(output, cursor, first, U64);
+    cursor = writeUnsignedLittleEndian(output, cursor, second, U64);
+    cursor = writeUnsignedLittleEndian(output, cursor, third, U64);
+    cursor = writeUnsignedLittleEndian(output, cursor, fourth, U64);
+    return writeUnsignedLittleEndian(output, cursor, fifth, U64);
+  }
 }

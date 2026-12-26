@@ -58,8 +58,8 @@ final class NativeCompilerArchiveClosureExampleTest {
     assertEquals(manifest.modules().size(), machine.global("rootGeneration"));
     assertAll(
         "physical declaration products",
-        () -> assertEquals(2_387, machine.global("symbolCount")),
-        () -> assertEquals(2_074, machine.global("callableCount")));
+        () -> assertEquals(2_367, machine.global("symbolCount")),
+        () -> assertEquals(2_091, machine.global("callableCount")));
     assertTrue(machine.global("callableParameterCount") > 1_000);
     assertTrue(machine.global("borrowedParameterCount") > 0);
     assertTrue(machine.global("mutableParameterCount") > 0);

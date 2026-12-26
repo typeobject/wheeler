@@ -75,22 +75,23 @@ final class NativeCompilerAggregateCodegenExampleTest {
         module example.aggregate_codegen;
 
         import wheeler.compiler.aggregate_codegen;
+        import wheeler.compiler.storage_opcodes;
 
         classical class AggregateCodegenExample {
           entry void main(borrow utf8 input, borrow mut bytes output) {
             long cursor = 0;
             if (%s) {
-              cursor = writeRecordConstruction(output, cursor, 3, 0, 2, -1);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_RECORD_NEW, 3, 0, 2, -1, 0);
             } else {
-              cursor = writeRecordConstruction(output, cursor, 3, 0, 2, 1);
-              cursor = writeRecordProjection(output, cursor, 6, 5, 0);
-              cursor = writeVariantConstruction(output, cursor, 3, 0, 1, 2, 1);
-              cursor = writeVariantCaseTest(output, cursor, 6, 5, 1);
-              cursor = writeVariantProjection(output, cursor, 6, 5, 1, 0);
-              cursor = writeArrayConstruction(output, cursor, 3, 0, 2, 1);
-              cursor = writeArrayProjection(output, cursor, 6, 5, 0);
-              cursor = writeSliceConstruction(output, cursor, 3, 0, 5, 1, 2);
-              cursor = writeSliceProjection(output, cursor, 6, 5, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_RECORD_NEW, 3, 0, 2, 1, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_RECORD_GET, 6, 5, 0, 0, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_VARIANT_NEW, 3, 0, 1, 2, 1);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_VARIANT_TAG_EQ, 6, 5, 1, 0, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_VARIANT_GET, 6, 5, 1, 0, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_ARRAY_NEW, 3, 0, 2, 1, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_ARRAY_GET, 6, 5, 0, 0, 0);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_SLICE_NEW, 3, 0, 5, 1, 2);
+              cursor = writeAggregateInstruction(output, cursor, OPCODE_SLICE_GET, 6, 5, 0, 0, 0);
               setOutputLength(output, cursor);
             }
           }

@@ -1,30 +1,12 @@
-//! Shares bounded aggregate declaration and type parsing rules.
+//! Shares scanner ranges and primitive type codes across nominal declarations and uses.
 
 module wheeler.compiler.closure.source_aggregate_syntax;
 
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
-import wheeler.compiler.source_words;
-import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
 
 classical class SourceAggregateSyntax {
-  private const long MAX_AGGREGATES = 64;
-  private const long MAX_CASES = 128;
-  private const long MAX_MEMBERS = 256;
-
-  /// Reports the next member row after one bounded parameter sequence.
-  public record ParsedMembers(long nextMember, boolean valid) {}
-
-  /// Describes one parsed fixed-array or slice spelling.
-  public record StructuralType(
-    long kind,
-    long element,
-    long length,
-    boolean applies,
-    boolean valid
-  ) {}
-
   /// Checks one scanner token for exact punctuation.
   public boolean punctuation(
     borrow utf8 source,
@@ -66,151 +48,85 @@ classical class SourceAggregateSyntax {
     return true;
   }
 
-  /// Finds one aggregate name in an existing source-local prefix.
-  public boolean duplicateAggregateName(
-    borrow utf8 source,
-    long nameStart,
-    long nameLength,
-    long aggregateCount,
-    borrow mut words aggregateRows
-  ) {
-    long aggregate = 0;
-    while (aggregate < aggregateCount) limit MAX_AGGREGATES {
-      if (
-        sameRange(
-          source,
-          nameStart,
-          nameLength,
-          aggregateRows[64 + aggregate],
-          aggregateRows[128 + aggregate]
-        )
-      ) {
-        return true;
-      }
-
-      aggregate += 1;
+  /// Constructor, variant constructor, field, index and slice are the five source forms.
+  public boolean aggregateOperationKind(long kind) {
+    if (kind < 1) {
+      return false;
     }
 
-    return false;
+    return kind < 6;
   }
 
-  /// Finds one case name in an existing variant case window.
-  public boolean duplicateCaseName(
-    borrow utf8 source,
-    long nameStart,
-    long nameLength,
-    long firstCase,
-    long caseCount,
-    borrow mut words caseRows
-  ) {
-    long nextCase = firstCase;
-    while (nextCase < firstCase + caseCount) limit MAX_CASES {
-      if (
-        sameRange(
-          source,
-          nameStart,
-          nameLength,
-          caseRows[128 + nextCase],
-          caseRows[256 + nextCase]
-        )
-      ) {
-        return true;
-      }
-
-      nextCase += 1;
+  /// Checks a local row window before any caller adds the two coordinates.
+  public boolean aggregateWindow(long first, long count, long end) {
+    if (first < 0) {
+      return false;
     }
 
-    return false;
+    if (count < 0) {
+      return false;
+    }
+
+    return count < end - first + 1;
   }
 
-  /// Parses one bounded record or variant-case member sequence.
-  public ParsedMembers parseMembers(
+  private boolean validName(long start, long length, long end) {
+    if (length < 1) {
+      return false;
+    }
+
+    if (256 < length) {
+      return false;
+    }
+
+    return aggregateWindow(start, length, end);
+  }
+
+  /// A lookup searches one declaration, case or field window. A missing
+  /// spelling returns -1. Duplicates and malformed name ranges return -2.
+  public long aggregateNameRow(
     borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long open,
-    long close,
-    long aggregateOwner,
-    long caseOwner,
-    long memberCount,
-    borrow mut words memberRows
+    long start,
+    long length,
+    borrow mut words rows,
+    long names,
+    long stride,
+    long first,
+    long count
   ) {
-    long firstMember = memberCount;
-    long segmentStart = open + 1;
-    long memberCursor = segmentStart;
-    boolean valid = true;
-    while (valid) limit MAX_COMPILER_TOKENS {
-      boolean delimiter = memberCursor == close;
-      if (delimiter == false) {
-        delimiter = punctuation(source, tokenKinds, tokenStarts, memberCursor, 44);
+    assert(0 < stride);
+    assert(stride < 257);
+    assert(aggregateWindow(names, stride * 2, bufferLength(rows)));
+    if (aggregateWindow(first, count, stride) == false) {
+      return -2;
+    }
+
+    long size = bufferLength(source);
+    if (validName(start, length, size) == false) {
+      return -2;
+    }
+
+    long found = -1;
+    long row = first;
+    while (row < first + count) limit 256 {
+      long candidate = rows[names + row];
+      long width = rows[names + stride + row];
+      if (validName(candidate, width, size) == false) {
+        return -2;
       }
 
-      if (delimiter) {
-        if (segmentStart < memberCursor) {
-          if (MAX_MEMBERS < memberCount + 1) {
-            valid = false;
-          } else {
-            long memberNameToken = memberCursor - 1;
-            if (segmentStart < memberNameToken) {} else {
-              valid = false;
-            }
-
-            if (tokenKinds[memberNameToken] != 1) {
-              valid = false;
-            }
-
-            if (valid) {
-              long memberNameStart = tokenStarts[memberNameToken];
-              long memberNameLength = tokenLengths[memberNameToken];
-              long priorMember = firstMember;
-              while (priorMember < memberCount) limit MAX_MEMBERS {
-                if (
-                  sameRange(
-                    source,
-                    memberNameStart,
-                    memberNameLength,
-                    memberRows[512 + priorMember],
-                    memberRows[768 + priorMember]
-                  )
-                ) {
-                  valid = false;
-                }
-
-                priorMember += 1;
-              }
-
-              if (valid) {
-                long typeEndToken = memberNameToken - 1;
-                long typeStart = tokenStarts[segmentStart];
-                long typeEnd = tokenStarts[typeEndToken] + tokenLengths[typeEndToken];
-                set(memberRows, memberCount, aggregateOwner);
-                set(memberRows, 256 + memberCount, caseOwner);
-                set(memberRows, 512 + memberCount, memberNameStart);
-                set(memberRows, 768 + memberCount, memberNameLength);
-                set(memberRows, 1024 + memberCount, typeStart);
-                set(memberRows, 1280 + memberCount, typeEnd - typeStart);
-                memberCount += 1;
-              }
-            }
-          }
-        } else {
-          if (memberCursor != close) {
-            valid = false;
-          }
+      if (sameRange(source, start, length, candidate, width)) {
+        if (-1 < found) {
+          return -2;
         }
 
-        segmentStart = memberCursor + 1;
+        found = row;
       }
 
-      if (memberCursor == close) {
-        break;
-      }
-
-      memberCursor += 1;
+      row += 1;
     }
 
-    return new ParsedMembers(memberCount, valid);
+    return found;
   }
 
   /// Finds the closing token paired with one opening token.
@@ -241,116 +157,6 @@ classical class SourceAggregateSyntax {
     }
 
     return -1;
-  }
-
-  /// Includes a declaration visibility modifier in its source range.
-  public long declarationStart(
-    borrow utf8 source,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long declaration
-  ) {
-    if (0 < declaration) {
-      long modifier = sourceTokenCode(source, tokenStarts, tokenLengths, declaration - 1);
-      if (modifier == TOKEN_PUBLIC) {
-        return tokenStarts[declaration - 1];
-      }
-
-      if (modifier == TOKEN_PRIVATE) {
-        return tokenStarts[declaration - 1];
-      }
-    }
-
-    return tokenStarts[declaration];
-  }
-
-  /// Decodes public or private aggregate visibility.
-  public long declarationVisibility(
-    borrow utf8 source,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long declaration
-  ) {
-    if (0 < declaration) {
-      long modifier = sourceTokenCode(source, tokenStarts, tokenLengths, declaration - 1);
-      if (modifier == TOKEN_PUBLIC) {
-        return 1;
-      }
-
-      if (modifier == TOKEN_PRIVATE) {
-        return 0;
-      }
-    }
-
-    return 0;
-  }
-
-  /// Parses one scalar fixed-array or slice type range.
-  public StructuralType structuralType(borrow utf8 source, long start, long length) {
-    long open = -1;
-    long offset = 0;
-    while (offset < length) limit 256 {
-      if (utf8Scalar(source, start + offset) == 91) {
-        if (-1 < open) {
-          return new StructuralType(0, 0, 0, true, false);
-        }
-
-        open = offset;
-      }
-
-      offset += utf8Width(source, start + offset);
-    }
-
-    if (open < 0) {
-      return new StructuralType(0, 0, 0, false, true);
-    }
-
-    if (length < open + 2) {
-      return new StructuralType(0, 0, 0, true, false);
-    }
-
-    if (utf8Scalar(source, start + length - 1) != 93) {
-      return new StructuralType(0, 0, 0, true, false);
-    }
-
-    long element = primitiveType(sourceWordCode(source, start, open));
-    if (element == 1) {} else {
-      if (element == 2) {} else {
-        if (element == 14) {} else {
-          return new StructuralType(0, 0, 0, true, false);
-        }
-      }
-    }
-
-    if (open + 1 == length - 1) {
-      return new StructuralType(3, element, 0, true, true);
-    }
-
-    long arrayLength = 0;
-    long digit = open + 1;
-    while (digit < length - 1) limit 20 {
-      long scalar = utf8Scalar(source, start + digit);
-      if (scalar < 48) {
-        return new StructuralType(0, 0, 0, true, false);
-      }
-
-      if (57 < scalar) {
-        return new StructuralType(0, 0, 0, true, false);
-      }
-
-      arrayLength = arrayLength * 10 + scalar - 48;
-      if (64 < arrayLength) {
-        return new StructuralType(0, 0, 0, true, false);
-      }
-
-      digit += 1;
-    }
-
-    if (arrayLength < 1) {
-      return new StructuralType(0, 0, 0, true, false);
-    }
-
-    return new StructuralType(2, element, arrayLength, true, true);
   }
 
   /// Maps an admitted primitive word code to its bytecode type.
