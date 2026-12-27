@@ -190,7 +190,7 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   gives the loan prefix width. The suffix parser returns the next token. A
   four-parameter signature adds four type fronts to the VM record table,
   including loans and nested slots. The parser fits 256 locals per function.
-- [x] `ImportedCallableStubs.w` generates deterministic primitive signature stubs.
+- [x] `ImportedCallableStubs.w` checks each source-relative call before adding the archive base. The writer checks parameter modes and rejects void arguments. A repeated call to target 4,095 emits one signature with up to 64 parameters, including parameter row 16,383.
 - [x] `compileSourceModuleProductWithImports` compiles one complete primitive local class from local source and imported products.
 - [x] `compileCallableModuleProductWithImports` compiles counted primitive callable ranges.
 - [x] Borrowed intrinsic results can feed later typed comparison values. Scalar helper validation now admits every declaration with a concrete result local instead of maintaining a second incomplete declaration whitelist.
@@ -212,7 +212,7 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 - [x] `compileAggregateSourceModuleProductWithImports` compiles primitive body portions after local-declaration projection and imported nominal validation. Temporary signed carriers and generated descriptors do not enter the retained artifact. Nominal and exact function-local carrier projections publish only after compilation succeeds.
 - [x] WIP-0050 completes local aggregate declaration and instruction lowering.
 - [x] Imported nominal names resolve from public WIP-0046 rows and counted artifact-string products without dependency source.
-- [x] Imported nominal record and variant compile declarations generate in target-row order and publish owner-scoped temporary source-code projections.
+- [x] `ImportedNominalReferences.w` merges ordered calls and nominal ranges using the callable writer's replacement widths. Both writers check trailing calls, even when no later name moves. `ImportedNominalStubs.w` measures the record and variant windows separately and publishes the three projection columns in target order.
 - [x] Resolved imported nominal ranges rewrite after imported calls. Call-name width changes adjust later type ranges without moving or rereading dependency source.
 - [x] Counted aggregate archival validates retained descriptor ranges, then removes exact generated aggregate, case, and member suffixes before closure publication.
 - [x] Instruction-local create, move, loan, release, and drop owner rows map atomically to aggregate and member projections.

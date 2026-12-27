@@ -83,6 +83,19 @@ final class NativeCompilerImportedNominalReferencesExampleTest {
   }
 
   @Test
+  void rejectsDetachedOrRepeatedCallsEvenAfterTheLastReference() throws Exception {
+    // The first call accounts for all three shifts. A second call beyond
+    // the source must still fail even though it would change no offset.
+    for (String fault : List.of(
+        "set(calls, 1, %d);".formatted(AUTHORED.length()),
+        "set(calls, 1, calls[0]);",
+        "set(calls, 1, calls[0] + 1);",
+        "set(calls, 1, 9223372036854775807);")) {
+      rejects(machine(0, false, fault));
+    }
+  }
+
+  @Test
   void rejectsKindTagAliasesThroughTheProductionReferenceWriterAndRewinds() throws Exception {
     rejects(machine(0x10000000L, false));
     rejects(machine(Long.MAX_VALUE, false));
@@ -113,6 +126,11 @@ final class NativeCompilerImportedNominalReferencesExampleTest {
   }
 
   private static VirtualMachine machine(long firstRecord, boolean overlap) throws Exception {
+    return machine(firstRecord, overlap, "");
+  }
+
+  private static VirtualMachine machine(long firstRecord, boolean overlap, String fault)
+      throws Exception {
     byte[] authored = AUTHORED.getBytes(StandardCharsets.US_ASCII);
     byte[] callable = CALLABLE.getBytes(StandardCharsets.US_ASCII);
     byte[] input = new byte[authored.length + callable.length];
@@ -164,10 +182,12 @@ final class NativeCompilerImportedNominalReferencesExampleTest {
               carrierLength = carrier.length;
               carrierFirst = output[%d];
             }
+            set(calls, 257, 7);
+            %s
             prepared = 1;
             ImportedNominalReferencePlan plan = writeImportedNominalReferences(
               input, 0, %d, input, %d, %d, 7, %d, 0, 3, references,
-              1, calls, aggregates, projections, output
+              %d, calls, aggregates, projections, output
             );
             stubCount = plan.stubCount;
             projectionCount = plan.projectionCount;
@@ -182,7 +202,8 @@ final class NativeCompilerImportedNominalReferencesExampleTest {
         }
         """.formatted(references, AUTHORED.indexOf("dep.fun"), !overlap,
             authored.length, authored.length, callable.length, REFERENCES.getFirst() + 11,
-            authored.length, authored.length, callable.length, firstRecord));
+            fault, authored.length, authored.length, callable.length, firstRecord,
+            fault.isEmpty() ? 1 : 2));
     Program program = new WheelerCompiler().compileModuleFiles(
         sources, "example.imported_nominal_references");
     return VirtualMachine.withBinaryInput(program, input, 32768);

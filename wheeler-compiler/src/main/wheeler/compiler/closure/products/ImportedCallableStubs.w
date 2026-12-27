@@ -2,31 +2,65 @@
 
 module wheeler.compiler.closure.imported_callable_stubs;
 
+import wheeler.compiler.closure.source_aggregate_syntax;
+import wheeler.compiler.source_parameter_modes;
+import wheeler.compiler.type_codes;
+
 classical class ImportedCallableStubs {
-  private const long CALL_ROWS = 1024;
-  private const long INSTRUCTION_ROWS = 24576;
   private const long MAX_CALLABLES = 4096;
   private const long MAX_CALLS = 256;
   private const long MAX_PARAMETERS = 64;
   private const long MAX_SOURCE_BYTES = 32768;
-  private const long STAGING_BYTES = 65536;
+  private const long PARAMETER_ROWS = 16384;
+  private const long PREFIX = 17;
 
   /// Reports the complete generated source extent and distinct stub count.
   public record ImportedCallableStubPlan(long length, long stubCount) {}
 
-  /// Reports the local prefix retained after synthetic compile functions are excluded.
+  /// Reports the local prefix after synthetic compile functions are excluded.
   public record RetainedFunctionProduct(
     long functionCount,
     long instructionCount,
     long excludedFunctionCount
   ) {}
 
-  private boolean reservedPrefixAt(borrow byteview source, long start, long end) {
-    if (end - start < 17) {
-      return false;
+  /// Checks the local instruction prefix before discarding synthetic functions.
+  public RetainedFunctionProduct retainLocalFunctionProduct(
+    long localFunctionCount,
+    long compiledFunctionCount,
+    long compiledInstructionCount,
+    borrow mut words instructionRows
+  ) {
+    assert(aggregateWindow(0, compiledFunctionCount, 64));
+    assert(0 < localFunctionCount);
+    assert(localFunctionCount < compiledFunctionCount + 1);
+    assert(aggregateWindow(0, compiledInstructionCount, 4096));
+    assert(bufferLength(instructionRows) == 24576);
+
+    long local = 0;
+    long instruction = 0;
+    while (instruction < compiledInstructionCount) limit 4096 {
+      long owner = instructionRows[instruction];
+      assert(aggregateWindow(owner, 1, compiledFunctionCount));
+      if (owner < localFunctionCount) {
+        assert(local == instruction);
+        local += 1;
+      }
+
+      instruction += 1;
     }
 
-    long[17] expected = new long[17](
+    return new RetainedFunctionProduct(
+      localFunctionCount,
+      local,
+      compiledFunctionCount - localFunctionCount
+    );
+  }
+
+  // A user declaration with the generated prefix could capture a rewritten
+  // call. Check the whole input window, including ranges we will replace.
+  private void requireNamespace(borrow byteview source, long first, long length) {
+    long[17] prefix = new long[17](
       95,
       95,
       119,
@@ -45,69 +79,161 @@ classical class ImportedCallableStubs {
       116,
       95
     );
-    long prefixByte = 0;
-    while (prefixByte < 17) limit 17 {
-      if (source[start + prefixByte] != expected[prefixByte]) {
-        return false;
+    long offset = 0;
+    while (offset + PREFIX < length + 1) limit MAX_SOURCE_BYTES {
+      if (source[first + offset] == 95) {
+        long matched = 1;
+        while (matched < PREFIX) limit PREFIX {
+          if (source[first + offset + matched] != prefix[matched]) {
+            break;
+          }
+
+          matched += 1;
+        }
+
+        assert(matched < PREFIX);
       }
 
-      prefixByte += 1;
+      offset += 1;
+    }
+  }
+
+  /// Counts the suffix shared by generated callable and nominal names.
+  public long importedTargetDigits(long target) {
+    assert(aggregateWindow(target, 1, MAX_CALLABLES));
+    long digits = 1;
+    while (9 < target) limit 3 {
+      target = target / 10;
+      digits += 1;
     }
 
-    return true;
+    return digits;
+  }
+
+  /// Fills the digit window backwards so row zero also has one digit.
+  public long writeImportedTarget(long target, borrow mut bytes output, long cursor) {
+    long width = importedTargetDigits(target);
+    assert(aggregateWindow(cursor, width, bufferLength(output)));
+    long end = cursor + width;
+    while (0 < width) limit 4 {
+      width -= 1;
+      setByte(output, cursor + width, target % 10 + 48);
+      target = target / 10;
+    }
+
+    return end;
+  }
+
+  /// Gives both source writers the exact replacement width for one call.
+  public long importedCallWidth(long target) {
+    return PREFIX + importedTargetDigits(target);
   }
 
   private long writeStubName(long target, borrow mut bytes output, long cursor) {
-    assert(-1 < target);
-    assert(target < MAX_CALLABLES);
-    assert(cursor < MAX_SOURCE_BYTES - 21);
+    assert(aggregateWindow(cursor, importedCallWidth(target), bufferLength(output)));
     writeAscii(output, cursor, "__wheeler_import_");
-    cursor += 17;
-    long divisor = 1;
-    while (divisor < target / 10 + 1) limit 4 {
-      divisor = divisor * 10;
+    return writeImportedTarget(target, output, cursor + PREFIX);
+  }
+
+  /// Checks source-relative call coordinates before adding any archive base.
+  public long importedCallEnd(long previous, long start, long width, long length) {
+    assert(-1 < previous);
+    assert((start < previous) == false);
+    assert(0 < width);
+    assert(aggregateWindow(start, width, length));
+    return start + width;
+  }
+
+  /// Copies one unchanged source run inside the 32 KiB rewrite window.
+  public long copyImportedSource(
+    borrow byteview source,
+    long start,
+    long length,
+    borrow mut bytes output,
+    long cursor
+  ) {
+    assert(aggregateWindow(start, length, bufferLength(source)));
+    assert(bufferLength(output) < MAX_SOURCE_BYTES + 1);
+    assert(aggregateWindow(cursor, length, bufferLength(output)));
+    long offset = 0;
+    while (offset < length) limit MAX_SOURCE_BYTES {
+      setByte(output, cursor + offset, source[start + offset]);
+      offset += 1;
     }
 
-    if (target < divisor) {
-      divisor = divisor / 10;
+    return cursor + length;
+  }
+
+  // Consume each range once in source order. The bitmap collects repeated
+  // calls to the same target for a single declaration in product order.
+  private long rewrite(
+    borrow byteview source,
+    long base,
+    long length,
+    long count,
+    borrow mut words calls,
+    borrow mut bytes selected,
+    borrow mut bytes staged
+  ) {
+    long end = 0;
+    long cursor = 0;
+    long row = 0;
+    while (row < count) limit MAX_CALLS {
+      long start = calls[row];
+      long next = importedCallEnd(end, start, calls[256 + row], length);
+      long target = calls[768 + row];
+      cursor = copyImportedSource(source, base + end, start - end, staged, cursor);
+      cursor = writeStubName(target, staged, cursor);
+      setByte(selected, target, 1);
+      end = next;
+      row += 1;
     }
 
-    if (divisor == 0) {
-      divisor = 1;
-    }
-
-    boolean writing = true;
-    while (writing) limit 4 {
-      setByte(output, cursor, target / divisor % 10 + 48);
-      cursor += 1;
-      if (divisor == 1) {
-        writing = false;
-      } else {
-        divisor = divisor / 10;
+    cursor = copyImportedSource(source, base + end, length - end, staged, cursor);
+    while (0 < cursor) limit MAX_SOURCE_BYTES {
+      cursor -= 1;
+      if (staged[cursor] == 125) {
+        return cursor;
       }
     }
 
-    return cursor;
+    assert(false);
+    return 0;
   }
 
-  private long writeParameterName(long parameter, borrow mut bytes output, long cursor) {
-    assert(-1 < parameter);
-    assert(parameter < MAX_PARAMETERS);
-    assert(cursor < MAX_SOURCE_BYTES - 3);
-    writeAscii(output, cursor, "p");
-    cursor += 1;
-    if (9 < parameter) {
-      setByte(output, cursor, parameter / 10 + 48);
-      cursor += 1;
+  private long writeStorage(long type, borrow mut bytes output, long cursor) {
+    if (type == TYPE_REGION) {
+      writeAscii(output, cursor, "region");
+      return cursor + 6;
     }
 
-    setByte(output, cursor, parameter % 10 + 48);
-    return cursor + 1;
+    if (type == TYPE_WORDS) {
+      writeAscii(output, cursor, "words");
+      return cursor + 5;
+    }
+
+    if (type == TYPE_BYTES) {
+      writeAscii(output, cursor, "bytes");
+      return cursor + 5;
+    }
+
+    if (type == TYPE_LONG_MAP) {
+      writeAscii(output, cursor, "longmap");
+      return cursor + 7;
+    }
+
+    if (type == TYPE_UTF8) {
+      writeAscii(output, cursor, "utf8");
+      return cursor + 4;
+    }
+
+    assert(type == TYPE_BYTE_VIEW);
+    writeAscii(output, cursor, "byteview");
+    return cursor + 8;
   }
 
   private long writeType(long type, long mode, borrow mut bytes output, long cursor) {
-    assert(-1 < mode);
-    assert(mode < 3);
+    assert(sourceParameterModeValid(type, /* compound= */ false, mode));
     if (mode == 1) {
       writeAscii(output, cursor, "borrow ");
       cursor += 7;
@@ -123,116 +249,103 @@ classical class ImportedCallableStubs {
       return cursor + 4;
     }
 
-    if (type == 1) {
+    if (type == TYPE_SIGNED) {
       writeAscii(output, cursor, "long");
       return cursor + 4;
     }
 
-    if (type == 2) {
+    if (type == TYPE_BOOLEAN) {
       writeAscii(output, cursor, "boolean");
       return cursor + 7;
     }
 
-    if (type == 3) {
-      writeAscii(output, cursor, "region");
-      return cursor + 6;
-    }
-
-    if (type == 4) {
-      writeAscii(output, cursor, "words");
-      return cursor + 5;
-    }
-
-    if (type == 5) {
-      writeAscii(output, cursor, "bytes");
-      return cursor + 5;
-    }
-
-    if (type == 6) {
-      writeAscii(output, cursor, "longmap");
-      return cursor + 7;
-    }
-
-    if (type == 7) {
-      writeAscii(output, cursor, "utf8");
-      return cursor + 4;
-    }
-
-    if (type == 13) {
-      writeAscii(output, cursor, "byteview");
-      return cursor + 8;
-    }
-
-    if (type == 14) {
+    if (type == TYPE_DONE) {
       writeAscii(output, cursor, "Done");
       return cursor + 4;
     }
 
-    assert(false);
-    return cursor;
+    return writeStorage(type, output, cursor);
   }
 
-  private boolean resultIsVoid(long type) {
-    return type == 0;
-  }
-
-  private long writeRange(
-    borrow byteview archive,
-    long start,
-    long length,
+  // Both lists must use identical ordinals. Only the declaration includes
+  // types. Void belongs to a result and cannot occupy an argument slot.
+  private long parameters(
+    boolean declaration,
+    long first,
+    long count,
+    borrow mut words types,
+    borrow mut words modes,
     borrow mut bytes output,
     long cursor
   ) {
-    assert(-1 < start);
-    assert(-1 < length);
-    assert(start < bufferLength(archive) + 1);
-    assert(length < bufferLength(archive) - start + 1);
-    assert(cursor < bufferLength(output) + 1);
-    assert(length < bufferLength(output) - cursor + 1);
-    long sourceByte = 0;
-    while (sourceByte < length) limit MAX_SOURCE_BYTES {
-      setByte(output, cursor + sourceByte, archive[start + sourceByte]);
-      sourceByte += 1;
-    }
-
-    return cursor + length;
-  }
-
-  /// Validates and retains the exact instruction prefix owned by local functions.
-  public RetainedFunctionProduct retainLocalFunctionProduct(
-    long localFunctionCount,
-    long compiledFunctionCount,
-    long compiledInstructionCount,
-    borrow mut words instructionRows
-  ) {
-    assert(0 < localFunctionCount);
-    assert(localFunctionCount < compiledFunctionCount + 1);
-    assert(compiledFunctionCount < 65);
-    assert(-1 < compiledInstructionCount);
-    assert(compiledInstructionCount < 4097);
-    assert(bufferLength(instructionRows) == INSTRUCTION_ROWS);
-    long localInstructionCount = 0;
-    boolean syntheticStarted = false;
-    long instruction = 0;
-    while (instruction < compiledInstructionCount) limit 4096 {
-      long owner = instructionRows[instruction];
-      assert(-1 < owner);
-      assert(owner < compiledFunctionCount);
-      if (owner < localFunctionCount) {
-        assert(syntheticStarted == false);
-        localInstructionCount += 1;
-      } else {
-        syntheticStarted = true;
+    setByte(output, cursor, 40);
+    cursor += 1;
+    long index = 0;
+    while (index < count) limit MAX_PARAMETERS {
+      if (0 < index) {
+        writeAscii(output, cursor, ", ");
+        cursor += 2;
       }
 
-      instruction += 1;
+      if (declaration) {
+        long row = first + index;
+        assert(0 < types[row]);
+        cursor = writeType(types[row], modes[row], output, cursor);
+        setByte(output, cursor, 32);
+        cursor += 1;
+      }
+
+      setByte(output, cursor, 112);
+      cursor = writeImportedTarget(index, output, cursor + 1);
+      index += 1;
     }
 
-    return new RetainedFunctionProduct(
-      localFunctionCount,
-      localInstructionCount,
-      compiledFunctionCount - localFunctionCount
-    );
+    setByte(output, cursor, 41);
+    return cursor + 1;
+  }
+
+  private long declaration(
+    long target,
+    long effect,
+    long first,
+    long count,
+    long result,
+    borrow mut words types,
+    borrow mut words modes,
+    borrow mut bytes output,
+    long cursor
+  ) {
+    assert(aggregateWindow(first, count, PARAMETER_ROWS));
+    assert(count < MAX_PARAMETERS + 1);
+    writeAscii(output, cursor, " private ");
+    cursor += 9;
+    if (effect == 2) {
+      writeAscii(output, cursor, "rev ");
+      cursor += 4;
+    } else {
+      if (effect == 4) {
+        writeAscii(output, cursor, "coherent ");
+        cursor += 9;
+      } else {
+        assert(effect == 0);
+      }
+    }
+
+    cursor = writeType(result, /* mode= */ 0, output, cursor);
+    setByte(output, cursor, 32);
+    cursor = writeStubName(target, output, cursor + 1);
+    cursor = parameters(true, first, count, types, modes, output, cursor);
+    writeAscii(output, cursor, " { ");
+    cursor += 3;
+    if (result != 0) {
+      writeAscii(output, cursor, "return ");
+      cursor += 7;
+    }
+
+    cursor = writeStubName(target, output, cursor);
+    cursor = parameters(false, first, count, types, modes, output, cursor);
+    writeAscii(output, cursor, "; }");
+    return cursor + 3;
   }
 
   /// Copies one local class and appends one signature-only stub per imported target.
@@ -250,182 +363,59 @@ classical class ImportedCallableStubs {
     borrow mut words parameterModes,
     borrow mut bytes output
   ) {
-    assert(-1 < sourceStart);
+    assert(aggregateWindow(sourceStart, sourceLength, bufferLength(sourceArchive)));
     assert(0 < sourceLength);
-    assert(sourceStart < bufferLength(sourceArchive));
-    assert(sourceLength < bufferLength(sourceArchive) - sourceStart + 1);
-    assert(-1 < callCount);
-    assert(callCount < MAX_CALLS + 1);
-    assert(bufferLength(callRows) == CALL_ROWS);
+    assert(sourceLength < MAX_SOURCE_BYTES + 1);
+    assert(aggregateWindow(0, callCount, MAX_CALLS));
+    assert(bufferLength(callRows) == 4 * MAX_CALLS);
     assert(bufferLength(callableEffects) == MAX_CALLABLES);
     assert(bufferLength(callableFirstParameters) == MAX_CALLABLES);
     assert(bufferLength(callableParameterCounts) == MAX_CALLABLES);
     assert(bufferLength(callableResultTypes) == MAX_CALLABLES);
-    assert(bufferLength(parameterTypes) == 16384);
-    assert(bufferLength(parameterModes) == 16384);
+    assert(bufferLength(parameterTypes) == PARAMETER_ROWS);
+    assert(bufferLength(parameterModes) == PARAMETER_ROWS);
     assert(bufferLength(output) == MAX_SOURCE_BYTES);
-    long reservedScan = sourceStart;
-    while (reservedScan < sourceStart + sourceLength) limit MAX_SOURCE_BYTES {
-      assert(reservedPrefixAt(sourceArchive, reservedScan, sourceStart + sourceLength) == false);
-      reservedScan += 1;
-    }
+    requireNamespace(sourceArchive, sourceStart, sourceLength);
 
-    region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 2);
-    bytes stagedSource = allocateBytes(staging, MAX_SOURCE_BYTES);
-    words selectedTargets = allocate(staging, MAX_CALLABLES);
-    long call = 0;
-    while (call < callCount) limit MAX_CALLS {
-      long callTarget = callRows[768 + call];
-      assert(-1 < callTarget);
-      assert(callTarget < MAX_CALLABLES);
-      set(selectedTargets, callTarget, 1);
-      call += 1;
-    }
-
-    long cursor = 0;
-    long sourceCursor = sourceStart;
-    call = 0;
-    while (call < callCount) limit MAX_CALLS {
-      long callStart = sourceStart + callRows[call];
-      long callLength = callRows[256 + call];
-      long rewrittenTarget = callRows[768 + call];
-      assert(sourceCursor < callStart + 1);
-      assert(callStart < sourceStart + sourceLength);
-      assert(0 < callLength);
-      assert(callLength < sourceStart + sourceLength - callStart + 1);
-      cursor = writeRange(
-        sourceArchive,
-        sourceCursor,
-        callStart - sourceCursor,
-        stagedSource,
-        cursor
-      );
-      cursor = writeStubName(rewrittenTarget, stagedSource, cursor);
-      sourceCursor = callStart + callLength;
-      call += 1;
-    }
-
-    cursor = writeRange(
+    region scratch = new region(/* bytes= */ 36864, /* allocations= */ 2);
+    bytes staged = allocateBytes(scratch, MAX_SOURCE_BYTES);
+    bytes selected = allocateBytes(scratch, MAX_CALLABLES);
+    long cursor = rewrite(
       sourceArchive,
-      sourceCursor,
-      sourceStart + sourceLength - sourceCursor,
-      stagedSource,
-      cursor
+      sourceStart,
+      sourceLength,
+      callCount,
+      callRows,
+      selected,
+      staged
     );
-    long closing = cursor;
-    while (0 < closing) limit MAX_SOURCE_BYTES {
-      closing -= 1;
-      if (stagedSource[closing] == 125) {
-        break;
-      }
-    }
-
-    assert(stagedSource[closing] == 125);
-    cursor = closing;
-    long stubCount = 0;
+    long count = 0;
     long target = 0;
     while (target < MAX_CALLABLES) limit MAX_CALLABLES {
-      if (selectedTargets[target] == 1) {
-        long effects = callableEffects[target];
-        long firstParameter = callableFirstParameters[target];
-        long parameterCount = callableParameterCounts[target];
-        long resultType = callableResultTypes[target];
-        assert(-1 < firstParameter);
-        assert(-1 < parameterCount);
-        assert(parameterCount < MAX_PARAMETERS + 1);
-        assert(parameterCount < 16384 - firstParameter + 1);
-        boolean effectsValid = effects == 0;
-        if (effects == 2) {
-          effectsValid = true;
-        }
-
-        if (effects == 4) {
-          effectsValid = true;
-        }
-
-        assert(effectsValid);
-        assert(cursor < MAX_SOURCE_BYTES - 8);
-        writeAscii(stagedSource, cursor, " private ");
-        cursor += 9;
-        if (effects == 2) {
-          writeAscii(stagedSource, cursor, "rev ");
-          cursor += 4;
-        }
-
-        if (effects == 4) {
-          writeAscii(stagedSource, cursor, "coherent ");
-          cursor += 9;
-        }
-
-        cursor = writeType(resultType, /* mode= */ 0, stagedSource, cursor);
-        writeAscii(stagedSource, cursor, " ");
-        cursor += 1;
-        cursor = writeStubName(target, stagedSource, cursor);
-        writeAscii(stagedSource, cursor, "(");
-        cursor += 1;
-        long parameter = 0;
-        while (parameter < parameterCount) limit MAX_PARAMETERS {
-          if (0 < parameter) {
-            writeAscii(stagedSource, cursor, ", ");
-            cursor += 2;
-          }
-
-          long parameterRow = firstParameter + parameter;
-          cursor = writeType(
-            parameterTypes[parameterRow],
-            parameterModes[parameterRow],
-            stagedSource,
-            cursor
-          );
-          writeAscii(stagedSource, cursor, " ");
-          cursor += 1;
-          cursor = writeParameterName(parameter, stagedSource, cursor);
-          parameter += 1;
-        }
-
-        writeAscii(stagedSource, cursor, ") { ");
-        cursor += 4;
-        if (resultIsVoid(resultType) == false) {
-          writeAscii(stagedSource, cursor, "return ");
-          cursor += 7;
-        }
-
-        cursor = writeStubName(target, stagedSource, cursor);
-        writeAscii(stagedSource, cursor, "(");
-        cursor += 1;
-        parameter = 0;
-        while (parameter < parameterCount) limit MAX_PARAMETERS {
-          if (0 < parameter) {
-            writeAscii(stagedSource, cursor, ", ");
-            cursor += 2;
-          }
-
-          cursor = writeParameterName(parameter, stagedSource, cursor);
-          parameter += 1;
-        }
-
-        assert(cursor < MAX_SOURCE_BYTES - 3);
-        writeAscii(stagedSource, cursor, "); }");
-        cursor += 4;
-        stubCount += 1;
+      if (selected[target] == 1) {
+        cursor = declaration(
+          target,
+          callableEffects[target],
+          callableFirstParameters[target],
+          callableParameterCounts[target],
+          callableResultTypes[target],
+          parameterTypes,
+          parameterModes,
+          staged,
+          cursor
+        );
+        count += 1;
       }
 
       target += 1;
     }
 
     assert(cursor < MAX_SOURCE_BYTES - 2);
-    writeAscii(stagedSource, cursor, " } ");
-    cursor += 3;
-
-    long outputByte = 0;
-    while (outputByte < cursor) limit MAX_SOURCE_BYTES {
-      setByte(output, outputByte, stagedSource[outputByte]);
-      outputByte += 1;
-    }
-
-    drop(selectedTargets);
-    drop(stagedSource);
-    drop(staging);
-    return new ImportedCallableStubPlan(cursor, stubCount);
+    writeAscii(staged, cursor, " } ");
+    cursor = copyImportedSource(staged, 0, cursor + 3, output, 0);
+    drop(selected);
+    drop(staged);
+    drop(scratch);
+    return new ImportedCallableStubPlan(cursor, count);
   }
 }

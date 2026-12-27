@@ -294,6 +294,7 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
     checkFrames(
         "compiler/backend/AggregateCodegen.w",
         "compiler/closure/products/CallableSignatureProducts.w",
+        "compiler/closure/products/ImportedCallableStubs.w",
         "compiler/frontend/members/SourceMemberFronts.w",
         "compiler/frontend/members/SourceParameterModes.w",
         "compiler/frontend/members/SourceNominalFronts.w",
@@ -308,6 +309,8 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         layouts + "source/carriers/CountedLocalNominalCarriers.w",
         layouts + "source/carriers/LocalNominalCarrierProjections.w",
         layouts + "source/ImportedNominalProducts.w",
+        layouts + "source/ImportedNominalReferences.w",
+        layouts + "source/ImportedNominalStubs.w",
         layouts + "source/SourceAggregateLayouts.w",
         layouts + "source/SourceAggregateProducts.w",
         layouts + "source/SourceAggregateSyntax.w",
