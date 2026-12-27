@@ -269,8 +269,26 @@ observation, step accounting, and rewind record remain. History and step ceiling
 are unchanged. `LocalRegistersTest` checks persistent versions and chunk edges.
 `UnchangedLocalTransitionTest` checks execution, budget traps, and complete rewind.
 
+## Packed classical frames
+
+The compiler package exceeds the linker's instruction window in source order.
+`WheelerCompiler.FrameLayout.PACKED` gives ordinary classical functions a second
+layout after verification. The default constructor keeps source order. The VM
+executes the instructions in the artifact and charges one step for each.
+
+Typed constants precede all branch targets. A read of a mutable local keeps a
+snapshot if a write, branch or join separates it from its last use. The packer
+preserves parameter order, contiguous argument and element ranges, loan and
+transfer instructions, loop counters and result pairs. It leaves reversible
+functions unchanged. Verification checks the original program before any rewrite
+and the physical program after placement. A short step claim fails even if the
+packed body would fit it.
+
 ## Testing and acceptance
 
+- [x] `PackedFrameTest` compares both layouts through execution, rewind and replay.
+  It checks typed literals, branches, loops, nested windows, inverse bytes, loans,
+  step claims, overflow and rejection of quantum workflows in packed mode.
 - [x] Bytecode verification covers scalar register types, local bounds, operand and call types, Boolean values, definite assignment, branch targets, joins, returns, bounded loop descriptors, and function fallthrough. It rejects unknown register types, mismatches, uninitialized reads, escaped targets, bad joins, bad returns, and malformed loop descriptors before execution.
 - [x] VM tests cover the initial signed-local instruction set forward and rewind, including loop and arithmetic traps before mutation.
 - [x] The current call profile covers exact signed and Boolean argument transfer, primitive owner parameters and results, recursive execution, 1,024-frame exhaustion, inverse scalar signatures, and rewind. Returned loans, aggregate move or loan calls, and nested trap propagation remain.
