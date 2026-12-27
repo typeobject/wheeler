@@ -114,6 +114,34 @@ final class NativeCompilerPackedFrameExampleTest {
   }
 
   @Test
+  void keepsSlotVariantsPrivateToTheirDefiningModule() throws Exception {
+    check(executableCalls("""
+        public long answer() {
+          Slot<long> item = new Slot<long>.Holding(21);
+          long result = 0;
+          match (item) {
+            case Slot<long>.Vacant() { result = -1; }
+            case Slot<long>.Holding(long n) { result = n; }
+          }
+          return result;
+        }
+        public record Box(long value) {}
+        """, """
+        private Slot<long> first(Slot<long>[] batch) { return batch[0]; }
+        entry void main() {
+          Box box = new Box(answer());
+          Slot<long>[2] items = new Slot<long>[2](new Slot<long>.Holding(box.value),
+              new Slot<long>.Vacant());
+          Slot<long> item = first(slice(items, 0, 1));
+          match (item) {
+            case Slot<long>.Vacant() { outcome = -1; }
+            case Slot<long>.Holding(long n) { outcome = n + box.value; }
+          }
+        }
+        """));
+  }
+
+  @Test
   void packsHistoryStatementsWithoutConsumingLocalOperands() throws Exception {
     check(executableRoot("", """
         entry void main() {

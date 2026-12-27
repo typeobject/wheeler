@@ -26,6 +26,34 @@ classical class SourceTypeSyntax {
     boolean valid
   ) {}
 
+  /// A closed Slot wraps a scalar or fixed scalar array. The closing
+  /// angle excludes any sequence suffix on the outer variant.
+  public record SlotUse(long scalar, long extent, long depth, long close) {}
+
+  /// The type front has checked each delimiter and the scalar spelling.
+  /// A fixed array inside a payload can wrap only the innermost scalar.
+  public SlotUse sourceSlotUse(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    SourceTypeFront type
+  ) {
+    assert(type.valid);
+    long depth = (type.nameStartToken - first) / 2;
+    assert(0 < depth);
+    long close = type.nameEndToken;
+    long extent = 0;
+    if (utf8Scalar(source, starts[close]) == PUNCTUATION_OPEN_SQUARE) {
+      extent = parsedSignedNumber(source, starts, lengths, close + 1);
+      close += 3;
+    }
+
+    close += depth - 1;
+    assert(utf8Scalar(source, starts[close]) == PUNCTUATION_GREATER_THAN);
+    return new SlotUse(type.baseType, extent, depth, close);
+  }
+
   private SourceTypeFront invalidTypeFront() {
     return new SourceTypeFront(0, 0, 0, -1, false, false);
   }

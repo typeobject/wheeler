@@ -272,6 +272,97 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void constructsAndMatchesClosedSlotVariants() throws Exception {
+    var compiler = serializedCompiler();
+    String source = Files.readString(Path.of("src/main/wheeler/classical/data/Variants.w"));
+    var frame = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+    var machine = new VirtualMachine(compare(compiler, new WheelerCompiler().compile(source), frame));
+    var before = machine.snapshot();
+    machine.run();
+    assertEquals(9, machine.global("selected"));
+    assertEquals(1, machine.global("equal"));
+    assertEquals(11, machine.global("presence"));
+    var after = machine.snapshot();
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(before, machine.snapshot());
+    machine.run();
+    assertEquals(after, machine.snapshot());
+
+    for (String bad : List.of(source.replace("Slot<long> makeSlot", "Slot makeSlot"),
+        source.replace("Holding(value)", "Holding(true)"),
+        source.replace("Holding(value)", "Holding()"), source.replace(".Vacant();", ".Vacant(1);"),
+        source.replace(".Vacant();", ".Empty();"), source.replace("Slot<long>", "Slot<bytes>"),
+        source.replace("Slot<long>", "Slot<long[]>"), source.replace("Slot<long>", "Slot<LookupResult>"),
+        source.replace("Slot<long>", "Slot<void>"), source.replace("Slot<long>", "Slot<long"),
+        source.replace("case Slot<long>.Vacant()", "case Slot<Done>.Vacant()"),
+        source.replace("long presentValue", "boolean presentValue"))) {
+      assertThrows(CompilerException.class, () -> new WheelerCompiler().compile(bad));
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 8192);
+    }
+  }
+
+  @Test
+  void numbersNestedSlotsBeforeTheirContainersInSourceOrder() throws Exception {
+    String source = """
+        classical class Presence {
+          state long result = 0;
+          Slot<Slot<long>> wrap() {
+            return new Slot < Slot /* nesting */ <long> >.Holding(new Slot<long>.Vacant());
+          }
+          variant Reply { case Accepted(Slot<Done> outcome); case Missing(); }
+          record Receipt(Slot<boolean> flag) {}
+          entry void main() {
+            Slot<Slot<long>> nested = wrap();
+            match (nested) {
+              case Slot<Slot<long>>.Vacant() { result = -1; }
+              case Slot<Slot<long>>.Holding(Slot<long> inner) {
+                if (inner == new Slot<long>.Vacant()) { result += 1; }
+              }
+            }
+            Reply reply = new Reply.Accepted(new Slot<Done>.Holding(done));
+            Receipt receipt = new Receipt(new Slot<boolean>.Holding(true));
+            Slot<long[2]> pair = new Slot<long[0x2]>.Holding(new long[2](2, 41));
+            match (pair) {
+              case Slot<long[2]>.Vacant() { result = -2; }
+              case Slot<long[2]>.Holding(long[2] items) { result += items[1]; }
+            }
+            assert(result == 42);
+          }
+        }
+        """;
+    var input = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+    var program = compare(serializedCompiler(), new WheelerCompiler().compile(source), input);
+    assertEquals(List.of("Slot<long>", "Slot<Slot<long>>", "Slot<Done>", "Reply", "Slot<boolean>",
+        "Slot<long[2]>"), program.variantTypes().stream().map(type -> type.name()).toList());
+    var machine = new VirtualMachine(program);
+    machine.run();
+    assertEquals(42, machine.global("result"));
+  }
+
+  @Test
+  void checksClosedSlotNameAndPayloadLimits() throws Exception {
+    var compiler = serializedCompiler();
+    String template = "classical class Limit { entry void main() { %1$s item = new %1$s.Vacant(); } }";
+    String name = "Slot<".repeat(42) + "long" + ">".repeat(42);
+    assertEquals(256, name.length());
+    for (var type : List.of(name, "Slot<boolean[64]>", "Slot<Slot<Done[1]>>")) {
+      String source = template.formatted(type);
+      String padded = source + " ".repeat(32_768 - source.getBytes(UTF_8).length);
+      var input = BootstrapCompilerInput.sources(List.of(padded.getBytes(UTF_8)), 0);
+      var program = compare(compiler, new WheelerCompiler().compile(padded), input);
+      assertEquals(type, program.variantTypes().getLast().name());
+    }
+
+    for (var type : List.of("Slot<" + name + ">", "Slot<long[65]>", "Slot<Done[0]>")) {
+      var input = BootstrapCompilerInput.sources(List.of(template.formatted(type).getBytes(UTF_8)), 0);
+      assertRejected(compiler, input, 32_768);
+    }
+  }
+
+  @Test
   void linksQualifiedArrayAndSliceElementsToTheirDeclaringModule() throws Exception {
     var modules = new LinkedHashMap<String, String>();
     Path path = Path.of("src/main/wheeler/modules");

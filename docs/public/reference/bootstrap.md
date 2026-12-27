@@ -195,9 +195,16 @@ Arrays and slices can hold local and imported nominal values. Two uses share
 a descriptor when their elements resolve to the same type and their extents
 match. A qualifier selects the element's module even when a local declaration
 has the same name. The signature index uses the same lookup for parameters
-and results. A public signature cannot expose
-a private type. A byte view or slice cannot escape as a result. The locked
-frame admits one leaf library.
+and results. A public signature cannot expose a private type. A byte view or
+slice cannot escape as a result. The locked frame admits one leaf library.
+
+Each module gets one private variant per closed `Slot<T>` type. Its cases
+are `Vacant()` and `Holding(T value)`. The compiler numbers nested slots
+from the payload out. Use `long`, `boolean`, `Done`, a fixed scalar array
+of up to 64 elements or another slot as the payload. The name includes
+decimal array lengths and omits comments and spaces. It must fit 256 bytes
+before module qualification. Each slot uses one of the module's 64 aggregate
+rows, two of its 128 cases and one of its 256 fields.
 
 The typed compiler recognizes `checkpoint()` and `commit()` as empty,
 unqualified call statements. Each counts as one step. A checkpoint marks the

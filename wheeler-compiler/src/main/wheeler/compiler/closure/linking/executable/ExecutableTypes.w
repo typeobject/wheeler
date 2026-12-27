@@ -6,6 +6,7 @@ import wheeler.compiler.closure.callable_signature_products;
 import wheeler.compiler.closure.callable_type_products;
 import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.closure.source_aggregate_products;
+import wheeler.compiler.closure.source_aggregate_strings;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
@@ -143,6 +144,25 @@ classical class ExecutableTypes {
       return -1;
     }
 
+    if (lengths[token] == 4) {
+      if (punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_LESS_THAN)) {
+        if (sourceTokenCode(source, starts, lengths, token) == TOKEN_SLOT) {
+          SourceTypeFront slot = sourceTypeFront(
+            source,
+            kinds,
+            starts,
+            lengths,
+            count,
+            token,
+            false
+          );
+          if (slot.valid) {
+            return token;
+          }
+        }
+      }
+    }
+
     if (
       punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_SQUARE) == false
     ) {
@@ -217,12 +237,17 @@ classical class ExecutableTypes {
     }
   }
 
-  /// The bracket follows the last name token even for a dotted qualifier.
-  /// A nominal element uses its closure row until final IDs are available.
-  public long stageSequence(
+  /// The payload array and the outer sequence each have their own row.
+  public record SequenceUse(long row, long count) {}
+
+  /// Resolve Slot payloads before the sequence that can wrap the variant.
+  /// The first pass already numbered the private variants in source order.
+  public SequenceUse stageSequence(
     borrow utf8 source,
+    long first,
     SourceTypeFront type,
     long element,
+    long base,
     SourceAggregateProductPlan named,
     long count,
     borrow mut words starts,
@@ -231,6 +256,34 @@ classical class ExecutableTypes {
   ) {
     long token = type.nameStartToken;
     long open = type.nameEndToken;
+    if (first < token) {
+      SlotUse use = sourceSlotUse(source, starts, lengths, first, type);
+      long slot = sourceSlotRow(use, use.depth, named.aggregateCount, aggregates);
+      assert(-1 < slot);
+      if (0 < use.extent) {
+        long array = sourceSequenceRow(
+          named,
+          count,
+          element,
+          use.extent,
+          starts[token],
+          lengths[token],
+          aggregates
+        );
+        assert(-1 < array);
+        if (count == array) {
+          count += 1;
+        }
+      }
+
+      open = use.close + 1;
+      if (open == type.nextToken) {
+        return new SequenceUse(slot, count);
+      }
+
+      element = TYPE_SOURCE_METADATA_SCALE + base + slot;
+    }
+
     long extent = 0;
     if (type.nextToken == open + 3) {
       extent = parsedSignedNumber(source, starts, lengths, open + 1);
@@ -240,15 +293,264 @@ classical class ExecutableTypes {
     }
 
     long last = type.nextToken - 1;
-    return sourceSequenceRow(
+    long row = sourceSequenceRow(
       named,
       count,
       element,
       extent,
-      starts[token],
-      starts[last] + lengths[last] - starts[token],
+      starts[first],
+      starts[last] + lengths[last] - starts[first],
       aggregates
     );
+    assert(-1 < row);
+    if (row == count) {
+      count += 1;
+    }
+
+    return new SequenceUse(row, count);
+  }
+
+  // The parser has checked the scalar and the native array width. Use
+  // decimal extents and omit trivia from the generated variant name.
+  private long slotName(
+    borrow mut bytes pool,
+    long cursor,
+    long depth,
+    long scalar,
+    long extent
+  ) {
+    long first = cursor;
+    long level = 0;
+    while (level < depth) limit 64 {
+      writeAscii(pool, cursor, "Slot<");
+      cursor += 5;
+      level += 1;
+    }
+
+    if (scalar == TYPE_BOOLEAN) {
+      writeAscii(pool, cursor, "boolean");
+      cursor += 7;
+    } else {
+      if (scalar == TYPE_DONE) {
+        writeAscii(pool, cursor, "Done");
+      } else {
+        assert(scalar == TYPE_SIGNED);
+        writeAscii(pool, cursor, "long");
+      }
+
+      cursor += 4;
+    }
+
+    if (0 < extent) {
+      assert(extent < MAX_NATIVE_FIXED_ARRAY_LENGTH + 1);
+      setByte(pool, cursor, PUNCTUATION_OPEN_SQUARE);
+      cursor += 1;
+      if (9 < extent) {
+        setByte(pool, cursor, 48 + extent / 10);
+        cursor += 1;
+      }
+
+      setByte(pool, cursor, 48 + extent % 10);
+      setByte(pool, cursor + 1, PUNCTUATION_CLOSE_SQUARE);
+      cursor += 2;
+    }
+
+    while (0 < level) limit 64 {
+      setByte(pool, cursor, PUNCTUATION_GREATER_THAN);
+      cursor += 1;
+      level -= 1;
+    }
+
+    assert(cursor - first < 257);
+    return cursor;
+  }
+
+  // Only names use this pool. The source and its scanner coordinates
+  // stay unchanged. Shared arm and field names occupy the first 18 bytes
+  // after the original ranges. No parser consumes the pool.
+  private utf8 slotNames(
+    borrow mut region arena,
+    borrow byteview archive,
+    long base,
+    long size,
+    long count,
+    borrow mut words rows,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    bytes pool = allocateBytes(arena, size + 18 + 256 * count);
+    long i = 0;
+    while (i < size) limit 32768 {
+      setByte(pool, i, archive[base + i]);
+      i += 1;
+    }
+
+    writeAscii(pool, size, "VacantHoldingvalue");
+    long cursor = size + 18;
+    long row = 0;
+    while (row < count) limit 64 {
+      long depth = rows[576 + row];
+      if (0 < depth) {
+        long start = cursor;
+        cursor = slotName(pool, start, depth, rows[640 + row], rows[704 + row]);
+        set(rows, 64 + row, start);
+        set(rows, 128 + row, cursor - start);
+
+        long arm = rows[192 + row];
+        set(cases, 128 + arm, size);
+        set(cases, 256 + arm, 6);
+        set(cases, 128 + arm + 1, size + 6);
+        set(cases, 256 + arm + 1, 7);
+        long field = rows[320 + row];
+        set(members, 512 + field, size + 13);
+        set(members, 768 + field, 5);
+      }
+
+      row += 1;
+    }
+
+    return freezeUtf8(pool);
+  }
+
+  /// The caller uses the expanded nominal count when searching imports.
+  public record ModuleLayouts(
+    ProjectedSourceAggregatePlan layout,
+    SourceAggregateStringPlan strings,
+    long named
+  ) {}
+
+  private ModuleLayouts publishLayouts(
+    borrow utf8 pool,
+    long owner,
+    long named,
+    SourceAggregateProductPlan plan,
+    borrow mut words rows,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words projected,
+    borrow mut words arms,
+    borrow mut words fields,
+    borrow mut words localStarts,
+    borrow mut words localLengths,
+    SourceAggregateStringPlan before,
+    borrow mut bytes names,
+    borrow mut words ranks,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    ProjectedSourceAggregatePlan layout = projectSourceAggregateLayouts(
+      pool,
+      owner,
+      plan.aggregateCount,
+      plan.caseCount,
+      plan.memberCount,
+      rows,
+      cases,
+      members,
+      projected,
+      arms,
+      fields,
+      localStarts,
+      localLengths
+    );
+
+    // Structural descriptors have no string in the final container.
+    SourceAggregateStringPlan strings = appendSourceAggregateStrings(
+      pool,
+      owner,
+      layout.stringCount - (layout.aggregateCount - named),
+      localStarts,
+      localLengths,
+      before.archiveBytes,
+      before.stringCount,
+      names,
+      ranks,
+      starts,
+      lengths
+    );
+    return new ModuleLayouts(layout, strings, named);
+  }
+
+  /// Only a module with generated variants needs a second name window.
+  public ModuleLayouts projectExecutableTypes(
+    borrow utf8 source,
+    borrow byteview archive,
+    long base,
+    long owner,
+    long declared,
+    long named,
+    SourceAggregateProductPlan plan,
+    borrow mut words rows,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words projected,
+    borrow mut words arms,
+    borrow mut words fields,
+    borrow mut words localStarts,
+    borrow mut words localLengths,
+    SourceAggregateStringPlan before,
+    borrow mut bytes names,
+    borrow mut words ranks,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    if (declared == named) {
+      return publishLayouts(
+        source,
+        owner,
+        named,
+        plan,
+        rows,
+        cases,
+        members,
+        projected,
+        arms,
+        fields,
+        localStarts,
+        localLengths,
+        before,
+        names,
+        ranks,
+        starts,
+        lengths
+      );
+    }
+
+    // The three shared spellings take 18 bytes. Each of the 64
+    // descriptors can add at most one 256-byte name to the source.
+    region arena = new region(/* bytes= */ 49170, /* allocations= */ 1);
+    utf8 pool = slotNames(
+      arena,
+      archive,
+      base,
+      bufferLength(source),
+      named,
+      rows,
+      cases,
+      members
+    );
+    ModuleLayouts result = publishLayouts(
+      pool,
+      owner,
+      named,
+      plan,
+      rows,
+      cases,
+      members,
+      projected,
+      arms,
+      fields,
+      localStarts,
+      localLengths,
+      before,
+      names,
+      ranks,
+      starts,
+      lengths
+    );
+    drop(pool);
+    drop(arena);
+    return result;
   }
 
   /// Both results and arguments use closure IDs. Local ordinal zero can

@@ -16,6 +16,7 @@ import wheeler.compiler.module_linker;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.source_member_names;
 import wheeler.compiler.source_scalars;
+import wheeler.compiler.source_type_syntax;
 import wheeler.compiler.storage_opcodes;
 import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
@@ -55,11 +56,12 @@ classical class BodyFrame {
   public const long TOKEN_SIZE = POSITION + MAX_COMPILER_TOKENS;
   /// A paired delimiter points to its mate in either direction.
   public const long MATE = TOKEN_SIZE + MAX_COMPILER_TOKENS;
-  /// Store negative magnitudes so the signed minimum fits.
+  /// A number keeps its negative magnitude so the signed minimum fits.
+  /// A Slot type uses this cell for the resolved variant code.
   public const long MAGNITUDE = MATE + MAX_COMPILER_TOKENS;
   /// A nonnegative qualifier selects a module by owner number.
   public const long QUALIFIER = MAGNITUDE + MAX_COMPILER_TOKENS;
-  /// Last identifier of a possibly qualified reference.
+  /// Last identifier of a qualified reference or closing angle of a Slot.
   public const long REFERENCE = QUALIFIER + MAX_COMPILER_TOKENS;
   /// Scratch after the token columns belongs to the expression stack.
   public const long FRAME_ROWS = REFERENCE + MAX_COMPILER_TOKENS;
@@ -87,12 +89,16 @@ classical class BodyFrame {
     borrow mut words starts,
     borrow mut words lengths,
     borrow mut words pairs,
-    borrow mut words frame
+    borrow mut words frame,
+    borrow mut words table,
+    borrow byteview strings,
+    long owner
   ) {
     long count = scanSemanticTokens(source, kinds, starts, lengths);
     assert(0 < count);
     assert(pairSourceGroups(source, kinds, starts, count, pairs));
     set(frame, TOKEN_END, count);
+    long slotEnd = -1;
     long token = 0;
     while (token < count) limit MAX_COMPILER_TOKENS {
       long start = starts[token];
@@ -121,6 +127,44 @@ classical class BodyFrame {
       set(frame, MATE + token, pairs[token]);
       set(frame, QUALIFIER + token, -1);
       set(frame, REFERENCE + token, token);
+
+      // Keep the full name together. The expression splitter must not
+      // read a constructor's opening angle as a comparison operator.
+      if (symbol == TOKEN_SLOT) {
+        if (slotEnd < token) {
+          SourceTypeFront type = sourceTypeFront(
+            source,
+            kinds,
+            starts,
+            lengths,
+            count,
+            token,
+            false
+          );
+          if (type.valid) {
+            if (token < type.nameStartToken) {
+              SlotUse use = sourceSlotUse(source, starts, lengths, token, type);
+              long variant = bodySlot(
+                table,
+                strings,
+                owner,
+                use.scalar,
+                use.extent,
+                use.depth
+              );
+
+              // The splitter walks forward. The argument scan walks
+              // backward from the close, which we have yet to copy.
+              slotEnd = use.close;
+              set(pairs, slotEnd, token);
+              set(frame, MATE + token, slotEnd);
+              set(frame, REFERENCE + token, slotEnd);
+              set(frame, MAGNITUDE + token, variant);
+            }
+          }
+        }
+      }
+
       token += 1;
     }
   }
@@ -294,7 +338,12 @@ classical class BodyFrame {
   ) {
     long type = -1;
     if (frame[QUALIFIER + token] < 0) {
-      type = sourcePrimitiveType(archive, frame[POSITION + token], frame[TOKEN_SIZE + token]);
+      if (token < frame[REFERENCE + token]) {
+        assert(frame[SYMBOL + token] == TOKEN_SLOT);
+        type = frame[MAGNITUDE + token];
+      } else {
+        type = sourcePrimitiveType(archive, frame[POSITION + token], frame[TOKEN_SIZE + token]);
+      }
     }
 
     if (type < 0) {

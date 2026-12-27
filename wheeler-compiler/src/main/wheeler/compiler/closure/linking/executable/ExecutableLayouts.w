@@ -302,7 +302,6 @@ classical class ExecutableLayouts {
         false
       );
       assert(type.valid);
-      assert(type.nameStartToken == first);
       long element = type.baseType;
       long selected = -1;
       if (element < 0) {
@@ -337,22 +336,25 @@ classical class ExecutableLayouts {
       }
 
       if (type.compound) {
-        long shape = stageSequence(
+        SequenceUse shape = stageSequence(
           source,
+          first,
           type,
           element,
+          scope.firstRow,
           named,
           count,
           starts,
           lengths,
           local
         );
-        assert(-1 < shape);
-        if (shape == count) {
-          count += 1;
+        count = shape.count;
+        selected = scope.firstRow + shape.row;
+        if (signature) {
+          if (first < type.nameStartToken) {
+            assert(uses[TYPE_USE_PUBLIC + row] == 0);
+          }
         }
-
-        selected = scope.firstRow + shape;
       }
 
       if (signature) {
@@ -371,8 +373,40 @@ classical class ExecutableLayouts {
     return count;
   }
 
-  private ProjectedSourceAggregatePlan projectModule(
-    Scope scope,
+  // The member pass counts declarations. Only closed slots can add
+  // rows to that count. Leave their visibility cells clear.
+  private Scope nominalScope(
+    Scope declared,
+    long count,
+    borrow mut words rows,
+    borrow mut words exported
+  ) {
+    assert(count < MAX_AGGREGATES - declared.firstRow + 1);
+    long declarations = 0;
+    long row = 0;
+    while (row < count) limit LOCAL_AGGREGATES {
+      if (rows[576 + row] == 0) {
+        declarations += 1;
+        set(exported, declared.firstRow + row, rows[448 + row]);
+      }
+
+      row += 1;
+    }
+
+    assert(declarations == declared.named);
+    return new Scope(
+      declared.owner,
+      count,
+      declared.sourceStart,
+      declared.firstImport,
+      declared.importCount,
+      declared.firstRow,
+      declared.candidates
+    );
+  }
+
+  private ModuleLayouts projectModule(
+    Scope declared,
     borrow utf8 source,
     borrow byteview archive,
     borrow mut words targets,
@@ -384,7 +418,9 @@ classical class ExecutableLayouts {
     borrow mut words bases,
     borrow mut words nameStarts,
     borrow mut words nameLengths,
-    borrow byteview names,
+    borrow mut bytes names,
+    SourceAggregateStringPlan before,
+    borrow mut words ranks,
     borrow mut words projected,
     borrow mut words arms,
     borrow mut words fields,
@@ -408,10 +444,11 @@ classical class ExecutableLayouts {
       tokenLengths,
       aggregates,
       cases,
-      members
+      members,
+      true
     );
     assert(named.valid);
-    assert(named.aggregateCount == scope.named);
+    Scope scope = nominalScope(declared, named.aggregateCount, aggregates, exported);
     long count = stageSignatureShapes(
       scope,
       source,
@@ -465,18 +502,14 @@ classical class ExecutableLayouts {
     drop(tokenStarts);
     checkExports(plan, scope.named, aggregates, members);
 
-    long row = 0;
-    while (row < scope.named) limit LOCAL_AGGREGATES {
-      set(exported, scope.firstRow + row, aggregates[448 + row]);
-      row += 1;
-    }
-
-    ProjectedSourceAggregatePlan result = projectSourceAggregateLayouts(
+    ModuleLayouts result = projectExecutableTypes(
       source,
+      archive,
+      scope.sourceStart,
       scope.owner,
-      plan.aggregateCount,
-      plan.caseCount,
-      plan.memberCount,
+      declared.named,
+      scope.named,
+      plan,
       aggregates,
       cases,
       members,
@@ -484,7 +517,12 @@ classical class ExecutableLayouts {
       arms,
       fields,
       starts,
-      lengths
+      lengths,
+      before,
+      names,
+      ranks,
+      nameStarts,
+      nameLengths
     );
     drop(members);
     drop(cases);
@@ -550,9 +588,8 @@ classical class ExecutableLayouts {
     return cursor;
   }
 
-  // A scalar signature can hide a local array declaration. An opening
-  // bracket warrants a token scan. Only the parser can decide whether
-  // the bracket belongs to a type, an index or a comment.
+  // A scalar signature can hide a local array or Slot declaration.
+  // Only the parser can tell type delimiters from indices or comments.
   private boolean needsLayout(
     borrow byteview archive,
     long owner,
@@ -572,7 +609,12 @@ classical class ExecutableLayouts {
     long cursor = starts[owner];
     long end = cursor + lengths[owner];
     while (cursor < end) limit MAX_SOURCE_STRING_BYTES {
-      if (archive[cursor] == PUNCTUATION_OPEN_SQUARE) {
+      long scalar = archive[cursor];
+      if (scalar == PUNCTUATION_GREATER_THAN) {
+        return true;
+      }
+
+      if (scalar == PUNCTUATION_OPEN_SQUARE) {
         return true;
       }
 
@@ -646,7 +688,7 @@ classical class ExecutableLayouts {
           rows.aggregateCount,
           total
         );
-        ProjectedSourceAggregatePlan local = projectModule(
+        ModuleLayouts result = projectModule(
           scope,
           source,
           archive,
@@ -660,6 +702,8 @@ classical class ExecutableLayouts {
           starts,
           lengths,
           names,
+          strings,
+          ranks,
           projected,
           arms,
           fields,
@@ -668,23 +712,13 @@ classical class ExecutableLayouts {
           uses
         );
 
-        // The projection ends with one unused spelling per sequence. Only
-        // the preceding named descriptors, arms and fields need strings.
+        // Generated variants can precede public declarations. Search
+        // the whole named prefix and let visibility select the exports.
         set(first, owner, rows.aggregateCount);
+        set(nominals, owner, result.named);
         set(bases, owner, strings.stringCount);
-        strings = appendSourceAggregateStrings(
-          source,
-          owner,
-          local.stringCount - (local.aggregateCount - named),
-          localStarts,
-          localLengths,
-          strings.archiveBytes,
-          strings.stringCount,
-          names,
-          ranks,
-          starts,
-          lengths
-        );
+        strings = result.strings;
+        ProjectedSourceAggregatePlan local = result.layout;
         drop(source);
         drop(input);
 
