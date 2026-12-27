@@ -27,11 +27,11 @@ python3 bootstrap/compiler/reproduce.py --ecj "$ECJ" \
 The alternate compiler runs before the candidate. The script compares the
 original bytes and diagnostics, then runs stage 1 and stage 2 in order.
 After all five compilers agree, the diverse compiler and stages 1, 2 and 3
-compile all 35 classical examples. The script checks the bytes against stage 0,
-executes each program and checks rewind and replay before publication.
+compile all 52 examples. The script checks the bytes against stage 0 before
+execution. It tests rewind and replay for 35 classical programs. It recovers
+pending jobs and checks target-free replay for 17 quantum and hybrid workflows.
 `fixed-point/examples/` includes the source frames and per-stage artifact
-sets. `fixed-point.json` lists the 17 quantum and hybrid targets that still
-need Wheeler lowering.
+sets. `fixed-point.json` records the compiler and program results.
 
 ## Running the bootstrap gate
 

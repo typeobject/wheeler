@@ -9,19 +9,35 @@ import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.bytecode.ProgramKind;
+import com.typeobject.wheeler.core.quantum.PrepareOperation;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
+import com.typeobject.wheeler.core.workflow.WorkflowOpcode;
 import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
 import com.typeobject.wheeler.packageformat.PackageArchive;
 import com.typeobject.wheeler.packageformat.PackageManifest.Target;
 import com.typeobject.wheeler.packageformat.PackageManifest.TargetKind;
+import com.typeobject.wheeler.runtime.hybrid.HybridEvent;
+import com.typeobject.wheeler.runtime.hybrid.HybridEventKind;
+import com.typeobject.wheeler.runtime.hybrid.HybridRun;
+import com.typeobject.wheeler.runtime.hybrid.HybridRunException;
+import com.typeobject.wheeler.runtime.hybrid.HybridRunStore;
+import com.typeobject.wheeler.runtime.hybrid.RunStatus;
+import com.typeobject.wheeler.runtime.hybrid.TransactionPhase;
+import com.typeobject.wheeler.runtime.quantum.DynamicStateVectorTarget;
+import com.typeobject.wheeler.runtime.quantum.QuantumTarget;
+import com.typeobject.wheeler.runtime.quantum.StateVectorTarget;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
 
 /** Compares one compiler with the locked example package in a private bootstrap export. */
 final class BootstrapExamples {
@@ -77,31 +93,26 @@ final class BootstrapExamples {
         + (seed == null ? "-" : seed.identity()) + " " + host.committedTransitions() + " "
         + host.outputBytes());
 
-    // Every target gets a reference. A directory name cannot tell us which
-    // programs need quantum lowering. Several quantum tutorials are classical.
+    // Every stage reads the same original files. Compile all targets before
+    // accepting the set, including classical tutorials under quantum/.
     for (Target target : manifest.targets()) {
       String name = target.name();
       try {
         Example example = select(target, entries, libraries, direct);
         byte[] artifact = example.reference();
         long transitions = 0;
-        boolean supported = example.kind() == ProgramKind.CLASSICAL;
         if (seed == null) {
           PackageProject.writeNewAtomically(inputs.resolve(name + ".frame"), example.frame());
-        } else if (supported) {
+        } else {
           var compiled = BootstrapCompilerCommand.rebuild(seed.program(), example.frame(), host);
           artifact = compiled.artifact();
           transitions = compiled.transitions();
         }
 
-        Execution execution = supported ? exercise(name, example.reference(), artifact) : null;
-        if (seed == null || supported) {
-          PackageProject.writeNewAtomically(output.resolve(name + ".wbc"), artifact);
-        }
-
+        Execution execution = exercise(name, example.reference(), artifact);
+        PackageProject.writeNewAtomically(output.resolve(name + ".wbc"), artifact);
         out.println(name + " " + example.kind() + " " + PackageProject.sha256(example.frame())
-            + " " + PackageProject.sha256(artifact) + " " + transitions + " "
-            + (execution == null ? "deferred" : execution.report()));
+            + " " + PackageProject.sha256(artifact) + " " + transitions + " " + execution.report());
       } catch (IOException | RuntimeException failure) {
         throw new IOException("Example " + name + ": " + failure.getMessage(), failure);
       }
@@ -175,9 +186,9 @@ final class BootstrapExamples {
     }
   }
 
-  record Execution(long steps, int rewound, Fixture fixture) {
+  record Execution(long steps, int rewound, String details) {
     String report() {
-      return steps + " " + rewound + " " + fixture.mode() + " " + fixture.input() + " " + fixture.output();
+      return steps + " " + rewound + " " + details;
     }
   }
 
@@ -188,6 +199,12 @@ final class BootstrapExamples {
         || program.maxSteps() != Program.DEFAULT_MAX_STEPS
         || program.maxHistoryRecords() != Program.DEFAULT_MAX_HISTORY) {
       throw new IOException("Unexpected example encoding or limits");
+    }
+
+    // The classical entry of a workflow only halts. Running it would skip
+    // every measurement, classical call and assertion in the program.
+    if (program.kind() != ProgramKind.CLASSICAL) {
+      return workflow(program);
     }
 
     Fixture fixture = Fixture.forTarget(name);
@@ -220,6 +237,85 @@ final class BootstrapExamples {
       throw new IOException("Replay changed the example result");
     }
 
-    return new Execution(halted.sequence(), rewound, fixture);
+    return new Execution(halted.sequence(), rewound,
+        fixture.mode() + " " + fixture.input() + " " + fixture.output());
+  }
+
+  private static Execution workflow(Program program) throws IOException {
+    boolean dynamic = program.quantumCircuits().stream()
+        .anyMatch(circuit -> !circuit.operations().isEmpty()
+            && circuit.operations().getFirst() instanceof PrepareOperation);
+    QuantumTarget target = dynamic ? new DynamicStateVectorTarget() : new StateVectorTarget();
+    var store = new HybridRunStore();
+    var run = HybridRun.start(program, target);
+    var initial = run.snapshot().continuation();
+    run.beginTransaction();
+
+    // Restore at every suspension. A second submission would change the job
+    // ID. A different basis, circuit, shot count or seed fails recovery.
+    List<String> jobs = new ArrayList<>();
+    run.advance();
+    while (run.status() == RunStatus.WAITING) {
+      var saved = store.decode(store.encode(run.snapshot()));
+      jobs.add(saved.continuation().pendingJobId());
+      run = HybridRun.restore(program, target, saved);
+      run.resume(Duration.ofSeconds(1));
+    }
+
+    var result = run.result();
+    var recorded = store.decode(store.encode(run.snapshot()));
+    var replay = HybridRun.replay(program, recorded);
+    long measurements = program.workflow().stream()
+        .filter(step -> step.opcode() == WorkflowOpcode.MEASURE).count();
+    var submissions = recorded.events().stream()
+        .filter(event -> event.kind() == HybridEventKind.QUANTUM_SUBMITTED).toList();
+    if (measurements == 0 || measurements != jobs.size() || measurements != result.measurements().size()
+        || jobs.stream().distinct().count() != measurements || !jobs.equals(result.quantumJobs())
+        || !jobs.equals(submissions.stream().map(HybridEvent::jobId).toList())
+        || !jobs.equals(replay.quantumJobs()) || !result.globals().equals(replay.globals())
+        || !result.measurements().equals(replay.measurements()) || result.output().length != 0
+        || replay.output().length != 0 || result.workflowSteps() != program.workflow().size()
+        || replay.workflowSteps() != result.workflowSteps()) {
+      throw new IOException("Workflow recovery or replay changed the result");
+    }
+
+    // Run and job IDs belong to this execution. Only submission identities
+    // and observations travel between hosts. Sort globals by source spelling.
+    String boundary = checkTransaction(program, run, initial.globals());
+    String values = result.measurements().stream().map(String::valueOf).collect(Collectors.joining(","));
+    String globals = new TreeMap<>(result.globals()).entrySet().stream()
+        .map(entry -> entry.getKey() + "=" + entry.getValue()).collect(Collectors.joining(","));
+    String identities = submissions.stream().map(HybridEvent::detail).collect(Collectors.joining(","));
+    return new Execution(result.workflowSteps(), 0, target.descriptor().adapter() + " " + boundary
+        + " " + values + " " + globals + " " + identities);
+  }
+
+  private static String checkTransaction(Program program, HybridRun run, Map<String, Long> initial)
+      throws IOException {
+    var completed = run.snapshot();
+    if (program.workflow().stream().anyMatch(step -> step.opcode() == WorkflowOpcode.COMMIT)) {
+      if (run.transactionPhase() != TransactionPhase.COMMITTED || completed.commitHorizon() < 0) {
+        throw new IOException("Missing workflow commit");
+      }
+
+      try {
+        run.abortTransaction();
+      } catch (HybridRunException expected) {
+        if (completed.equals(run.snapshot())) {
+          return "committed";
+        }
+      }
+      throw new IOException("Workflow crossed its commit boundary");
+    }
+
+    // Abort discards observations. It can only restore classical state.
+    var abort = run.abortTransaction();
+    var restored = run.snapshot().continuation();
+    if (completed.commitHorizon() != -1 || !abort.observationDiscarded()
+        || completed.activeBranch().equals(abort.activeBranch()) || restored.workflowIndex() != 0
+        || !restored.globals().equals(initial) || restored.waiting()) {
+      throw new IOException("Workflow abort did not restore its checkpoint");
+    }
+    return "discarded";
   }
 }

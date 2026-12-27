@@ -299,18 +299,19 @@ close this WIP's whole-compiler acceptance gate.
 - [x] Stage 1 and stage 2 `.wbc` artifacts are byte-identical in clean CI.
   The [five-stage build](https://github.com/typeobject/wheeler/actions/runs/52093004257/job/161075945656)
   compared all 4,007,704 bytes from each derivation.
-- [x] Compare all 35 classical example artifacts with stage 0 in the cold build.
-  The diverse compiler and stages 1, 2 and 3 read separate physical source
-  windows. Verify the bytes, execute each artifact, rewind and replay it.
-  Record the 14 quantum and three hybrid references separately.
-- [ ] Stage 0, stage 1, and stage 2 produce identical artifacts for every accepted example.
+- [x] Stage 0, stage 1 and stage 2 produce identical artifacts for every accepted
+  example. The [cold build](../../public/reference/bootstrap.md#compare-all-example-targets)
+  also compares the diverse compiler and stage 3. It checks all 52 artifacts
+  before publication. Each classical program must rewind and replay.
 - [ ] All stages produce the same stable diagnostics for the negative corpus.
 - [x] Canonical CI reproduces the alternate stage 0, builds the complete workspace, and emits the same verified artifact tree under Temurin and Zulu JDK 26 on separate clean workers. The final job compares every output byte before accepting the run, and build identities exclude checkout paths.
 - [x] Thirty-two deterministic pseudo-random whitespace, line-comment, and block-comment layouts reproduce the baseline source-map-free artifact bytes in stage 0 and the Wheeler compiler.
 - [ ] Deterministic collection tests vary insertion history and host hash seeds.
 - [x] The accepted compiler profile enforces source, token, statement, local, function, call, recursion, arena, artifact, output, history, and transition ceilings before publication. Boundary and first-excess fixtures require untouched output after failure. Wider closure profiles retain their own explicit bounds.
 - [x] The accepted shared corpus rejects malformed UTF-8, signed literal overflow, excessive structured nesting, cyclic imports, duplicate or ambiguous symbols, and malformed bytecode before output. Stage 0 and the Wheeler verifier or compiler agree on acceptance and atomic failure. Closure-wide diagnostic text parity remains.
-- [ ] The self-hosted compiler emits classical, coherent, quantum, and hybrid examples accepted by the independent verifier.
+- [x] The independent verifier accepts the compiler's classical, coherent,
+  quantum and hybrid examples. The 17 workflows recover each waiting job,
+  replay without a target and check the transaction boundary.
 - [ ] The recovery seed can rebuild its successor from a clean checkout.
 - [ ] Diverse double compilation reproduces the candidate artifact without executing candidate-produced code before comparison.
 - [ ] The bootstrap manifest binds both derivation paths, source trees, tools, options, limits, verifiers, and complete output identities.

@@ -8,12 +8,13 @@ starts from two clean exports, compiles the locked compiler and core packages
 and checks a separate ECJ derivation before running the candidate. Stage 1
 builds stage 2 and stage 2 builds stage 3. All five artifacts must agree.
 
-The cold build checks all 35 classical examples through the diverse compiler
-and stages 1, 2 and 3. Each artifact must match stage 0 byte for byte and
-pass execution, rewind and replay. Only stage 0 builds the other 17 examples.
+The cold build checks all 52 examples through the diverse compiler and
+stages 1, 2 and 3. All artifacts must match stage 0 byte for byte. The VM
+executes, rewinds and replays the 35 classical programs. The 17 quantum and
+hybrid workflows recover each pending job and replay without a target.
 
-Ordinary builds still use Java stage 0. Quantum and hybrid lowering, diagnostic
-parity, review of the opaque host inputs and native recovery remain open.
+Ordinary builds still use Java stage 0. Diagnostic parity, review of the
+opaque host inputs and native recovery remain open.
 See the [reproduction procedure](../../public/reference/bootstrap.md#reproduce-the-compiler-from-source).
 
 This page owns the cross-proposal progress summary. Individual WIPs own contracts
