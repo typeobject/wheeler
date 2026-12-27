@@ -1,0 +1,14 @@
+schema: 2
+limits:
+  source-bytes: 32768
+  tokens: 4096
+  nesting: 256
+  declarations: 4096
+  symbols: 16384
+  instructions: 131072
+  diagnostics: 1
+  heap-bytes: 33554432
+  stack-depth: 1024
+  steps: 4000000
+  output-bytes: 4194304
+  committed-transitions: 4000000000

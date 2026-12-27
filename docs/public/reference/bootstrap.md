@@ -528,7 +528,7 @@ compiler graph.
 
 ## Options and limits
 
-The accepted options record is:
+Schema 1 keeps the source-order frame layout and its original identity:
 
 ```yaml
 schema: 1
@@ -538,9 +538,10 @@ compiler:
 ```
 
 Source maps may be enabled only when normalized logical source identities enter
-canonical output.
+canonical output. Schema 2 adds `packed-frames: true` after `source-maps`. A
+source-order build must use schema 1. Each layout has one encoding.
 
-The limits record is:
+The schema-1 limits record is:
 
 ```yaml
 schema: 1
@@ -557,9 +558,27 @@ limits:
   steps: 10000000
 ```
 
-Every value is a positive canonical integer no greater than 1,073,741,824. Both
-derivations must use the named limits. Hashing one file while executing another
-policy would make the provenance false.
+Each of these ten fields accepts a positive canonical integer up to
+1,073,741,824. Schema 2 preserves those limits and appends two fields in order:
+
+```yaml
+  output-bytes: 4194304
+  committed-transitions: 4000000000
+```
+
+Both host limits must be positive. The example shows their maxima. The first
+sets the size of the VM output buffer. The second limits the number of calls to
+`stepWithoutRewindHistory` that can commit during a compiler run. The host checks
+this limit before each transition. The `steps` field still governs `run()` and
+static step certificates in the emitted program.
+
+`bootstrap/compiler/wheeler.compiler-options.yaml` and
+`bootstrap/compiler/wheeler.compiler-limits.yaml` select the physical compiler
+policy. The compiler uses packed frames, no source maps, 32,768 bytes and 4,096
+tokens per source, 131,072 instructions across both directions, 32 MiB of live
+storage, and 4,000,000 program steps. Both derivations must use the same records.
+The Java and Wheeler decoders reject missing fields, excess values and changes
+in field order before publishing an identity.
 
 ## Toolchain provenance
 

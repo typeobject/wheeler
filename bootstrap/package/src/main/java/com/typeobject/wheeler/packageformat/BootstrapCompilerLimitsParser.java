@@ -2,6 +2,7 @@ package com.typeobject.wheeler.packageformat;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Set;
 
 /** Strict decoder for {@code wheeler.compiler-limits.yaml}. */
@@ -25,12 +26,23 @@ public final class BootstrapCompilerLimitsParser {
     CanonicalYaml.fields(root, Set.of("schema", "limits"), "compiler limits");
     int schema = CanonicalYaml.integer(
         CanonicalYaml.required(root, "schema", "compiler limits"), "schema");
-    if (schema != BootstrapCompilerLimits.SCHEMA_VERSION) {
+    if (schema != 1 && schema != BootstrapCompilerLimits.SCHEMA_VERSION) {
       throw new PackageFormatException("Unsupported compiler limits schema " + schema);
     }
     CanonicalYaml.Mapping limits = CanonicalYaml.mapping(
         CanonicalYaml.required(root, "limits", "compiler limits"), "compiler limits.limits");
-    CanonicalYaml.fields(limits, LIMIT_FIELDS, "compiler limits.limits");
+
+    BootstrapCompilerLimits.HostExecution host = null;
+    var fields = new HashSet<>(LIMIT_FIELDS);
+    if (schema == BootstrapCompilerLimits.SCHEMA_VERSION) {
+      fields.add("output-bytes");
+      fields.add("committed-transitions");
+      var transitions = CanonicalYaml.required(limits, "committed-transitions", "compiler limits");
+      host = new BootstrapCompilerLimits.HostExecution(integer(limits, "output-bytes"),
+          CanonicalYaml.longInteger(transitions, "committed-transitions"));
+    }
+
+    CanonicalYaml.fields(limits, fields, "compiler limits.limits");
     return new BootstrapCompilerLimits(
         integer(limits, "source-bytes"),
         integer(limits, "tokens"),
@@ -41,7 +53,7 @@ public final class BootstrapCompilerLimitsParser {
         integer(limits, "diagnostics"),
         integer(limits, "heap-bytes"),
         integer(limits, "stack-depth"),
-        integer(limits, "steps"));
+        integer(limits, "steps"), host);
   }
 
   private static int integer(CanonicalYaml.Mapping limits, String name) {

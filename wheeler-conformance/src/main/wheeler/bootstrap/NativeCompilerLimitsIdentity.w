@@ -20,7 +20,7 @@ classical class NativeCompilerLimitsIdentity {
     return 18;
   }
 
-  private ParsedLimit parseLimit(
+  private ParsedLimit parsePositive(
     borrow byteview source,
     long cursor,
     borrow mut bytes expected,
@@ -29,7 +29,9 @@ classical class NativeCompilerLimitsIdentity {
     cursor = consumeMetadata(source, cursor, expected, prefixLength);
     long digitStart = cursor;
     long value = 0;
-    while (cursor < bufferLength(source)) limit 10 {
+    // Ten digits may be followed by a newline. Stop before reading an
+    // eleventh digit so the delimiter check rejects it without overflow.
+    while (cursor - digitStart < 10) limit 10 {
       long scalar = source[cursor];
       if (47 < scalar) {
         if (scalar < 58) {
@@ -49,13 +51,36 @@ classical class NativeCompilerLimitsIdentity {
     }
 
     requireMetadata(0 < value);
-    requireMetadata(value < 1073741825);
     setByte(expected, 0, 10);
     cursor = consumeMetadata(source, cursor, expected, 1);
     return new ParsedLimit(cursor, value);
   }
 
-  /// Publishes SHA-256 only for exact canonical schema-1 limits.
+  private ParsedLimit parseLimit(
+    borrow byteview source,
+    long cursor,
+    borrow mut bytes expected,
+    long prefixLength
+  ) {
+    ParsedLimit parsed = parsePositive(source, cursor, expected, prefixLength);
+    requireMetadata(parsed.value < 1073741825);
+    return parsed;
+  }
+
+  // Keep the program's step claim separate from the host loop that drives
+  // the compiler one committed transition at a time.
+  private long hostLimits(borrow byteview source, long cursor, borrow mut bytes expected) {
+    writeAscii(expected, 0, "  output-bytes: ");
+    ParsedLimit output = parseLimit(source, cursor, expected, 16);
+    requireMetadata(output.value < 4194305);
+
+    writeAscii(expected, 0, "  committed-transitions: ");
+    ParsedLimit transitions = parsePositive(source, output.cursor, expected, 25);
+    requireMetadata(transitions.value < 4000000001);
+    return transitions.cursor;
+  }
+
+  /// Publishes SHA-256 only after checking every program and host limit.
   ///
   /// - Effects: Mutates fixture state and caller-owned identity output.
   entry void main(borrow byteview source, borrow mut bytes identity) {
@@ -64,6 +89,11 @@ classical class NativeCompilerLimitsIdentity {
     region arena = new region(1400, 6);
     bytes expected = allocateBytes(arena, 64);
     long headerLength = writeHeader(expected);
+    boolean committed = source[8] == 50;
+    if (committed) {
+      setByte(expected, 8, 50);
+    }
+
     long cursor = consumeMetadata(source, 0, expected, headerLength);
 
     writeAscii(expected, 0, "  source-bytes: ");
@@ -96,10 +126,15 @@ classical class NativeCompilerLimitsIdentity {
     writeAscii(expected, 0, "  steps: ");
     ParsedLimit steps = parseLimit(source, cursor, expected, 9);
     cursor = steps.cursor;
-    requireMetadata(cursor == bufferLength(source));
+    long count = 10;
+    if (committed) {
+      cursor = hostLimits(source, cursor, expected);
+      count += 2;
+    }
 
+    requireMetadata(cursor == bufferLength(source));
     publishSha256(source, identity, arena);
-    limitCount = 10;
+    limitCount = count;
     published = 1;
     setOutputLength(identity, 32);
     drop(expected);

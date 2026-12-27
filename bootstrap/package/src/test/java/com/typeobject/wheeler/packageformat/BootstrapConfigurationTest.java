@@ -25,6 +25,39 @@ final class BootstrapConfigurationTest {
   }
 
   @Test
+  void distinguishesTheHostBudgetFromTheProgramStepClaim() {
+    var host = new BootstrapCompilerLimits.HostExecution(4_194_304, 4_000_000_000L);
+    var limits = new BootstrapCompilerLimits(32_768, 4_096, 256, 4_096, 16_384,
+        131_072, 1, 33_554_432, 1_024, 4_000_000, host);
+    var parser = new BootstrapCompilerLimitsParser();
+    assertEquals(limits, parser.parse(limits.canonicalBytes()));
+
+    String text = limits.canonicalText();
+    for (String invalid : new String[] {
+        text.replace("schema: 2", "schema: 1"), text.replace("4194304", "4194305"),
+        text.replace("4000000000", "4000000001"), text.replace("4000000000", "04000000000"),
+        text.replace("steps: 4000000", "steps: 4000000000"), text.replace("4000000000", "0"),
+        text.replace("  output-bytes: 4194304\n", "")}) {
+      assertThrows(PackageFormatException.class,
+          () -> parser.parse(invalid.getBytes(StandardCharsets.UTF_8)));
+    }
+  }
+
+  @Test
+  void keepsSourceOrderOptionsDistinctFromPackedFrames() {
+    var packed = new BootstrapCompilerOptions("bootstrap-1", false, true);
+    var parser = new BootstrapCompilerOptionsParser();
+    assertEquals(packed, parser.parse(packed.canonicalBytes()));
+
+    String text = packed.canonicalText();
+    for (String invalid : new String[] {text.replace("schema: 2", "schema: 1"),
+        text.replace("true", "false"), text.replace("  packed-frames: true\n", "")}) {
+      assertThrows(PackageFormatException.class,
+          () -> parser.parse(invalid.getBytes(StandardCharsets.UTF_8)));
+    }
+  }
+
+  @Test
   void toolchainProvenanceRoundTripsCanonically() {
     BootstrapToolchain toolchain = new BootstrapToolchain(
         BootstrapToolchain.Kind.RECOVERY_SEED,
