@@ -141,6 +141,11 @@ just `main` can declare 254 globals. The compiler numbers them in declaration
 order and sorts their names separately. The source-local interpreter still
 accepts eight globals.
 
+A typed `for` loop declares its local and evaluates its limit once. It tests
+its condition before charging each iteration. `continue` runs the update
+before the next test. `break` skips the update. In a nested `while` loop,
+`continue` goes straight to that loop's test.
+
 Use `0xffffffff` for a tool with one exact normal dependency on a library
 that has no dependencies. The caller reads the expected identities from the
 selected package lock. The header contains these fields in order:
@@ -412,7 +417,7 @@ metadata handoff, not complete nominal source compilation.
 
 Source keywords, Boolean literals, primitive types, intrinsics, and native test
 metadata now use exact word codes instead of token hashes. The fixed vocabulary
-contains 73 spellings and does not limit identifier length. The longest intrinsic,
+contains 83 spellings and does not limit identifier length. The longest intrinsic,
 `setOutputLength`, takes a mutable bytes loan and a signed length. A compiled
 entry can read a byte view, write bytes and publish the used part of the output.
 

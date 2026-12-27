@@ -43,8 +43,10 @@ classical class KeywordTokens {
   public const long TOKEN_MATCH = 103668165;
   /// Branches to the enclosing loop exit.
   public const long TOKEN_BREAK = 94001407;
-  /// Branches to the enclosing loop test.
+  /// Branches to the enclosing loop's update or test.
   public const long TOKEN_CONTINUE = 2825521278119;
+  /// Introduces a loop with a local initializer and an assignment update.
+  public const long TOKEN_FOR = 101577;
   /// Names the source-word code for `while`.
   public const long TOKEN_WHILE = 113101617;
   /// Names the source-word code for `limit`.

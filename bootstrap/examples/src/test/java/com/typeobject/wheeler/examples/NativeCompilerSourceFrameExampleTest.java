@@ -5,13 +5,16 @@ import static com.typeobject.wheeler.examples.NativeCompilerBinaryInputExampleTe
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.typeobject.wheeler.compiler.CompilerException;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.MachineStatus;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
+import com.typeobject.wheeler.core.vm.VmTrap;
 import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -114,6 +117,65 @@ final class NativeCompilerSourceFrameExampleTest {
         source.replace("state long value0", "state long value253"),
         source.replace("value0 = 0;", "value0 = unknown;"))) {
       assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 32_768);
+    }
+  }
+
+  @Test
+  void evaluatesForLimitsOnceAndRunsTheUpdateAfterContinue() throws Exception {
+    var compiler = serializedCompiler();
+    String control = Files.readString(Path.of("src/main/wheeler/classical/control/BootstrapControl.w"));
+    String nested = """
+        classical class Nested {
+          state long calls = 0;
+          state long updates = 0;
+          state long sum = 0;
+          long maximum() { calls += 1; return 4; }
+          long step() { updates += 1; return 1; }
+          entry void main() {
+            for (long i = 0; i < 4; i += step()) limit maximum() {
+              if (i == 0) { continue; }
+              if (i == 3) { break; }
+              for (long j = 4; 0 < j; j -= 1) limit 4 {
+                if (j == 4) { continue; }
+                if (j == 1) { break; }
+                sum += i * j;
+              }
+            }
+            assert(calls == 1);
+            assert(updates == 3);
+            assert(sum == 15);
+          }
+        }
+        """;
+    for (String source : List.of(control, nested)) {
+      var frame = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+      var machine = new VirtualMachine(compare(compiler, new WheelerCompiler().compile(source), frame));
+      var start = machine.snapshot();
+      machine.run();
+      assertEquals(MachineStatus.HALTED, machine.status());
+      var finish = machine.snapshot();
+      while (machine.historySize() > 0) {
+        machine.rewindOne();
+      }
+
+      assertEquals(start, machine.snapshot());
+      machine.run();
+      assertEquals(finish, machine.snapshot());
+    }
+
+    String limited = nested.replace("limit maximum()", "limit 2");
+    var frame = BootstrapCompilerInput.sources(List.of(limited.getBytes(UTF_8)), 0);
+    var machine = new VirtualMachine(compare(compiler, new WheelerCompiler().compile(limited), frame));
+    assertThrows(VmTrap.class, machine::run);
+    assertEquals(2, machine.global("updates"));
+    assertEquals(5, machine.global("sum"));
+
+    for (String bad : List.of(nested.replace("long i = 0", "i = 0"),
+        nested.replace("i < 4;", "i;"), nested.replace("i += step()", "step()"),
+        nested.replace("i += step()", "i += true"), nested.replace("limit maximum()", "limit true"),
+        nested.replace("limit maximum()", ""))) {
+      assertThrows(CompilerException.class, () -> new WheelerCompiler().compile(bad));
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 4096);
     }
   }
 

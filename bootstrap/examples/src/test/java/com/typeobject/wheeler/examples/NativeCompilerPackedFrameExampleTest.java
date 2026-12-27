@@ -40,6 +40,24 @@ final class NativeCompilerPackedFrameExampleTest {
   }
 
   @Test
+  void packsForUpdatesAfterNestedWhileExits() throws Exception {
+    check(executableRoot("", """
+        entry void main() {
+          for (long i = 0; i < 4; i = i + 1) limit 4 {
+            if (i == 0) { continue; }
+            long j = 0;
+            while (j < 5) limit 5 {
+              j += 1;
+              if (j == 1) { continue; }
+              if (j == 4) { break; }
+              outcome += 7;
+            }
+          }
+        }
+        """));
+  }
+
+  @Test
   void distinguishesReverseCallsFromAnOrdinaryName() throws Exception {
     // Both package comparison loops count down with a local named reverse.
     check(executableRoot("", """
