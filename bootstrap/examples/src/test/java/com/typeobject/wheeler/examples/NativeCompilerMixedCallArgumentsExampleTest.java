@@ -12,6 +12,30 @@ import org.junit.jupiter.api.Test;
 /** Differential evidence for mixed signed and Boolean wide-call sources. */
 final class NativeCompilerMixedCallArgumentsExampleTest {
   @Test
+  void bindsASignedConstantToABooleanResultCall() throws Exception {
+    String source = """
+        module example.signed_argument;
+        classical class SignedArgument {
+          private const long MINIMUM = -9223372036854775808;
+          private const boolean READY = true;
+
+          private boolean negative(long value) {
+            return value < 0;
+          }
+
+          public boolean below() {
+            boolean result = negative(MINIMUM);
+            return result;
+          }
+        }
+        """;
+
+    Program compiler = assertLocalLibrary(source, "example.signed_argument");
+    NativeModuleCompilerHarness.assertTrap(
+        compiler, List.of(), source.replace("negative(MINIMUM)", "negative(READY)"));
+  }
+
+  @Test
   void compilesImportedMixedThreeArgumentCallsByteForByte() throws Exception {
     String dependency = """
         module example.mixed_three_dependency;
