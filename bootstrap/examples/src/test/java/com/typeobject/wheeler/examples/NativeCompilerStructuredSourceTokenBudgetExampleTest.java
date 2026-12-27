@@ -14,6 +14,21 @@ import org.junit.jupiter.api.Test;
 /** Checks physical source orchestrators before paying for a complete archive pass. */
 final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   @Test
+  void lowersAndPacksEveryExecutableBodyInNativeFrames() throws Exception {
+    String source = "compiler/closure/linking/executable/";
+    checkFrames(source + "BodyCalls.w",
+        source + "BodyCatalog.w",
+        source + "BodyExpressions.w",
+        source + "BodyFrame.w",
+        source + "BodyStatements.w",
+        source + "ExecutableBodies.w",
+        source + "PackedFrame.w",
+        "compiler/ir/InstructionForms.w",
+        "compiler/syntax/tokens/words/SourceLongWords.w",
+        "compiler/syntax/tokens/words/SourceShortWords.w");
+  }
+
+  @Test
   void keepsTheStructuredCompilerWithinTheScannerAndFrameLimits() throws Exception {
     String source = "compiler/closure/products/source/";
     checkFrames(source + "StructuredSourceModuleCompiler.w",

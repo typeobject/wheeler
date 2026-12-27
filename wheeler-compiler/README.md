@@ -42,11 +42,14 @@ A length from 1 through 16,777,216 selects the package archive followed by
 its rooted module manifest. `0xffffffff` selects a tool and one locked leaf
 library. See the [binary input layout](../docs/public/reference/bootstrap.md).
 
-The compiler accepts single modules, scalar constant imports and calls to
-dependencies with primitive signatures and supported structured bodies. A
-module can declare records, variants and enums alongside those functions.
-Fields can refer to local types, direct public imports and fixed scalar arrays.
-Nominal function bodies remain open. Only the root can carry globals.
+Bit 31 of the tool archive length selects packed classical frames. Clear that
+bit before measuring the archive. The selector occupies byte 3 in an ordinary
+frame and byte 7 after the locked marker. Zero still selects a single source.
+
+Package calls admit records, variants, arrays and slices alongside scalars and
+storage loans. Fields can refer to local types, direct public imports and fixed
+scalar arrays. The body compiler resolves each field in the declaring module.
+Only the root can carry globals.
 Dependencies can declare claims on their own functions. The linker qualifies
 their names as `module::claim` and keeps root claim names bare.
 
@@ -81,12 +84,10 @@ The compiler entry and physical tests share these checks:
    `ModuleSymbols.w` and `ModuleCallables.w` share the lease and import checks
    in `DeclarationInputs.w`. Each pass reuses one set of scanner columns and
    publishes only after every source in the closure passes.
-6. Structured compilation lowers selected source bodies into canonical module
-   artifacts. Archive emission consumes lexical module and class-name ranges
-   from declaration products. Comments do not define another declaration identity.
-   Callable-free products use the same checked source-local class-name ranges.
-   Constant lookup compares lexical uses with packed names, without reconstructing
-   local source offsets or reopening dependency source.
+6. `ExecutableBodies.w` reads the original callable ranges and appends code,
+   descriptors, local types, globals, names and proofs in declaration order.
+   Imported constants and signatures come from the catalog. A body never
+   includes a copy of a dependency or a generated signature stub.
 7. The linker resolves stable callable and aggregate identities, rebases code
    and type windows, deduplicates strings, and emits a verified canonical
    container before publishing its identity.
@@ -102,11 +103,11 @@ uses the digest of its own package, even when the library function comes first.
 Every package uses `ExecutableCompiler.w`, even a single module or a root
 that imports only constants. `CallableInputs.w` assigns function IDs in import
 order, visiting each dependency before its caller. `ExecutableCompiler.w`
-compiles one module at a time. `ExecutableProducts.w` copies the local functions,
-their types and their names before reusing the module buffer. A call to a local
-function adds the module base. An imported call uses its resolved identity.
-The last module binds the executable entry. The serialized compiler links and
-runs a chain of 25 helpers and one `main` with byte-for-byte stage-0 evidence.
+compiles one module at a time. `BodyCatalog.w` indexes names by kind and
+restricts lookup to the current module and its direct public imports. Both
+local and imported calls use the final function table. The last module binds
+the executable entry. `ExecutableProducts.w` sends the completed windows to
+the canonical section writers.
 
 `ModuleCallables.w` counts named types separately from functions. Before body
 compilation, `ExecutableLayouts.w` reads each module that declares a type or
@@ -116,11 +117,25 @@ local declarations and direct public imports. A qualified name selects its
 module first. A public signature cannot expose a private type.
 
 `ExecutableTypes.w` merges array and slice references with fields in source
-order. `AggregateDescriptorRows.w` gives equal structural types one final ID
-across modules. The linker qualifies descriptor names after lookup. Fields
-and cases keep their local names. The index publishes callable availability
-only after every result and parameter has its final type. The body compiler
-still requires primitive signatures.
+order, including types first seen inside a body. `AggregateDescriptorRows.w`
+gives equal structural types one final ID across modules. The linker qualifies
+descriptor names after lookup. Fields and cases keep their local names. The
+index publishes callable availability only after every result and parameter
+has its final type.
+
+`BodyFrame.w` binds original tokens to types and locals. `BodyExpressions.w`
+evaluates operands in source order. `BodyCalls.w` then assigns contiguous
+argument or constructor slots. `BodyStatements.w` places branches, loop exits
+and match arms relative to the function. A reversible update uses an immediate
+so its inverse can reconstruct the operation without reading a temporary.
+A method name or an opening brace after `reverse` starts an inverse call.
+A local named `reverse` still accepts assignments and updates.
+
+`PackedFrame.w` shares typed literals and safe reads in ordinary functions.
+It remaps branch targets and preserves loan transfers, argument windows and
+result pairs. A step proof must hold before and after packing. Reversible
+functions keep their source layout and adjacent inverse code. Both layouts
+use the same artifact format and the same 256-local source frame.
 
 `ArtifactDirectory.w` shares the format 1.0 header between the core and linked
 writers. Product readers check all directory rows before using a section. A
@@ -422,7 +437,7 @@ bounded helper compiler below.
 
 ### Package-manifest composition
 
-`compiler/syntax/tokens/words/SourceWords.w` classifies 73 fixed source words by
+`compiler/syntax/tokens/words/SourceWords.w` classifies 82 fixed source words by
 exact, length-bearing ASCII lanes. `Tokens.w` checks token-column windows before
 projecting those ranges. Keyword, Boolean, primitive-type, intrinsic, and native
 test-metadata consumers no longer use token hashes. The 15-byte vocabulary

@@ -37,6 +37,14 @@ classical class KeywordTokens {
   public const long TOKEN_ASSERT = 2886759238;
   /// Names the source-word code for `if`.
   public const long TOKEN_IF = 3357;
+  /// Starts the second arm of a conditional.
+  public const long TOKEN_ELSE = 3116345;
+  /// Introduces a variant dispatch.
+  public const long TOKEN_MATCH = 103668165;
+  /// Branches to the enclosing loop exit.
+  public const long TOKEN_BREAK = 94001407;
+  /// Branches to the enclosing loop test.
+  public const long TOKEN_CONTINUE = 2825521278119;
   /// Names the source-word code for `while`.
   public const long TOKEN_WHILE = 113101617;
   /// Names the source-word code for `limit`.
@@ -53,6 +61,14 @@ classical class KeywordTokens {
   public const long TOKEN_BYTES = 94224491;
   /// Names the source-word code for intrinsic `allocateBytes`.
   public const long TOKEN_ALLOCATE_BYTES = 7757814110573215534;
+  /// Allocates words from a region.
+  public const long TOKEN_ALLOCATE = 2767771471677;
+  /// Allocates a map from a region.
+  public const long TOKEN_ALLOCATE_MAP = 82454679912806623;
+  /// Validates a UTF-8 sequence.
+  public const long TOKEN_UTF8_VALID = 103071925645067;
+  /// Counts the scalars in a UTF-8 sequence.
+  public const long TOKEN_UTF8_COUNT = 103071908524062;
   /// Names the source-word code for `drop`.
   public const long TOKEN_DROP = 3092207;
   /// Names the source-word code for intrinsic `freezeUtf8`.
@@ -75,6 +91,8 @@ classical class KeywordTokens {
   public const long TOKEN_UTF8_WIDTH = 103071926799573;
   /// Names the source-word code for intrinsic `set`.
   public const long TOKEN_SET = 113762;
+  /// Names the source-word code for raw `writeAscii` statements.
+  public const long TOKEN_WRITE_ASCII = 3246539345394354;
   /// Names the source-word code for intrinsic `setByte`.
   public const long TOKEN_SET_BYTE = 105063682186;
   /// Names the source-word code for the `setOutputLength` host effect.

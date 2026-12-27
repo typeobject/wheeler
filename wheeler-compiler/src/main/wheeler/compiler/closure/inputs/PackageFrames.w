@@ -16,6 +16,17 @@ classical class PackageFrames {
   /// An absent library has zero length. All offsets address the host loan.
   public record CompilerPackages(PackageWindow tool, PackageWindow library) {}
 
+  /// The layout bit belongs to the tool length. The locked marker and
+  /// the exact bytes covered by each package digest stay unchanged.
+  public boolean packedCompilerInput(borrow byteview input) {
+    long field = readUnsigned(input, 0, 4);
+    if (field == LOCKED) {
+      field = readUnsigned(input, 4, 4);
+    }
+
+    return 0 < field / PACKED_FRAMES;
+  }
+
   private void checkLengths(long archive, long graph) {
     assert(0 < archive);
     assert(archive < MAX_ARCHIVE_BYTES + 1);
@@ -42,7 +53,7 @@ classical class PackageFrames {
     }
 
     assert(HEADER < length);
-    long archive = readUnsigned(input, 4, 4);
+    long archive = readUnsigned(input, 4, 4) % PACKED_FRAMES;
     long graph = readUnsigned(input, 8, 4);
     long dependency = readUnsigned(input, 12, 4);
     long imports = readUnsigned(input, 16, 4);

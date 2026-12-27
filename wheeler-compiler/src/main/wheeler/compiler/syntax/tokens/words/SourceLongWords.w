@@ -20,11 +20,27 @@ classical class SourceLongWords {
       return 0;
     }
 
+    if (sameWordLanes(head, tail, 139553654921263587, 29929)) {
+      return TOKEN_WRITE_ASCII;
+    }
+
     long allocateBytesHead = 127142469400296037;
     long allocateBytesTail = 52332147443;
     boolean allocateBytesWord = sameWordLanes(head, tail, allocateBytesHead, allocateBytesTail);
     if (allocateBytesWord == true) {
       return TOKEN_ALLOCATE_BYTES;
+    }
+
+    if (sameWordLanes(head, tail, allocateBytesHead, 3371248)) {
+      return TOKEN_ALLOCATE_MAP;
+    }
+
+    if (sameWordLanes(head, tail, 138436431891166825, 228)) {
+      return TOKEN_UTF8_VALID;
+    }
+
+    if (sameWordLanes(head, tail, 138436431851551470, 244)) {
+      return TOKEN_UTF8_COUNT;
     }
 
     long bufferLengthHead = 127744793202435685;

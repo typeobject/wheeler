@@ -1,0 +1,145 @@
+package com.typeobject.wheeler.examples;
+
+import static com.typeobject.wheeler.examples.NativeCompilerBinaryInputExampleTest.assertRejected;
+import static com.typeobject.wheeler.examples.NativeCompilerBinaryInputExampleTest.compile;
+import static com.typeobject.wheeler.examples.NativeCompilerBinaryInputExampleTest.serializedCompiler;
+import static com.typeobject.wheeler.examples.NativeCompilerProductFixtures.executableCalls;
+import static com.typeobject.wheeler.examples.NativeCompilerProductFixtures.executableRoot;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.typeobject.wheeler.compiler.CompilerException;
+import com.typeobject.wheeler.compiler.WheelerCompiler;
+import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
+import com.typeobject.wheeler.core.vm.VirtualMachine;
+import com.typeobject.wheeler.examples.NativeCompilerProductFixtures.Fixture;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+/** The two compilers must choose identical slots and branch coordinates. */
+final class NativeCompilerPackedFrameExampleTest {
+  @Test
+  void packsTypedConstantsAtJoinsAndKeepsSnapshotsAcrossLoops() throws Exception {
+    check(executableCalls("""
+        public long sum(long x, long y) { return x + y; }
+        """, """
+        entry void main() {
+          long n = 0;
+          while (n < 4) limit 4 {
+            long old = n;
+            n += 1;
+            if (old == 0) { continue; }
+            if (old == 3) { break; }
+            if (n == 2) { outcome += sum(20, old); } else { outcome += sum(20, 1); }
+          }
+        }
+        """));
+  }
+
+  @Test
+  void distinguishesReverseCallsFromAnOrdinaryName() throws Exception {
+    // Both package comparison loops count down with a local named reverse.
+    check(executableRoot("", """
+        private void reverse() { outcome += 1; }
+        private rev void bump() { outcome += 4; }
+        entry void main() {
+          long reverse = 2;
+          while (0 < reverse) limit 2 {
+            reverse -= 1;
+            reverse();
+          }
+          reverse = 40;
+          bump();
+          reverse bump();
+          outcome += reverse;
+        }
+        """));
+  }
+
+  @Test
+  void separatesResultSlotsParameterRunsAndAggregateWindows() throws Exception {
+    check(executableCalls("""
+        public record Pair(long a, long b) {}
+        public Pair pair(long a, long b) { return new Pair(a, b); }
+        """, """
+        private rev long next(long n) { return n + 1; }
+        theorem Undo proves inverse(next);
+        entry void main() {
+          long[3] numbers = new long[3](20, 21, 20);
+          long[] items = slice(numbers, 0, 2);
+          Pair result = pair(next(items[0]), items[1]);
+          outcome = result.a + result.b;
+        }
+        """));
+  }
+
+  @Test
+  void checksTheOriginalProofSubjectBeforeRemovingReads() throws Exception {
+    String members = """
+        private long read(long value) { return value; }
+        theorem Large proves steps(read, 4000000);
+        theorem Bound proves steps(read, 2);
+        entry void main() { outcome = read(42); }
+        """;
+    check(executableRoot("", members));
+
+    // The packed return fits one step. The source also reads the parameter.
+    var invalid = executableRoot("", members.replace("read, 2", "read, 1"));
+    assertThrows(CompilerException.class, invalid::referenceArtifact);
+    assertRejected(serializedCompiler(), frame(invalid), 4096);
+  }
+
+  @Test
+  void preservesReborrowsAndDropsAndRejectsAShortOutput() throws Exception {
+    Fixture fixture = executableCalls("""
+        public void write(borrow mut bytes target) { setByte(target, 0, 21); }
+        public long sum(borrow bytes x, borrow bytes y) { return x[0] + y[0]; }
+        """, """
+        private void forward(borrow mut bytes target) {
+          write(target);
+          outcome = sum(target, target);
+        }
+        entry void main() {
+          region arena = new region(1, 1);
+          bytes data = allocateBytes(arena, 1);
+          forward(data);
+          drop(data);
+          drop(arena);
+        }
+        """);
+
+    int size = check(fixture);
+    assertRejected(serializedCompiler(), frame(fixture), size - 1);
+  }
+
+  private static byte[] frame(Fixture fixture) {
+    byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+    input[3] |= (byte) 0x80;
+    return input;
+  }
+
+  private static int check(Fixture fixture) throws Exception {
+    Map<String, String> files = new LinkedHashMap<>();
+    fixture.sources().forEach((path, data) -> files.put(path, new String(data, StandardCharsets.UTF_8)));
+    String root = fixture.manifest().root();
+    var compiler = new WheelerCompiler(WheelerCompiler.FrameLayout.PACKED);
+    var expected = new BytecodeWriter().write(compiler.compileModuleFiles(files, root));
+    assertTrue(expected.length < fixture.referenceArtifact().length);
+
+    var machine = new VirtualMachine(compile(expected, frame(fixture), root));
+    var start = machine.snapshot();
+    machine.run();
+    assertEquals(42, machine.global("outcome"));
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(start, machine.snapshot());
+    machine.run();
+    assertEquals(42, machine.global("outcome"));
+    return expected.length;
+  }
+}

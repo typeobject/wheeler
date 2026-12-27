@@ -43,6 +43,10 @@ classical class SourceShortWords {
       return TOKEN_DROP;
     }
 
+    if (head == 482032101) {
+      return TOKEN_ELSE;
+    }
+
     if (head == ENUM_HEAD) {
       return TOKEN_ENUM;
     }
@@ -137,6 +141,10 @@ classical class SourceShortWords {
       return TOKEN_BORROW;
     }
 
+    if (head == 60907155691) {
+      return TOKEN_BREAK;
+    }
+
     if (head == 60922082035) {
       return TOKEN_BYTES;
     }
@@ -179,6 +187,10 @@ classical class SourceShortWords {
 
     if (head == 8169532305651) {
       return TOKEN_MAP_HAS;
+    }
+
+    if (head == 63824540136) {
+      return TOKEN_MATCH;
     }
 
     if (head == 8173265974885) {
@@ -247,6 +259,10 @@ classical class SourceShortWords {
       return TOKEN_ADJOINT;
     }
 
+    if (head == 127142469400296037) {
+      return TOKEN_ALLOCATE;
+    }
+
     if (head == 997802466963694) {
       return TOKEN_BOOLEAN;
     }
@@ -257,6 +273,10 @@ classical class SourceShortWords {
 
     if (head == 128281423354886004) {
       return TOKEN_COHERENT;
+    }
+
+    if (head == 128281633521122021) {
+      return TOKEN_CONTINUE;
     }
 
     if (head == 1006941865997539) {

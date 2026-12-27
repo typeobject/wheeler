@@ -1,17 +1,18 @@
-//! Compiles executable packages from scalar, callable and type products.
+//! Binds the complete package before appending any executable bodies.
 
 module wheeler.compiler.closure.executable_compiler;
 
-import wheeler.compiler.closure.callable_dependency_products;
+import wheeler.compiler.closure.body_catalog;
 import wheeler.compiler.closure.callable_inputs;
 import wheeler.compiler.closure.classical_proof_products;
+import wheeler.compiler.closure.executable_bodies;
 import wheeler.compiler.closure.executable_products;
 import wheeler.compiler.closure.imported_constant_values;
-import wheeler.compiler.closure.imported_structured_archive_module_compiler;
 import wheeler.compiler.closure.linked_function_section;
+import wheeler.compiler.closure.package_frames;
 import wheeler.compiler.closure.plan;
 import wheeler.compiler.closure.scoped_constant_products;
-import wheeler.compiler.closure.source_product_artifact;
+import wheeler.compiler.closure.source_entry_products;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.constant_product_schema;
 import wheeler.compiler.packages.manifest_kinds;
@@ -21,19 +22,17 @@ classical class ExecutableCompiler {
   private const long FUNCTIONS = MAX_CLOSURE_FUNCTIONS;
   private const long PARAMETERS = 16384;
   private const long STRINGS = 16384;
-  private const long MODULE_BYTES = 32768;
+  private const long INDEX_BYTES = 8 * (BODY_CATALOG_ROWS + MODULES + CONSTANT_PRODUCT_ROWS);
   private const long LAYOUT_BYTES = (MODULES + 36864 + 32768 + 65536 + 4096) * 8;
   private const long SIGNATURE_BYTES = 8 * (11 * FUNCTIONS + 2 * PARAMETERS);
-  private const long LINK_WORK_BYTES = CONSTANT_PRODUCT_NAME_BYTES + 131072 + 2 * 8192 * 8
-    + MODULE_BYTES + 4096 * 8;
-  private const long MODULE_SCRATCH = 8 * (
-    CONSTANT_PRODUCT_ROWS + MAX_CONSTANT_PRODUCTS + 8192 + 768 + 256
-  ) + 8192 + 32;
+  private const long LINK_WORK_BYTES = CONSTANT_PRODUCT_NAME_BYTES + 131072 + 2 * 8192 * 8;
   private const long PRODUCT_BYTES = 8 * (
     3 * MODULES + 49152 + FUNCTIONS + 2 * STRINGS + 20480 + CLASSICAL_PROOF_ROWS
   ) + LINKED_TYPE_BYTES + MAX_LINKED_CODE_BYTES + CONSTANT_PRODUCT_NAME_BYTES;
 
-  private long constantsFor(
+  // State initializers and claims share the scoped constant evaluator. Put
+  // its spellings after the callable prefix so neither can overwrite it.
+  private void constantsFor(
     long owner,
     borrow byteview archive,
     borrow mut words firstImports,
@@ -51,8 +50,7 @@ classical class ExecutableCompiler {
     borrow mut words resolved,
     long firstByte,
     borrow mut bytes names,
-    borrow mut words constants,
-    borrow mut words offsets
+    borrow mut words constants
   ) {
     region scratch = new region(/* bytes= */ 917512, /* allocations= */ 1);
     words rows = allocate(scratch, CONSTANT_PRODUCT_ROWS);
@@ -100,81 +98,189 @@ classical class ExecutableCompiler {
     assert(scoped.productCount == count);
     drop(rows);
     drop(scratch);
-
-    long index = 0;
-    while (index < count) limit MAX_CONSTANT_PRODUCTS {
-      long row = CONSTANT_PRODUCT_HEADER_ROWS + index * CONSTANT_PRODUCT_COLUMNS;
-      set(offsets, index, constants[row + CONSTANT_NAME_START]);
-      index += 1;
-    }
-
-    return count;
   }
 
-  private long dependenciesFor(
+  private void selectEntries(
     CountedClosurePlan plan,
-    long owner,
-    borrow mut words firstImports,
-    borrow mut words directCounts,
-    borrow mut words targets,
     borrow mut words first,
     borrow mut words counts,
-    borrow mut words visibility,
-    borrow mut words available,
-    borrow mut words dependencies
+    borrow byteview names,
+    borrow mut words nameStarts,
+    borrow mut words nameLengths,
+    borrow mut words effects,
+    borrow mut words firstParameters,
+    borrow mut words parameterCounts,
+    borrow mut words results,
+    borrow mut words parameters,
+    borrow mut words modes,
+    borrow mut words entries
   ) {
-    // The package join has already bound every external edge to a
-    // declaration window. A negative rank here would bypass that check.
-    assert(plan.externalCount == 0);
-    region external = new region(/* bytes= */ 66560, /* allocations= */ 4);
-    words externalFirst = allocate(external, /* length= */ 64);
-    words externalCounts = allocate(external, /* length= */ 64);
-    words externalVisibility = allocate(external, FUNCTIONS);
-    words externalAvailable = allocate(external, FUNCTIONS);
-    long count = packCallableDependencyProducts(
-      plan.moduleCount,
-      plan.externalCount,
-      owner,
-      firstImports,
-      directCounts,
-      targets,
-      first,
-      counts,
-      visibility,
-      available,
-      externalFirst,
-      externalCounts,
-      externalVisibility,
-      externalAvailable,
-      dependencies
-    );
-    drop(externalAvailable);
-    drop(externalVisibility);
-    drop(externalCounts);
-    drop(externalFirst);
-    drop(external);
-    return count;
+    long owner = 0;
+    while (owner < plan.moduleCount) limit MODULES {
+      long kind = PACKAGE_TARGET_LIBRARY;
+      if (owner == plan.rootModule) {
+        kind = PACKAGE_TARGET_TOOL;
+      }
+
+      SourceEntryPlan entry = bindSourceEntry(
+        kind,
+        first[owner],
+        counts[owner],
+        names,
+        nameStarts,
+        nameLengths,
+        effects,
+        firstParameters,
+        parameterCounts,
+        results,
+        parameters,
+        modes
+      );
+      assert(entry.valid);
+      set(entries, owner, entry.entryCallable);
+      owner += 1;
+    }
   }
 
-  private long compileModule(
-    CountedClosurePlan plan,
-    long owner,
+  private ExecutableWindow stream(
     borrow byteview archive,
-    long start,
-    long length,
+    CountedClosurePlan plan,
+    borrow mut words targets,
     borrow mut words firstImports,
     borrow mut words directCounts,
-    borrow mut words targets,
+    borrow mut words order,
+    borrow mut words starts,
+    borrow mut words lengths,
     borrow mut words firstSymbols,
     borrow mut words symbolCounts,
     borrow mut words moduleStarts,
     borrow mut words moduleLengths,
-    long classStart,
-    long classLength,
+    borrow mut words classStarts,
+    borrow mut words classLengths,
     borrow mut words symbolNames,
     borrow mut words symbolSizes,
     borrow mut words symbolVisibility,
-    borrow mut words types,
+    borrow mut words symbolTypes,
+    borrow mut words values,
+    borrow mut words resolved,
+    CallableInputsPlan signatures,
+    borrow mut words first,
+    borrow mut words counts,
+    borrow mut words entries,
+    borrow mut words table,
+    borrow mut words constants,
+    borrow mut words nameStarts,
+    borrow mut words nameLengths,
+    borrow mut words bodyStarts,
+    borrow mut words bodyLengths,
+    borrow mut words effects,
+    borrow mut bytes names,
+    borrow mut words descriptors,
+    borrow mut words functionNames,
+    borrow mut bytes types,
+    borrow mut bytes code,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut bytes strings,
+    borrow mut words globals,
+    borrow mut words proofs
+  ) {
+    boolean packed = packedCompilerInput(archive);
+    ExecutableWindow window = emptyExecutableWindow(signatures.layouts);
+    long rank = 0;
+    while (rank < plan.moduleCount) limit MODULES {
+      long owner = order[rank];
+      rank += 1;
+      assert(first[owner] == window.functions);
+      if (counts[owner] == 0) {
+        continue;
+      }
+
+      enterBodyScope(table, owner, firstImports[owner], directCounts[owner], targets);
+      constantsFor(
+        owner,
+        archive,
+        firstImports,
+        directCounts,
+        targets,
+        firstSymbols,
+        symbolCounts,
+        moduleStarts,
+        moduleLengths,
+        symbolNames,
+        symbolSizes,
+        symbolVisibility,
+        symbolTypes,
+        values,
+        resolved,
+        signatures.nameBytes,
+        names,
+        constants
+      );
+
+      BodySource input = new BodySource(
+        owner,
+        plan.moduleCount,
+        starts[owner],
+        lengths[owner],
+        moduleStarts[owner],
+        moduleLengths[owner],
+        classStarts[owner],
+        classLengths[owner],
+        first[owner],
+        counts[owner],
+        entries[owner],
+        packed
+      );
+      window = appendTypedModule(
+        input,
+        window,
+        archive,
+        table,
+        moduleStarts,
+        moduleLengths,
+        names,
+        nameStarts,
+        nameLengths,
+        bodyStarts,
+        bodyLengths,
+        effects,
+        constants,
+        descriptors,
+        functionNames,
+        types,
+        code,
+        stringStarts,
+        stringLengths,
+        strings,
+        globals,
+        proofs
+      );
+    }
+
+    assert(window.functions == signatures.count);
+    return window;
+  }
+
+  private ExecutableWindow linkModules(
+    borrow byteview archive,
+    CountedClosurePlan plan,
+    borrow mut words targets,
+    borrow mut words firstImports,
+    borrow mut words directCounts,
+    borrow mut words order,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words firstSymbols,
+    borrow mut words symbolCounts,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words classStarts,
+    borrow mut words classLengths,
+    borrow mut words symbolNames,
+    borrow mut words symbolSizes,
+    borrow mut words symbolVisibility,
+    borrow mut words symbolTypes,
     borrow mut words values,
     borrow mut words resolved,
     CallableInputsPlan signatures,
@@ -192,113 +298,132 @@ classical class ExecutableCompiler {
     borrow mut words results,
     borrow mut words parameters,
     borrow mut words modes,
-    borrow mut words available,
     borrow mut bytes names,
-    borrow byteview identities,
-    borrow mut words slots,
-    borrow mut words functions,
-    borrow mut words instructionTargets,
-    borrow mut bytes artifact
+    borrow mut words descriptors,
+    borrow mut words functionNames,
+    borrow mut bytes types,
+    borrow mut bytes code,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut bytes strings,
+    borrow mut words globals,
+    borrow mut words proofs,
+    borrow mut words bases,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words typeIds
   ) {
-    region scratch = new region(/* bytes= */ MODULE_SCRATCH, /* allocations= */ 7);
-    words constants = allocate(scratch, CONSTANT_PRODUCT_ROWS);
-    words offsets = allocate(scratch, MAX_CONSTANT_PRODUCTS);
-    long constantCount = constantsFor(
-      owner,
+    // Host eligibility uses the original loan modes. Expressions use their
+    // converted frame types and the final descriptor namespace instead.
+    region catalog = new region(/* bytes= */ INDEX_BYTES, /* allocations= */ 3);
+    words table = allocate(catalog, BODY_CATALOG_ROWS);
+    words entries = allocate(catalog, MODULES);
+    words constants = allocate(catalog, CONSTANT_PRODUCT_ROWS);
+    selectEntries(
+      plan,
+      first,
+      counts,
+      names,
+      nameStarts,
+      nameLengths,
+      effects,
+      firstParameters,
+      parameterCounts,
+      results,
+      parameters,
+      modes,
+      entries
+    );
+    indexBodyLayouts(
+      table,
+      signatures.layouts.aggregates,
+      moduleLengths,
+      strings,
+      stringStarts,
+      stringLengths,
+      bases,
+      aggregates,
+      cases,
+      members,
+      typeIds
+    );
+    indexBodyCalls(
+      table,
+      signatures.count,
+      names,
+      owners,
+      visibility,
+      nameStarts,
+      nameLengths,
+      firstParameters,
+      parameterCounts,
+      effects,
+      results,
+      parameters,
+      modes
+    );
+    indexBodyConstants(
+      table,
       archive,
+      plan.moduleCount,
+      firstSymbols,
+      symbolCounts,
+      symbolNames,
+      symbolSizes,
+      symbolVisibility,
+      symbolTypes,
+      values
+    );
+
+    ExecutableWindow window = stream(
+      archive,
+      plan,
+      targets,
       firstImports,
       directCounts,
-      targets,
+      order,
+      starts,
+      lengths,
       firstSymbols,
       symbolCounts,
       moduleStarts,
       moduleLengths,
+      classStarts,
+      classLengths,
       symbolNames,
       symbolSizes,
       symbolVisibility,
-      types,
+      symbolTypes,
       values,
       resolved,
-      signatures.nameBytes,
-      names,
-      constants,
-      offsets
-    );
-
-    words dependencies = allocate(scratch, /* length= */ 8192);
-    long dependencyCount = dependenciesFor(
-      plan,
-      owner,
-      firstImports,
-      directCounts,
-      targets,
+      signatures,
       first,
       counts,
-      visibility,
-      available,
-      dependencies
-    );
-    long kind = PACKAGE_TARGET_LIBRARY;
-    if (owner == plan.rootModule) {
-      kind = PACKAGE_TARGET_TOOL;
-    }
-
-    words relocations = allocate(scratch, /* length= */ 768);
-    words callers = allocate(scratch, /* length= */ 256);
-    bytes imports = allocateBytes(scratch, /* length= */ 8192);
-    bytes identity = allocateBytes(scratch, /* length= */ 32);
-    SourceProductArtifactPlan product = compileStructuredArchiveModuleWithImportedTargets(
-      kind,
-      archive,
-      start,
-      length,
-      owner,
-      classStart,
-      classLength,
-      first[owner],
-      counts[owner],
-      bodyStarts,
-      bodyLengths,
-      constantCount,
+      entries,
+      table,
       constants,
-      names,
-      offsets,
-      dependencyCount,
-      dependencies,
-      firstParameters,
-      parameterCounts,
-      results,
-      effects,
-      parameters,
-      modes,
-      names,
       nameStarts,
       nameLengths,
-      identities,
-      owners,
-      archive,
-      moduleStarts,
-      moduleLengths,
-      signatures.count,
-      identities,
-      slots,
-      functions,
-      relocations,
-      callers,
-      imports,
-      instructionTargets,
-      artifact,
-      identity
+      bodyStarts,
+      bodyLengths,
+      effects,
+      names,
+      descriptors,
+      functionNames,
+      types,
+      code,
+      stringStarts,
+      stringLengths,
+      strings,
+      globals,
+      proofs
     );
-    drop(identity);
-    drop(imports);
-    drop(callers);
-    drop(relocations);
-    drop(dependencies);
-    drop(offsets);
     drop(constants);
-    drop(scratch);
-    return product.length;
+    drop(entries);
+    drop(table);
+    drop(catalog);
+    return window;
   }
 
   private ExecutableWindow compileBodies(
@@ -341,8 +466,6 @@ classical class ExecutableCompiler {
     borrow mut bytes identities,
     borrow mut words slots,
     borrow mut words functions,
-    borrow mut bytes artifact,
-    borrow mut words instructionTargets,
     borrow mut words bases,
     borrow mut words aggregates,
     borrow mut words cases,
@@ -407,6 +530,7 @@ classical class ExecutableCompiler {
       members,
       typeIds
     );
+    drop(available);
 
     ExecutableWindow window = linkModules(
       archive,
@@ -444,13 +568,7 @@ classical class ExecutableCompiler {
       results,
       parameters,
       modes,
-      available,
       names,
-      identities,
-      slots,
-      functions,
-      artifact,
-      instructionTargets,
       descriptors,
       functionNames,
       types,
@@ -459,11 +577,15 @@ classical class ExecutableCompiler {
       stringLengths,
       strings,
       globals,
-      proofs
+      proofs,
+      bases,
+      aggregates,
+      cases,
+      members,
+      typeIds
     );
     drop(modes);
     drop(parameters);
-    drop(available);
     drop(results);
     drop(effects);
     drop(parameterCounts);
@@ -475,141 +597,6 @@ classical class ExecutableCompiler {
     drop(visibility);
     drop(owners);
     drop(arena);
-    return window;
-  }
-
-  private ExecutableWindow linkModules(
-    borrow byteview archive,
-    CountedClosurePlan plan,
-    borrow mut words targets,
-    borrow mut words firstImports,
-    borrow mut words directCounts,
-    borrow mut words order,
-    borrow mut words starts,
-    borrow mut words lengths,
-    borrow mut words firstSymbols,
-    borrow mut words symbolCounts,
-    borrow mut words moduleStarts,
-    borrow mut words moduleLengths,
-    borrow mut words classStarts,
-    borrow mut words classLengths,
-    borrow mut words symbolNames,
-    borrow mut words symbolSizes,
-    borrow mut words symbolVisibility,
-    borrow mut words symbolTypes,
-    borrow mut words values,
-    borrow mut words resolved,
-    CallableInputsPlan signatures,
-    borrow mut words first,
-    borrow mut words counts,
-    borrow mut words owners,
-    borrow mut words visibility,
-    borrow mut words nameStarts,
-    borrow mut words nameLengths,
-    borrow mut words bodyStarts,
-    borrow mut words bodyLengths,
-    borrow mut words firstParameters,
-    borrow mut words parameterCounts,
-    borrow mut words effects,
-    borrow mut words results,
-    borrow mut words parameters,
-    borrow mut words modes,
-    borrow mut words available,
-    borrow mut bytes names,
-    borrow byteview identities,
-    borrow mut words slots,
-    borrow mut words functions,
-    borrow mut bytes artifact,
-    borrow mut words instructionTargets,
-    borrow mut words descriptors,
-    borrow mut words functionNames,
-    borrow mut bytes types,
-    borrow mut bytes code,
-    borrow mut words stringStarts,
-    borrow mut words stringLengths,
-    borrow mut bytes strings,
-    borrow mut words globals,
-    borrow mut words proofs
-  ) {
-    // The final name, code and descriptor columns outlive this loop. The
-    // module artifact and its stub-to-function map are overwritten together.
-    ExecutableWindow window = emptyExecutableWindow(signatures.layouts);
-    long rank = 0;
-    while (rank < plan.moduleCount) limit MODULES {
-      long owner = order[rank];
-      assert(first[owner] == window.functions);
-      if (0 < counts[owner]) {
-        long length = compileModule(
-          plan,
-          owner,
-          archive,
-          starts[owner],
-          lengths[owner],
-          firstImports,
-          directCounts,
-          targets,
-          firstSymbols,
-          symbolCounts,
-          moduleStarts,
-          moduleLengths,
-          classStarts[owner],
-          classLengths[owner],
-          symbolNames,
-          symbolSizes,
-          symbolVisibility,
-          symbolTypes,
-          values,
-          resolved,
-          signatures,
-          first,
-          counts,
-          owners,
-          visibility,
-          nameStarts,
-          nameLengths,
-          bodyStarts,
-          bodyLengths,
-          firstParameters,
-          parameterCounts,
-          effects,
-          results,
-          parameters,
-          modes,
-          available,
-          names,
-          identities,
-          slots,
-          functions,
-          instructionTargets,
-          artifact
-        );
-        window = appendExecutableProduct(
-          window,
-          archive,
-          moduleStarts[owner],
-          moduleLengths[owner],
-          owner,
-          owner == plan.rootModule,
-          counts[owner],
-          artifact,
-          length,
-          instructionTargets,
-          descriptors,
-          functionNames,
-          types,
-          code,
-          stringStarts,
-          stringLengths,
-          strings,
-          globals,
-          proofs
-        );
-      }
-
-      rank += 1;
-    }
-
-    assert(window.functions == signatures.count);
     return window;
   }
 
@@ -675,15 +662,13 @@ classical class ExecutableCompiler {
     words members = allocate(layout, /* length= */ 65536);
     words typeIds = allocate(layout, /* length= */ 4096);
 
-    // The call index and the current module live only until the last
-    // relocation. Return their storage before allocating the final sections.
-    region work = new region(/* bytes= */ LINK_WORK_BYTES, /* allocations= */ 6);
+    // The callable index proves that each identity names its frozen row.
+    // The writer can then use that row directly at every call site.
+    region work = new region(/* bytes= */ LINK_WORK_BYTES, /* allocations= */ 4);
     bytes names = allocateBytes(work, CONSTANT_PRODUCT_NAME_BYTES);
     bytes identities = allocateBytes(work, /* length= */ 131072);
     words slots = allocate(work, /* length= */ 8192);
     words functions = allocate(work, /* length= */ 8192);
-    bytes artifact = allocateBytes(work, MODULE_BYTES);
-    words instructionTargets = allocate(work, /* length= */ 4096);
     ExecutableWindow window = compileBodies(
       archive,
       packages,
@@ -724,16 +709,12 @@ classical class ExecutableCompiler {
       identities,
       slots,
       functions,
-      artifact,
-      instructionTargets,
       bases,
       aggregates,
       cases,
       members,
       typeIds
     );
-    drop(instructionTargets);
-    drop(artifact);
     drop(functions);
     drop(slots);
     drop(identities);

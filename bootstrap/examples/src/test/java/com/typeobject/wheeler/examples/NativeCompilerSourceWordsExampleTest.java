@@ -22,7 +22,7 @@ final class NativeCompilerSourceWordsExampleTest {
 
   @Test
   void matchesEveryWordAndRejectsChangesInBothLengthBearingLanes() throws Exception {
-    assertEquals(73, WORDS.size());
+    assertEquals(82, WORDS.size());
     var input = new Ranges();
     for (String word : WORDS.keySet()) {
       input.add(word);
@@ -278,6 +278,10 @@ final class NativeCompilerSourceWordsExampleTest {
         inverse 96449190704
         assert 2886759238
         if 3357
+        else 3116345
+        match 103668165
+        break 94001407
+        continue 2825521278119
         while 113101617
         limit 102976443
         long 3327612
@@ -286,6 +290,10 @@ final class NativeCompilerSourceWordsExampleTest {
         utf8 3600241
         bytes 94224491
         allocateBytes 7757814110573215534
+        allocate 2767771471677
+        allocateMap 82454679912806623
+        utf8Valid 103071925645067
+        utf8Count 103071908524062
         drop 3092207
         freezeUtf8 2796943039232680
         byteview 2807042004909
@@ -297,6 +305,7 @@ final class NativeCompilerSourceWordsExampleTest {
         utf8Scalar 3195229610631869
         utf8Width 103071926799573
         set 113762
+        writeAscii 3246539345394354
         setByte 105063682186
         setOutputLength 6599367851229792457
         put 111375

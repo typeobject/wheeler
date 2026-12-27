@@ -15,6 +15,8 @@ classical class CompilerInputs {
   public const long MAX_ARCHIVE_BYTES = 16777216;
   /// Each graph must fit the parser's input window.
   public const long MAX_MANIFEST_BYTES = 262144;
+  /// Bit 31 of the tool WPK length selects packed classical frames.
+  public const long PACKED_FRAMES = 2147483648;
   private const long MAX_ARCHIVE_ENTRIES = 1024;
   private const long MAX_MODULES = 512;
   private const long MAX_EXTERNALS = 64;
@@ -61,7 +63,7 @@ classical class CompilerInputs {
   public CompilerInputFrame compilerInputFrame(borrow byteview source) {
     long length = bufferLength(source);
     requireMetadata(4 < length);
-    long archive = readUnsigned(source, 0, 4);
+    long archive = readUnsigned(source, 0, 4) % PACKED_FRAMES;
     requireMetadata(0 < archive);
     requireMetadata(archive < MAX_ARCHIVE_BYTES + 1);
     long manifest = length - 4 - archive;

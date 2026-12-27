@@ -49,7 +49,8 @@ classical class SourceReversibleResultRelations {
     return new SourceReversibleResultRelation(0, 0, 0, 0, 0, 0, false);
   }
 
-  private long resultOperation(long scalar) {
+  /// Map one arithmetic or ordering token to its local instruction.
+  public long resultOperation(long scalar) {
     if (scalar == 43) {
       return OPCODE_LOCAL_ADD;
     }
