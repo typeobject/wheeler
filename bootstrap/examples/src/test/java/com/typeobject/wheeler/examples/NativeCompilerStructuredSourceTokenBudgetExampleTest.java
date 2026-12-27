@@ -45,6 +45,13 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsOwnershipProductsWithinTheScannerAndFrameLimits() throws Exception {
+    String closure = "compiler/closure/";
+    checkFrames(closure + "layouts/source/carriers/SourceOwnershipProducts.w",
+        closure + "bodies/InstructionOwnershipProducts.w");
+  }
+
+  @Test
   void keepsCallablePlannersWithinTheScannerAndFrameLimits() throws Exception {
     String closure = "compiler/closure/";
     checkFrames(closure + "products/CallableDependencyProducts.w",

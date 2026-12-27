@@ -1,17 +1,18 @@
-//! Derives bounded owner and nonescaping-loan events from canonical instructions.
+//! Derives owner and nonescaping loan events from canonical instructions.
 
 module wheeler.compiler.closure.instruction_ownership_products;
 
+import wheeler.compiler.closure.source_ownership_products;
+import wheeler.compiler.instruction_forms;
 import wheeler.compiler.storage_opcodes;
 import wheeler.core.encoding.binary;
 
 classical class InstructionOwnershipProducts {
-  private const long EVENT_ROWS = 40960;
-  private const long INSTRUCTION_ROWS = 24576;
-  private const long MAX_EVENTS_PER_MODULE = 8192;
-  private const long MAX_INSTRUCTIONS_PER_MODULE = 4096;
-  private const long OWNER_STACK_BYTES = 65536;
-  private const long OWNERSHIP_COORDINATE_ROWS = 32768;
+  private const long EVENTS = 8192;
+  private const long INSTRUCTIONS = 4096;
+  private const long OPERAND_BYTES = 2 * INSTRUCTIONS * 8;
+  private const long COORDINATE_ROWS = 4 * EVENTS;
+  private const long COORDINATE_BYTES = COORDINATE_ROWS * 8;
 
   /// Reports one complete ownership coordinate join.
   public record OwnershipCoordinatePlan(long eventCount, boolean valid) {}
@@ -84,19 +85,146 @@ classical class InstructionOwnershipProducts {
     return 0;
   }
 
-  private long readSelectedUnsigned(
-    borrow byteview primitiveArtifact,
-    borrow byteview supplementalArtifact,
-    long selector,
-    long start,
-    long width
-  ) {
-    if (selector == 0) {
-      return readUnsigned(primitiveArtifact, start, width);
+  // A local fits in the low byte. Checking the other seven bytes directly
+  // also rejects unsigned operands too large to decode as a signed word.
+  private long slot(borrow byteview code, long start) {
+    long byteIndex = 1;
+    while (byteIndex < 8) limit 7 {
+      assert(code[start + byteIndex] == 0);
+      byteIndex += 1;
     }
 
-    assert(selector == 1);
-    return readUnsigned(supplementalArtifact, start, width);
+    return code[start];
+  }
+
+  // Check the index against the selected artifact before using its opcode
+  // to decide which operands carry local slots. Non-events must agree too.
+  // A forged opcode could otherwise hide an ownership transfer.
+  private void decode(
+    borrow byteview code,
+    long row,
+    borrow mut words rows,
+    borrow mut words slots
+  ) {
+    long owner = rows[row];
+    long direction = rows[INSTRUCTIONS + row];
+    assert(-1 < owner);
+    assert(owner < 64);
+    assert(-1 < direction);
+    assert(direction < 2);
+    if (0 < row) {
+      long previous = rows[row - 1] * 2 + rows[INSTRUCTIONS + row - 1];
+      assert(previous < owner * 2 + direction + 1);
+    }
+
+    long start = rows[2 * INSTRUCTIONS + row];
+    long opcode = rows[3 * INSTRUCTIONS + row];
+    long operands = expectedOperandCount(opcode);
+    assert(-1 < operands);
+    long length = 8 + 8 * operands;
+    assert(rows[4 * INSTRUCTIONS + row] == operands);
+    assert(rows[5 * INSTRUCTIONS + row] == length);
+    assert(-1 < start);
+    assert(length < bufferLength(code) - start + 1);
+    assert(readUnsigned(code, start, 2) == opcode);
+    assert(readUnsigned(code, start + 2, 2) == operands);
+    assert(readUnsigned(code, start + 4, 4) == length);
+
+    long kind = eventKind(opcode);
+    if (0 < kind) {
+      long destination = slot(code, start + 8);
+      long source = -1;
+      if (kind < 3) {
+        source = slot(code, start + 16);
+      }
+
+      if (kind == 4) {
+        source = destination;
+        destination = -1;
+      }
+
+      set(slots, row, destination);
+      set(slots, INSTRUCTIONS + row, source);
+    }
+  }
+
+  private void writeEvent(
+    borrow mut words events,
+    long row,
+    long kind,
+    long instruction,
+    long function,
+    long destination,
+    long source
+  ) {
+    set(events, row, kind);
+    set(events, EVENTS + row, instruction);
+    set(events, 2 * EVENTS + row, function);
+    set(events, 3 * EVENTS + row, destination);
+    set(events, 4 * EVENTS + row, source);
+  }
+
+  // Events for one function form a contiguous run. Walk just that run back
+  // to release loans in reverse order. Save its end before appending releases
+  // so the walk never visits the rows it writes.
+  private long release(borrow mut words events, long first, long end, long boundary) {
+    long next = end;
+    long row = end;
+    while (first < row) limit INSTRUCTIONS {
+      row -= 1;
+      if (events[row] == 2) {
+        writeEvent(
+          events,
+          next,
+          3,
+          boundary,
+          events[2 * EVENTS + row],
+          events[3 * EVENTS + row],
+          events[4 * EVENTS + row]
+        );
+        next += 1;
+      }
+    }
+
+    return next;
+  }
+
+  // Each checked instruction produces at most one event and one release.
+  // The 8,192 rows therefore cover even a module of 4,096 borrows.
+  private long publish(
+    long count,
+    borrow mut words rows,
+    borrow mut words slots,
+    borrow mut words events
+  ) {
+    long first = 0;
+    long next = 0;
+    long owner = -1;
+    long row = 0;
+    while (row < count) limit INSTRUCTIONS {
+      if (rows[row] != owner) {
+        next = release(events, first, next, row);
+        first = next;
+        owner = rows[row];
+      }
+
+      long kind = eventKind(rows[3 * INSTRUCTIONS + row]);
+      if (0 < kind) {
+        writeEvent(events, next, kind, row, owner, slots[row], slots[INSTRUCTIONS + row]);
+        next += 1;
+      }
+
+      row += 1;
+    }
+
+    return release(events, first, next, count);
+  }
+
+  private void requireTables(long count, borrow mut words rows, borrow mut words events) {
+    assert(-1 < count);
+    assert(count < INSTRUCTIONS + 1);
+    assert(bufferLength(rows) == 6 * INSTRUCTIONS);
+    assert(bufferLength(events) == 5 * EVENTS);
   }
 
   /// Publishes instruction-ordered events and function-boundary loan releases.
@@ -106,105 +234,112 @@ classical class InstructionOwnershipProducts {
     borrow mut words instructionRows,
     borrow mut words eventRows
   ) {
-    assert(-1 < instructionCount);
-    assert(instructionCount < MAX_INSTRUCTIONS_PER_MODULE + 1);
-    assert(bufferLength(instructionRows) == INSTRUCTION_ROWS);
-    assert(bufferLength(eventRows) == EVENT_ROWS);
-
-    long expectedEvents = 0;
-    long previousFunction = -1;
-    long instruction = 0;
-    while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      long function = instructionRows[instruction];
-      assert(previousFunction < function + 1);
-      previousFunction = function;
-      long kind = eventKind(instructionRows[12288 + instruction]);
-      if (0 < kind) {
-        assert(-1 < instructionRows[8192 + instruction]);
-        expectedEvents += 1;
-        if (kind == 2) {
-          expectedEvents += 1;
-        }
-
-        assert(expectedEvents < MAX_EVENTS_PER_MODULE + 1);
-      }
-
-      instruction += 1;
+    requireTables(instructionCount, instructionRows, eventRows);
+    region scratch = new region(OPERAND_BYTES, 1);
+    words slots = allocate(scratch, 2 * INSTRUCTIONS);
+    long row = 0;
+    while (row < instructionCount) limit INSTRUCTIONS {
+      decode(artifact, row, instructionRows, slots);
+      row += 1;
     }
 
-    region owners = new region(/* bytes= */ OWNER_STACK_BYTES, /* allocations= */ 2);
-    words borrowedDestinations = allocate(owners, MAX_INSTRUCTIONS_PER_MODULE);
-    words borrowedSources = allocate(owners, MAX_INSTRUCTIONS_PER_MODULE);
-    long borrowCount = 0;
-    long eventCount = 0;
-    long activeFunction = -1;
-    instruction = 0;
-    while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      long selectedFunction = instructionRows[instruction];
-      if (activeFunction < selectedFunction) {
-        while (0 < borrowCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-          borrowCount -= 1;
-          set(eventRows, eventCount, 3);
-          set(eventRows, 8192 + eventCount, instruction);
-          set(eventRows, 16384 + eventCount, activeFunction);
-          set(eventRows, 24576 + eventCount, borrowedDestinations[borrowCount]);
-          set(eventRows, 32768 + eventCount, borrowedSources[borrowCount]);
-          eventCount += 1;
-        }
+    long count = publish(instructionCount, instructionRows, slots, eventRows);
+    drop(slots);
+    drop(scratch);
+    return count;
+  }
 
-        activeFunction = selectedFunction;
+  /// Publishes events from a two-artifact composed instruction view.
+  public long deriveComposedInstructionOwnershipProducts(
+    borrow byteview primitiveArtifact,
+    borrow byteview supplementalArtifact,
+    long instructionCount,
+    borrow mut words instructionRows,
+    borrow mut words artifactSelectors,
+    borrow mut words eventRows
+  ) {
+    requireTables(instructionCount, instructionRows, eventRows);
+    assert(bufferLength(artifactSelectors) == INSTRUCTIONS);
+    region scratch = new region(OPERAND_BYTES, 1);
+    words slots = allocate(scratch, 2 * INSTRUCTIONS);
+    long row = 0;
+    while (row < instructionCount) limit INSTRUCTIONS {
+      if (artifactSelectors[row] == 0) {
+        decode(primitiveArtifact, row, instructionRows, slots);
+      } else {
+        assert(artifactSelectors[row] == 1);
+        decode(supplementalArtifact, row, instructionRows, slots);
       }
 
-      long selectedOpcode = instructionRows[12288 + instruction];
-      long selectedKind = eventKind(selectedOpcode);
-      if (0 < selectedKind) {
-        long start = instructionRows[8192 + instruction];
-        long destination = readUnsigned(artifact, start + 8, 8);
-        long source = -1;
-        if (selectedKind == 1) {
-          source = readUnsigned(artifact, start + 16, 8);
+      row += 1;
+    }
+
+    long count = publish(instructionCount, instructionRows, slots, eventRows);
+    drop(slots);
+    drop(scratch);
+    return count;
+  }
+
+  private boolean stage(
+    long count,
+    long instructionCount,
+    borrow mut words events,
+    borrow mut words statements,
+    borrow mut words planned,
+    borrow mut words coordinates
+  ) {
+    long row = 0;
+    while (row < count) limit EVENTS {
+      long kind = events[row];
+      long instruction = events[EVENTS + row];
+      long function = events[2 * EVENTS + row];
+      long destination = events[3 * EVENTS + row];
+      long source = events[4 * EVENTS + row];
+      if (
+        !validOwnershipEvent(
+          kind,
+          instruction,
+          instructionCount,
+          function,
+          destination,
+          source
+        )
+      ) {
+        return false;
+      }
+
+      // A release belongs to the preceding function. Never index through
+      // the boundary into the next function or past the final instruction.
+      long statement = -1;
+      long position = instruction;
+      if (kind != 3) {
+        statement = statements[instruction];
+        position = planned[instruction];
+        if (statement < 0) {
+          return false;
         }
 
-        if (selectedKind == 2) {
-          source = readUnsigned(artifact, start + 16, 8);
+        if (INSTRUCTIONS - 1 < statement) {
+          return false;
         }
 
-        if (selectedKind == 4) {
-          source = destination;
-          destination = -1;
+        if (position < 0) {
+          return false;
         }
 
-        set(eventRows, eventCount, selectedKind);
-        set(eventRows, 8192 + eventCount, instruction);
-        set(eventRows, 16384 + eventCount, selectedFunction);
-        set(eventRows, 24576 + eventCount, destination);
-        set(eventRows, 32768 + eventCount, source);
-        eventCount += 1;
-        if (selectedKind == 2) {
-          set(borrowedDestinations, borrowCount, destination);
-          set(borrowedSources, borrowCount, source);
-          borrowCount += 1;
+        if (32767 < position) {
+          return false;
         }
       }
 
-      instruction += 1;
+      set(coordinates, row, statement);
+      set(coordinates, EVENTS + row, position);
+      set(coordinates, 2 * EVENTS + row, destination);
+      set(coordinates, 3 * EVENTS + row, source);
+      row += 1;
     }
 
-    while (0 < borrowCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      borrowCount -= 1;
-      set(eventRows, eventCount, 3);
-      set(eventRows, 8192 + eventCount, instructionCount);
-      set(eventRows, 16384 + eventCount, activeFunction);
-      set(eventRows, 24576 + eventCount, borrowedDestinations[borrowCount]);
-      set(eventRows, 32768 + eventCount, borrowedSources[borrowCount]);
-      eventCount += 1;
-    }
-
-    assert(eventCount == expectedEvents);
-    drop(borrowedSources);
-    drop(borrowedDestinations);
-    drop(owners);
-    return eventCount;
+    return true;
   }
 
   /// Binds source effects to planned statements, instructions, and locals atomically.
@@ -217,104 +352,36 @@ classical class InstructionOwnershipProducts {
     borrow mut words coordinateRows
   ) {
     assert(-1 < eventCount);
-    assert(eventCount < MAX_EVENTS_PER_MODULE + 1);
+    assert(eventCount < EVENTS + 1);
     assert(-1 < instructionCount);
-    assert(instructionCount < MAX_INSTRUCTIONS_PER_MODULE + 1);
-    assert(bufferLength(eventRows) == EVENT_ROWS);
-    assert(bufferLength(instructionStatements) == MAX_INSTRUCTIONS_PER_MODULE);
-    assert(bufferLength(instructionPlannedRows) == MAX_INSTRUCTIONS_PER_MODULE);
-    assert(bufferLength(coordinateRows) == OWNERSHIP_COORDINATE_ROWS);
+    assert(instructionCount < INSTRUCTIONS + 1);
+    assert(bufferLength(eventRows) == 5 * EVENTS);
+    assert(bufferLength(instructionStatements) == INSTRUCTIONS);
+    assert(bufferLength(instructionPlannedRows) == INSTRUCTIONS);
+    assert(bufferLength(coordinateRows) == COORDINATE_ROWS);
 
-    region staging = new region(/* bytes= */ 262144, /* allocations= */ 1);
-    words stagedCoordinates = allocate(staging, OWNERSHIP_COORDINATE_ROWS);
-    boolean valid = true;
-    long event = 0;
-    while (event < eventCount) limit MAX_EVENTS_PER_MODULE {
-      long kind = eventRows[event];
-      long instruction = eventRows[8192 + event];
-      long statement = -1;
-      long plannedInstruction = instruction;
-      if (kind == 3) {
-        if (instruction < 0) {
-          valid = false;
-        }
-
-        if (instructionCount < instruction) {
-          valid = false;
-        }
-      } else {
-        if (instruction < 0) {
-          valid = false;
-        }
-
-        if (instructionCount - 1 < instruction) {
-          valid = false;
-        }
-
-        if (-1 < instruction) {
-          if (instruction < instructionCount) {
-            statement = instructionStatements[instruction];
-            plannedInstruction = instructionPlannedRows[instruction];
-            if (statement < 0) {
-              valid = false;
-            }
-
-            if (MAX_INSTRUCTIONS_PER_MODULE - 1 < statement) {
-              valid = false;
-            }
-
-            if (plannedInstruction < 0) {
-              valid = false;
-            }
-
-            if (32767 < plannedInstruction) {
-              valid = false;
-            }
-          }
-        }
-      }
-
-      long destination = eventRows[24576 + event];
-      long source = eventRows[32768 + event];
-      if (255 < destination) {
-        valid = false;
-      }
-
-      if (255 < source) {
-        valid = false;
-      }
-
-      set(stagedCoordinates, event, statement);
-      set(stagedCoordinates, 8192 + event, plannedInstruction);
-      set(stagedCoordinates, 16384 + event, destination);
-      set(stagedCoordinates, 24576 + event, source);
-      event += 1;
-    }
-
-    if (valid == false) {
-      drop(stagedCoordinates);
-      drop(staging);
+    region scratch = new region(COORDINATE_BYTES, 1);
+    words staged = allocate(scratch, COORDINATE_ROWS);
+    if (
+      !stage(
+        eventCount,
+        instructionCount,
+        eventRows,
+        instructionStatements,
+        instructionPlannedRows,
+        staged
+      )
+    ) {
+      drop(staged);
+      drop(scratch);
       return new OwnershipCoordinatePlan(0, false);
     }
 
-    long column = 0;
-    while (column < 4) limit 4 {
-      long row = 0;
-      while (row < eventCount) limit MAX_EVENTS_PER_MODULE {
-        set(
-          coordinateRows,
-          column * MAX_EVENTS_PER_MODULE + row,
-          stagedCoordinates[column * MAX_EVENTS_PER_MODULE + row]
-        );
-        row += 1;
-      }
-
-      column += 1;
-    }
-
-    drop(stagedCoordinates);
-    drop(staging);
-    return new OwnershipCoordinatePlan(eventCount, true);
+    OwnershipCoordinatePlan result = new OwnershipCoordinatePlan(eventCount, true);
+    publishOwnershipCoordinates(eventCount, staged, coordinateRows);
+    drop(staged);
+    drop(scratch);
+    return result;
   }
 
   /// Requires source and decoded ownership coordinates to agree exactly.
@@ -324,166 +391,24 @@ classical class InstructionOwnershipProducts {
     borrow mut words decodedCoordinates
   ) {
     assert(-1 < eventCount);
-    assert(eventCount < MAX_EVENTS_PER_MODULE + 1);
-    assert(bufferLength(sourceCoordinates) == OWNERSHIP_COORDINATE_ROWS);
-    assert(bufferLength(decodedCoordinates) == OWNERSHIP_COORDINATE_ROWS);
+    assert(eventCount < EVENTS + 1);
+    assert(bufferLength(sourceCoordinates) == COORDINATE_ROWS);
+    assert(bufferLength(decodedCoordinates) == COORDINATE_ROWS);
 
-    long event = 0;
-    while (event < eventCount) limit MAX_EVENTS_PER_MODULE {
-      if (sourceCoordinates[event] != decodedCoordinates[event]) {
-        return false;
+    long column = 0;
+    while (column < COORDINATE_ROWS) limit 4 {
+      long row = 0;
+      while (row < eventCount) limit EVENTS {
+        if (sourceCoordinates[column + row] != decodedCoordinates[column + row]) {
+          return false;
+        }
+
+        row += 1;
       }
 
-      if (sourceCoordinates[8192 + event] != decodedCoordinates[8192 + event]) {
-        return false;
-      }
-
-      if (sourceCoordinates[16384 + event] != decodedCoordinates[16384 + event]) {
-        return false;
-      }
-
-      if (sourceCoordinates[24576 + event] != decodedCoordinates[24576 + event]) {
-        return false;
-      }
-
-      event += 1;
+      column += EVENTS;
     }
 
     return true;
-  }
-
-  /// Publishes events from a validated two-artifact composed instruction view.
-  public long deriveComposedInstructionOwnershipProducts(
-    borrow byteview primitiveArtifact,
-    borrow byteview supplementalArtifact,
-    long instructionCount,
-    borrow mut words instructionRows,
-    borrow mut words artifactSelectors,
-    borrow mut words eventRows
-  ) {
-    assert(-1 < instructionCount);
-    assert(instructionCount < MAX_INSTRUCTIONS_PER_MODULE + 1);
-    assert(bufferLength(instructionRows) == INSTRUCTION_ROWS);
-    assert(bufferLength(artifactSelectors) == MAX_INSTRUCTIONS_PER_MODULE);
-    assert(bufferLength(eventRows) == EVENT_ROWS);
-
-    long expectedEvents = 0;
-    long previousFunction = -1;
-    long instruction = 0;
-    while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      long function = instructionRows[instruction];
-      long selector = artifactSelectors[instruction];
-      assert(-1 < selector);
-      assert(selector < 2);
-      assert(previousFunction < function + 1);
-      previousFunction = function;
-      long kind = eventKind(instructionRows[12288 + instruction]);
-      if (0 < kind) {
-        assert(-1 < instructionRows[8192 + instruction]);
-        expectedEvents += 1;
-        if (kind == 2) {
-          expectedEvents += 1;
-        }
-
-        assert(expectedEvents < MAX_EVENTS_PER_MODULE + 1);
-      }
-
-      instruction += 1;
-    }
-
-    region owners = new region(/* bytes= */ OWNER_STACK_BYTES, /* allocations= */ 2);
-    words borrowedDestinations = allocate(owners, MAX_INSTRUCTIONS_PER_MODULE);
-    words borrowedSources = allocate(owners, MAX_INSTRUCTIONS_PER_MODULE);
-    long borrowCount = 0;
-    long eventCount = 0;
-    long activeFunction = -1;
-    instruction = 0;
-    while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      long selectedFunction = instructionRows[instruction];
-      long selectedArtifact = artifactSelectors[instruction];
-      assert(-1 < selectedArtifact);
-      assert(selectedArtifact < 2);
-      if (activeFunction < selectedFunction) {
-        while (0 < borrowCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-          borrowCount -= 1;
-          set(eventRows, eventCount, 3);
-          set(eventRows, 8192 + eventCount, instruction);
-          set(eventRows, 16384 + eventCount, activeFunction);
-          set(eventRows, 24576 + eventCount, borrowedDestinations[borrowCount]);
-          set(eventRows, 32768 + eventCount, borrowedSources[borrowCount]);
-          eventCount += 1;
-        }
-
-        activeFunction = selectedFunction;
-      }
-
-      long selectedOpcode = instructionRows[12288 + instruction];
-      long selectedKind = eventKind(selectedOpcode);
-      if (0 < selectedKind) {
-        long start = instructionRows[8192 + instruction];
-        long destination = readSelectedUnsigned(
-          primitiveArtifact,
-          supplementalArtifact,
-          selectedArtifact,
-          start + 8,
-          8
-        );
-        long source = -1;
-        if (selectedKind == 1) {
-          source = readSelectedUnsigned(
-            primitiveArtifact,
-            supplementalArtifact,
-            selectedArtifact,
-            start + 16,
-            8
-          );
-        }
-
-        if (selectedKind == 2) {
-          source = readSelectedUnsigned(
-            primitiveArtifact,
-            supplementalArtifact,
-            selectedArtifact,
-            start + 16,
-            8
-          );
-        }
-
-        if (selectedKind == 4) {
-          source = destination;
-          destination = -1;
-        }
-
-        set(eventRows, eventCount, selectedKind);
-        set(eventRows, 8192 + eventCount, instruction);
-        set(eventRows, 16384 + eventCount, selectedFunction);
-        set(eventRows, 24576 + eventCount, destination);
-        set(eventRows, 32768 + eventCount, source);
-        eventCount += 1;
-        if (selectedKind == 2) {
-          set(borrowedDestinations, borrowCount, destination);
-          set(borrowedSources, borrowCount, source);
-          borrowCount += 1;
-        }
-      }
-
-      instruction += 1;
-    }
-
-    while (0 < borrowCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      borrowCount -= 1;
-      set(eventRows, eventCount, 3);
-      set(eventRows, 8192 + eventCount, instructionCount);
-      set(eventRows, 16384 + eventCount, activeFunction);
-      set(eventRows, 24576 + eventCount, borrowedDestinations[borrowCount]);
-      set(eventRows, 32768 + eventCount, borrowedSources[borrowCount]);
-      eventCount += 1;
-    }
-
-    assert(eventCount == expectedEvents);
-    drop(borrowedSources);
-    drop(borrowedDestinations);
-    drop(owners);
-    return eventCount;
   }
 }
