@@ -235,6 +235,14 @@ public final class WheelerCompiler {
       Map<String, String> rootSources,
       Map<String, String> dependencySources,
       String rootModule) {
+    return SourceModuleSetParser.parse(selectPackageModules(rootSources, dependencySources, rootModule));
+  }
+
+  /** Selects the original text of each reachable module for linking and bootstrap comparison. */
+  public static Map<String, String> selectPackageModules(
+      Map<String, String> rootSources,
+      Map<String, String> dependencySources,
+      String rootModule) {
     requireModuleInputs(rootSources, rootModule);
     Map<String, String> roots = moduleFileSources(rootSources);
     Map<String, String> candidates = new TreeMap<>(moduleFileSources(dependencySources));
@@ -261,7 +269,8 @@ public final class WheelerCompiler {
     if (selected.size() > SourceModuleLinker.MAX_MODULES) {
       throw new CompilerException(1, "reachable module set exceeds the 1,024-module limit");
     }
-    return SourceModuleSetParser.parse(selected);
+
+    return java.util.Collections.unmodifiableMap(selected);
   }
 
   private static Map<String, String> moduleFileSources(Map<String, String> sources) {

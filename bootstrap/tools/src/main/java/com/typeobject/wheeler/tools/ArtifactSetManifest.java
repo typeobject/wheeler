@@ -36,7 +36,13 @@ final class ArtifactSetManifest {
       error.println("Usage: wheeler manifest-artifacts <artifact-directory>");
       return 2;
     }
-    Path root = physicalDirectory(Path.of(args[1]));
+
+    write(Path.of(args[1]), out);
+    return 0;
+  }
+
+  static void write(Path requested, PrintStream out) throws IOException {
+    Path root = physicalDirectory(requested);
     List<Entry> entries = collect(root);
     String identity = identity(entries);
     String manifest = canonicalJson(entries, identity);
@@ -45,8 +51,8 @@ final class ArtifactSetManifest {
     }
     PackageProject.writeAtomically(
         root.resolve(FILE_NAME), manifest.getBytes(StandardCharsets.UTF_8));
+
     out.println("manifested " + entries.size() + " artifacts (" + identity + ")");
-    return 0;
   }
 
   /** Recomputes a closed set and returns its identity only if its checked manifest is exact. */

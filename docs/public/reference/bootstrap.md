@@ -84,8 +84,9 @@ covers the original bytes, input and output reports, and diagnostics.
 The last three runs must also agree on the seed identity, transition count
 and host limits. A mismatch stops the build before the next seed runs.
 
-On success the `compiler-fixed-point` CI job publishes those five files,
-`fixed-point.json` and two inventory directories. The JSON records the
+After all five compiler builds agree, the script checks the example package.
+On success the `compiler-fixed-point` CI job publishes the five compilers,
+`examples/`, `fixed-point.json` and two inventory directories. The JSON records the
 revision, commands, working directories, environment, parent identities,
 reports and diagnostics. The `ecj` and `javac` directories list hashes by
 logical path for the package inputs, Java sources, host files and generated
@@ -94,6 +95,34 @@ remain opaque inputs. The two paths share the Java stage-0 sources. Review
 the host origins before trusting either path. Running stage 3 tests reuse of
 the compiler as a seed on the bootstrap VM. A native recovery release has
 separate [ancestry requirements](#seed-ancestry).
+
+### Compare the classical examples
+
+`examples/stage0/` holds the reference artifacts for all 52 targets in
+`wheeler.examples`. The host checks the package lock and selects the original
+sources of each target and its reachable library modules. It orders modules
+by name and saves each binary source frame in `examples/inputs/`. The script
+checks every source window against the hashes in `source.json`.
+
+The reference program kind selects 35 classical targets, including four
+under `quantum/`. The diverse compiler and stages 1, 2 and 3 compile those
+frames in source order. Each compiler gets a fresh 4 MiB output buffer and
+at most 4,000,000,000 transitions without rewind history per target. The
+host compares every output byte with stage 0 before it executes the program.
+Each output directory has its own `wheeler.artifact-set.json`. For example:
+
+```bash
+cmp fixed-point/examples/stage0/variants.wbc fixed-point/examples/stage2/variants.wbc
+```
+
+The VM enforces each example's limits of 4,000,000 steps and 4,000,000
+history records. It checks host output, rewinds to the start or the last
+commit in `calibrationcompiler`, then replays to the same final snapshot.
+The `examples` record in `fixed-point.json` lists the inputs, program kinds,
+artifact identities, compiler transitions, host bytes and rewind counts.
+Any diagnostic stops the build. The record marks 14 quantum and three hybrid
+targets as `deferred`. Only stage 0 produces artifacts for those targets.
+These example sets do not qualify a recovery seed for promotion.
 
 ## Present stage-0 work
 

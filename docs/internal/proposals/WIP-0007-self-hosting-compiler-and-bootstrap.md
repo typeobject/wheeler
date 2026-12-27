@@ -299,6 +299,10 @@ close this WIP's whole-compiler acceptance gate.
 - [x] Stage 1 and stage 2 `.wbc` artifacts are byte-identical in clean CI.
   The [five-stage build](https://github.com/typeobject/wheeler/actions/runs/52093004257/job/161075945656)
   compared all 4,007,704 bytes from each derivation.
+- [x] Compare all 35 classical example artifacts with stage 0 in the cold build.
+  The diverse compiler and stages 1, 2 and 3 read separate physical source
+  windows. Verify the bytes, execute each artifact, rewind and replay it.
+  Record the 14 quantum and three hybrid references separately.
 - [ ] Stage 0, stage 1, and stage 2 produce identical artifacts for every accepted example.
 - [ ] All stages produce the same stable diagnostics for the negative corpus.
 - [x] Canonical CI reproduces the alternate stage 0, builds the complete workspace, and emits the same verified artifact tree under Temurin and Zulu JDK 26 on separate clean workers. The final job compares every output byte before accepting the run, and build identities exclude checkout paths.
