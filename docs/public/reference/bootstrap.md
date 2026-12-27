@@ -359,6 +359,21 @@ output. Invalid code, types, entry, or proofs leave every caller byte unchanged.
 Accepted publication preserves the unused output tail. Framing checks alone do
 not establish executable validity.
 
+`verifyLinkedArtifact` also checks quantum and hybrid artifacts. They carry
+workflow and quantum sections after code, then any proofs. The verifier
+checks the sorted name bytes before looking up register, circuit and proof
+IDs. It accepts registers of 1 through 62 qubits, up to 4,096 circuits,
+131,072 circuit operations in total and 131,072 workflow steps. The last
+step must be the only `HALT`.
+
+A dynamic circuit starts with preparation. Each measurement writes a fresh
+result slot. A circuit can write up to 4,096 slots. A conditional gate must
+read an earlier result. Reset allows another use of the qubit and keeps its
+old result. A lift must name a coherent method. Circuit proofs check unitary
+bodies and use circuit IDs. Equivalence requires the same register and equal
+operations after adjacent inverse pairs cancel. `verifyArtifact` rejects
+workflows because the classical interpreter would skip their effects.
+
 Counted classical certificates carry generated-inverse or static-step claims.
 The product boundary retains both argument words and rejects circuit rules rather
 than rebasing circuit subjects as functions. Final verification checks a step

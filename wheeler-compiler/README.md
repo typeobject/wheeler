@@ -141,6 +141,12 @@ It emits the same inverse layout as `rev` and sets both descriptor bits.
 The verifier checks both streams for constant updates, coherent calls and
 returns. An ordinary caller can still call a coherent method.
 
+`QuantumVerifier.w` checks linked workflow and circuit sections after the
+function pass. It tracks measured qubits and result slots per circuit.
+`CircuitProofs.w` checks adjoints and cancels adjacent inverse pairs before
+comparing two unitary bodies. Interpreter admission rejects these artifacts
+because the classical entry skips the workflow.
+
 `PackedFrame.w` shares typed literals and safe reads in ordinary functions.
 It remaps branch targets and preserves loan transfers, argument windows and
 result pairs. A step proof must hold before and after packing. Reversible

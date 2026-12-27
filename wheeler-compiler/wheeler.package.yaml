@@ -28,6 +28,7 @@ targets:
       - "src/main/wheeler/compiler/verification/StaticStepOpcodes.w"
       - "src/main/wheeler/compiler/verification/StorageVerifier.w"
       - "src/main/wheeler/compiler/verification/Verifier.w"
+      - "src/main/wheeler/compiler/verification/quantum"
       - "src/main/wheeler/lexer"
     test: false
   - kind: "library"

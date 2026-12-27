@@ -8,6 +8,7 @@ import wheeler.compiler.function_verifier;
 import wheeler.compiler.instruction_verifier;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.proof_verifier;
+import wheeler.compiler.quantum_verifier;
 import wheeler.compiler.type_codes;
 import wheeler.compiler.type_kinds;
 import wheeler.core.encoding.binary;
@@ -15,6 +16,7 @@ import wheeler.core.encoding.binary;
 classical class Verifier {
   private const long MANIFEST_BYTES = 24;
   private const long DEFAULT_LIMIT = 4000000;
+  private const long OPTIONAL_BYTES = QUANTUM_WORDS * 8;
 
   private record TypeCounts(
     long globals,
@@ -26,19 +28,29 @@ classical class Verifier {
   ) {}
 
   private boolean validDirectory(borrow byteview artifact, long length, long count) {
-    if (count != 6) {
-      if (count != 7) {
-        return false;
-      }
+    if (count < 6) {
+      return false;
+    }
+
+    if (9 < count) {
+      return false;
     }
 
     long next = HEADER_BYTES + count * DIRECTORY_BYTES;
+    if (length < next) {
+      return false;
+    }
+
+    // Workflow and circuit sections come as a pair. Only proofs can
+    // add an odd row, always after the last required section.
     long index = 0;
-    while (index < count) limit 7 {
+    while (index < count) limit 9 {
       long start = HEADER_BYTES + index * DIRECTORY_BYTES;
       long kind = index + 1;
-      if (index == 6) {
-        kind = 10;
+      if (count % 2 == 1) {
+        if (kind == count) {
+          kind = 10;
+        }
       }
 
       if (validSectionHeader(artifact, start, kind) == false) {
@@ -79,7 +91,40 @@ classical class Verifier {
     return next == length;
   }
 
-  private boolean validManifest(borrow byteview artifact, Section manifest, long strings) {
+  private long verifiedNames(borrow byteview artifact, Section names) {
+    long count = readUnsigned(artifact, names.start, 4);
+    if (MAX_ARTIFACT_NAMES < count) {
+      return 0;
+    }
+
+    long end = names.start + names.length;
+    long cursor = names.start + 4;
+    long previous = -1;
+    long index = 0;
+    while (index < count) limit MAX_ARTIFACT_NAMES {
+      long next = artifactNameEnd(artifact, cursor, end, previous);
+      if (next < 0) {
+        return 0;
+      }
+
+      previous = cursor + 4;
+      cursor = next;
+      index += 1;
+    }
+
+    if (cursor != end) {
+      return 0;
+    }
+
+    return count;
+  }
+
+  private boolean validManifest(
+    borrow byteview artifact,
+    Section manifest,
+    long strings,
+    long count
+  ) {
     if (manifest.length != MANIFEST_BYTES) {
       return false;
     }
@@ -88,11 +133,24 @@ classical class Verifier {
       return false;
     }
 
-    if (readSigned(artifact, manifest.start + 8) != DEFAULT_LIMIT) {
+    if (readUnsigned(artifact, manifest.start + 8, 4) != DEFAULT_LIMIT) {
       return false;
     }
 
-    return readSigned(artifact, manifest.start + 16) == DEFAULT_LIMIT;
+    if (readSigned(artifact, manifest.start + 16) != DEFAULT_LIMIT) {
+      return false;
+    }
+
+    long kind = readUnsigned(artifact, manifest.start + 12, 4);
+    if (count < 8) {
+      return kind == 0;
+    }
+
+    if (kind == 1) {
+      return true;
+    }
+
+    return kind == 2;
   }
 
   private boolean scalar(long code) {
@@ -549,8 +607,8 @@ classical class Verifier {
   private long verifyPayloads(borrow byteview artifact, long count, boolean linked) {
     Section manifest = sectionAt(artifact, 0);
     Section names = sectionAt(artifact, 1);
-    long strings = readUnsigned(artifact, names.start, 4);
-    if (validManifest(artifact, manifest, strings) == false) {
+    long strings = verifiedNames(artifact, names);
+    if (validManifest(artifact, manifest, strings, count) == false) {
       return 0;
     }
 
@@ -598,22 +656,58 @@ classical class Verifier {
       return 0;
     }
 
-    Section proofs = new Section(0, 0);
-    if (count == 7) {
-      proofs = sectionAt(artifact, 6);
+    if (count == 6) {
+      return 1;
     }
 
-    return verifyProofs(
-      artifact,
-      count,
-      proofs.start,
-      proofs.length,
-      functions.start,
-      code.start,
-      size,
-      strings,
-      DEFAULT_LIMIT
-    );
+    return verifyOptional(artifact, count, tables);
+  }
+
+  private long verifyOptional(borrow byteview artifact, long count, FunctionTables tables) {
+    if (count == 7) {
+      Section claims = sectionAt(artifact, 6);
+      if (tables.linked == false) {
+        return verifyClassicalProofs(artifact, claims, tables, DEFAULT_LIMIT);
+      }
+
+      // A source-local proof table fits in the same allocation-free pass.
+      if (readUnsigned(artifact, claims.start, 4) < 65) {
+        return verifyClassicalProofs(artifact, claims, tables, DEFAULT_LIMIT);
+      }
+    }
+
+    long capacity = tables.strings;
+    if (7 < count) {
+      capacity = QUANTUM_WORDS;
+    }
+
+    region arena = new region(/* bytes= */ OPTIONAL_BYTES, /* allocations= */ 1);
+    words scratch = allocate(arena, capacity);
+    long circuits = 0;
+    if (7 < count) {
+      circuits = verifiedCircuitCount(artifact, tables, scratch);
+    }
+
+    long valid = 1;
+    if (circuits < 0) {
+      valid = 0;
+    } else {
+      if (count % 2 == 1) {
+        Section proofs = sectionAt(artifact, count - 1);
+        valid = verifyIndexedProofs(
+          artifact,
+          proofs,
+          tables,
+          DEFAULT_LIMIT,
+          circuits,
+          scratch
+        );
+      }
+    }
+
+    drop(scratch);
+    drop(arena);
+    return valid;
   }
 
   private long verify(borrow byteview artifact, long length, boolean linked) {
@@ -626,6 +720,14 @@ classical class Verifier {
     }
 
     long count = readUnsigned(artifact, 24, 4);
+    // The classical interpreter would run the inert entry and skip
+    // every effect in the workflow. Only the linker checks this profile.
+    if (linked == false) {
+      if (7 < count) {
+        return 0;
+      }
+    }
+
     if (validDirectory(artifact, length, count) == false) {
       return 0;
     }
