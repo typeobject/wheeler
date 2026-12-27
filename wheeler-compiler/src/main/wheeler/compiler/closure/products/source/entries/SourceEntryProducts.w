@@ -234,8 +234,18 @@ classical class SourceEntryProducts {
         selected = callable;
       } else {
         if (effect != 0) {
-          if (effect != MEMBER_REV) {
+          if (reversibleMethod(effect) == false) {
             valid = false;
+          }
+
+          if (effect == MEMBER_REV + MEMBER_COHERENT) {
+            if (count != 0) {
+              valid = false;
+            }
+
+            if (resultTypes[row] != 0) {
+              valid = false;
+            }
           }
         }
       }

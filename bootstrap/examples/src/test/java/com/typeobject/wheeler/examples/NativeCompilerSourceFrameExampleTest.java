@@ -173,6 +173,83 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void preservesCoherentCallsAndTheirInverses() throws Exception {
+    var compiler = serializedCompiler();
+    String source = """
+        classical class Basis {
+          state long value = 0;
+          coherent rev void step() { add(); value ^= 1; reverse add(); }
+          coherent rev void add() { value += 3; }
+          theorem Undo proves inverse(step);
+          entry void main() {
+            step();
+            assert(value == -1);
+            reverse step();
+            assert(value == 0);
+          }
+        }
+        """;
+    var frame = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+    var program = compare(compiler, new WheelerCompiler().compile(source), frame);
+    assertEquals(List.of(true, true, false), program.functions().stream()
+        .map(function -> function.coherent()).toList());
+
+    var machine = new VirtualMachine(program);
+    var initial = machine.snapshot();
+    machine.run();
+    var finish = machine.snapshot();
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(initial, machine.snapshot());
+    machine.run();
+    assertEquals(finish, machine.snapshot());
+
+    // Check the signature and the body even when a theorem names only
+    // the caller. Coherence must hold down the entire call chain.
+    for (String bad : List.of(source.replace("coherent rev void add", "rev void add"),
+        source.replace("value ^= 1;", "checkpoint();"),
+        source.replace("value ^= 1;", "assert(value == 3);"),
+        source.replace("rev void add", "void add"),
+        source.replace("entry void main", "coherent rev void extra(long n) {} entry void main"),
+        source.replace("entry void main", "coherent rev long extra() { return 0; } entry void main"))) {
+      assertThrows(CompilerException.class, () -> new WheelerCompiler().compile(bad));
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 4096);
+    }
+  }
+
+  @Test
+  void callsTheLastCoherentMethodAcrossAModuleBoundary() throws Exception {
+    var compiler = serializedCompiler();
+    var dependency = new StringBuilder("module p.actions; classical class Actions {");
+    for (int i = 0; i < 63; i++) {
+      dependency.append("coherent rev void f").append(i).append("() {}");
+    }
+
+    String last = "public coherent rev void last() { f0(); } theorem Undo proves inverse(last); }";
+    String root = """
+        module p.main;
+        import p.actions;
+        classical class Caller { entry void main() { p.actions::last(); } }
+        """;
+    var modules = new LinkedHashMap<String, String>();
+    modules.put("Actions.w", dependency + last);
+    modules.put("Caller.w", root);
+    var reference = new WheelerCompiler().compileModuleFiles(modules, "p.main");
+    var files = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+    var program = compare(compiler, reference, BootstrapCompilerInput.sources(files, 1));
+    assertEquals(64, program.entryFunctionId());
+    var machine = new VirtualMachine(program);
+    machine.run();
+    assertEquals(MachineStatus.HALTED, machine.status());
+
+    String excess = dependency + "coherent rev void extra() {}" + last;
+    assertRejected(compiler, BootstrapCompilerInput.sources(
+        List.of(excess.getBytes(UTF_8), root.getBytes(UTF_8)), 1), 32768);
+  }
+
+  @Test
   void checksEveryReversibleBindingAndFillsOnlyTheReturnedSlot() throws Exception {
     var compiler = serializedCompiler();
     String source = Files.readString(Path.of("src/main/wheeler/classical/control/ReversibleResult.w"));

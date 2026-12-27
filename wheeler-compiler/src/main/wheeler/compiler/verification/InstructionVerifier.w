@@ -42,8 +42,34 @@ classical class InstructionVerifier {
     long result,
     long slot,
     long entry,
-    boolean reversible
+    long flags
   ) {}
+
+  /// A void inverse takes no arguments. Bit one marks the subset a
+  /// circuit can lift. Bit zero must still name an inverse stream.
+  public boolean reversibleVoid(long flags) {
+    if (flags == 1) {
+      return true;
+    }
+
+    return flags == 3;
+  }
+
+  private boolean coherentInstruction(long opcode) {
+    if (opcode == OPCODE_RETURN) {
+      return true;
+    }
+
+    if (opcode == OPCODE_CALL) {
+      return true;
+    }
+
+    if (opcode == OPCODE_UNCALL) {
+      return true;
+    }
+
+    return isGlobalConstantOpcode(opcode);
+  }
 
   private long typeAt(borrow byteview artifact, BodyTypes body, long operand) {
     return operandType(artifact, body.types, body.locals, operand);
@@ -136,16 +162,22 @@ classical class InstructionVerifier {
     long descriptor = tables.functions + 4 + target * DESCRIPTOR_BYTES;
     long flags = readUnsigned(artifact, descriptor + 8, 4);
     long count = readUnsigned(artifact, descriptor + 28, 4);
+    if (body.flags == 3) {
+      // The caller can lift a chain only if every edge stays coherent.
+      // The instruction pass already excluded argument windows here.
+      return flags == 3;
+    }
+
     if (opcode == OPCODE_CALL) {
       if (count == 0) {
-        return flags < 2;
+        return flags < 4;
       }
 
       return false;
     }
 
     if (opcode == OPCODE_UNCALL) {
-      return flags == 1;
+      return reversibleVoid(flags);
     }
 
     long base = indexOperand(artifact, cursor + 16);
@@ -164,7 +196,7 @@ classical class InstructionVerifier {
     long offset = readUnsigned(artifact, descriptor + 36, 4);
     long types = tables.functions + 4 + tables.count * DESCRIPTOR_BYTES + offset * 4;
     if (opcode == OPCODE_CALL_VOID) {
-      if (1 < flags) {
+      if (3 < flags) {
         return false;
       }
     } else {
@@ -373,7 +405,7 @@ classical class InstructionVerifier {
     // A barrier cannot appear in either stream of a reversible function,
     // even when no theorem asks the proof checker to compare the streams.
     if (opcode == OPCODE_COMMIT) {
-      return body.reversible == false;
+      return body.flags % 2 == 0;
     }
 
     if (opcode == OPCODE_RETURN_VALUE) {
@@ -515,6 +547,14 @@ classical class InstructionVerifier {
 
       if (end - cursor < width) {
         return 0;
+      }
+
+      // Check both streams before dispatch. Branches otherwise bypass
+      // operand validation and could escape the coherent instruction set.
+      if (body.flags == 3) {
+        if (coherentInstruction(opcode) == false) {
+          return 0;
+        }
       }
 
       boolean branch = opcode == OPCODE_JUMP;

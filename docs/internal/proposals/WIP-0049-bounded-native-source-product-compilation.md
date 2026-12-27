@@ -256,6 +256,9 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   closing brace. Nested `continue` and `break` statements reach the nearest
   loop's update or exit. `BootstrapControl.w` and nested loops match stage 0.
   Tests check packed jumps, a single limit evaluation, exhaustion and replay.
+- [x] Typed source frames preserve `coherent rev` through entry selection,
+  inverse claims, call binding and descriptor emission. The verifier checks
+  both streams for coherent operations and call targets without a theorem.
 - [x] The typed compiler checks every signed reversible binding against the
   preserved parameters. It emits only the returned relation and its inverse.
   Tests compare `ReversibleResult.w`, grouped operands and multiple bindings

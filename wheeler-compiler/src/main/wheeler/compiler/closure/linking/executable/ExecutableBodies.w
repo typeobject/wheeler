@@ -407,9 +407,12 @@ classical class ExecutableBodies {
     // Both directions share the descriptor and its type prefix. The
     // inverse occupies the next code range and counts toward both limits.
     long forward = frame[CODE_END] - start;
-    if (table[BODY_EFFECT + function] == MEMBER_REV) {
+    long effect = table[BODY_EFFECT + function];
+    if (reversibleMethod(effect)) {
       if (flags == 0) {
-        flags = 1;
+        // The descriptor stores the reversible and coherent bits one
+        // place below their positions in the source modifier mask.
+        flags = effect / MEMBER_REV;
       } else {
         flags = 13;
       }
@@ -448,8 +451,9 @@ classical class ExecutableBodies {
     set(frame, BODY_PC, 0);
     set(frame, EXPECTED_TYPE, table[BODY_RESULT + function]);
     parameters(frame, table, archive, function, open);
+    boolean reversible = reversibleMethod(table[BODY_EFFECT + function]);
     boolean slot = false;
-    if (table[BODY_EFFECT + function] == MEMBER_REV) {
+    if (reversible) {
       slot = 0 < frame[EXPECTED_TYPE];
       if (slot == false) {
         assert(frame[LOCAL_END] == 0);
@@ -468,7 +472,7 @@ classical class ExecutableBodies {
         code,
         open + 1,
         close,
-        table[BODY_EFFECT + function] == MEMBER_REV
+        reversible
       );
     }
 
@@ -609,8 +613,9 @@ classical class ExecutableBodies {
       token = bodyToken(frame, token, bodyStarts[function], bodyLengths[function]);
       long close = frame[MATE + token];
 
+      boolean reversible = reversibleMethod(table[BODY_EFFECT + function]);
       boolean pack = input.packed;
-      if (table[BODY_EFFECT + function] == MEMBER_REV) {
+      if (reversible) {
         pack = false;
       }
 
@@ -666,7 +671,7 @@ classical class ExecutableBodies {
         types
       );
       instructions += frame[BODY_PC];
-      if (table[BODY_EFFECT + function] == MEMBER_REV) {
+      if (reversible) {
         long next = appendGeneratedInverse(code, start, frame[CODE_END], frame[BODY_PC]);
         set(frame, CODE_END, next);
         instructions += frame[BODY_PC];

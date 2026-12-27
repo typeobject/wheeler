@@ -252,6 +252,11 @@ unqualified call statements. Each counts as one step. A checkpoint marks the
 history in either direction. A commit discards the rewind log, so a reversible
 function cannot contain one. Coverage keeps both transitions.
 
+A `coherent rev void` method takes no arguments. Its body can add, subtract
+or XOR a constant into signed state and call other coherent methods in
+either direction. The verifier checks both streams even when the source
+omits an inverse theorem. A checkpoint or assertion breaks coherence.
+
 A reversible `long` function can name several binary expressions and return
 one name. Each left operand must be a parameter. The right operand can be
 another parameter or a signed constant. The compiler checks all bindings.

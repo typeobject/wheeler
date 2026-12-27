@@ -203,7 +203,7 @@ classical class BodyCalls {
     assert(frame[SYMBOL + token + 3] == PUNCTUATION_SEMICOLON);
     long target = bodyLookup(frame, table, BODY_CALL, token, archive, names);
     assert(-1 < target);
-    assert(table[BODY_EFFECT + target] == MEMBER_REV);
+    assert(reversibleMethod(table[BODY_EFFECT + target]));
     assert(table[BODY_ARITY + target] == 0);
     assert(table[BODY_RESULT + target] == 0);
     bodyInstruction(frame, writeUnary(code, frame[CODE_END], opcode, target));
