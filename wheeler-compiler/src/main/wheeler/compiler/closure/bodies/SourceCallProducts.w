@@ -729,7 +729,11 @@ classical class SourceCallProducts {
     borrow mut words callableParameterCounts,
     borrow mut words callRows
   ) {
-    return resolveSelectedProductSourceCallProducts(
+    // No dependency row can be read here. Give the empty view its own
+    // word so the output remains the only loan of the call table.
+    region scratch = new region(/* bytes= */ 8, /* allocations= */ 1);
+    words empty = allocate(scratch, 1);
+    long count = resolveSelectedProductSourceCallProducts(
       true,
       false,
       source,
@@ -742,43 +746,16 @@ classical class SourceCallProducts {
       callableNameLengths,
       callableParameterCounts,
       /* dependencyCount= */ 0,
-      callRows,
+      empty,
       callRows
     );
+
+    drop(empty);
+    drop(scratch);
+    return count;
   }
 
-  /// Resolves local calls directly from one retained UTF-8 callable body.
-  public long resolveLocalUtf8ProductSourceCallProducts(
-    borrow utf8 body,
-    long bodyStart,
-    long bodyLength,
-    borrow byteview names,
-    long firstLocalCallable,
-    long localCallableCount,
-    borrow mut words callableNameStarts,
-    borrow mut words callableNameLengths,
-    borrow mut words callableParameterCounts,
-    borrow mut words callRows
-  ) {
-    return resolveSelectedUtf8ProductSourceCallProducts(
-      true,
-      false,
-      body,
-      bodyStart,
-      bodyLength,
-      names,
-      firstLocalCallable,
-      localCallableCount,
-      callableNameStarts,
-      callableNameLengths,
-      callableParameterCounts,
-      /* dependencyCount= */ 0,
-      callRows,
-      callRows
-    );
-  }
-
-  /// Resolves local and direct-dependency calls from one retained UTF-8 callable body.
+  /// A zero dependency count leaves the caller's empty view unread.
   public long resolveUtf8ProductSourceCallProducts(
     borrow utf8 body,
     long bodyStart,
@@ -795,7 +772,7 @@ classical class SourceCallProducts {
   ) {
     return resolveSelectedUtf8ProductSourceCallProducts(
       true,
-      true,
+      0 < dependencyCount,
       body,
       bodyStart,
       bodyLength,

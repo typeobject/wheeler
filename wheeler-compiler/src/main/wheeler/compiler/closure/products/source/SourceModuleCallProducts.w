@@ -345,36 +345,23 @@ classical class SourceModuleCallProducts {
       long row = firstCallable + local;
       long start = bodyStarts[row] - archiveSourceStart;
       long length = bodyLengths[row];
-      long calls = 0;
-      if (0 < dependencyCount) {
-        calls = resolveUtf8ProductSourceCallProducts(
-          source,
-          start,
-          length,
-          names,
-          /* firstLocalCallable= */ 0,
-          callableCount,
-          callableNameStarts,
-          callableNameLengths,
-          callableParameterCounts,
-          dependencyCount,
-          dependencyRows,
-          bodyCalls
-        );
-      } else {
-        calls = resolveLocalUtf8ProductSourceCallProducts(
-          source,
-          start,
-          length,
-          names,
-          /* firstLocalCallable= */ 0,
-          callableCount,
-          callableNameStarts,
-          callableNameLengths,
-          callableParameterCounts,
-          bodyCalls
-        );
-      }
+
+      // Reuse the module's dependency view for every body, including
+      // local-only modules. The resolver reads only its active rows.
+      long calls = resolveUtf8ProductSourceCallProducts(
+        source,
+        start,
+        length,
+        names,
+        /* firstLocalCallable= */ 0,
+        callableCount,
+        callableNameStarts,
+        callableNameLengths,
+        callableParameterCounts,
+        dependencyCount,
+        dependencyRows,
+        bodyCalls
+      );
 
       count = appendBody(
         local,

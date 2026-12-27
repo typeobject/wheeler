@@ -31,6 +31,7 @@ final class ClassicalLocalAssembler implements SourceStorageLowerer.Context {
   private final List<SliceType> slices;
   private final Map<String, Integer> locals = new LinkedHashMap<>();
   private final Map<String, Integer> aliases = new HashMap<>();
+  private final Map<Integer, Integer> readOrigins = new HashMap<>();
   private final List<ValueType> localTypes = new ArrayList<>();
   private final Map<String, Integer> labels = new HashMap<>();
   private final List<Patch> patches = new ArrayList<>();
@@ -373,8 +374,12 @@ final class ClassicalLocalAssembler implements SourceStorageLowerer.Context {
         }
         return;
       }
+
+      // Reading a borrowed parameter copies its handle. Track the local that
+      // owns the loan so two reads cannot count as two exclusive arguments.
       int destination = declareInternal(
           statement.arguments().get(0), statement.line(), localTypes.get(local));
+      readOrigins.put(destination, local);
       output.add(Instruction.of(Opcode.LOCAL_MOVE, destination, local));
       return;
     }
@@ -704,8 +709,10 @@ final class ClassicalLocalAssembler implements SourceStorageLowerer.Context {
           statement.arguments().get(index + argumentOffset), statement.line());
       ValueType parameterType = signature.parameterTypes().get(index);
       ValueType sourceType = localTypes.get(source);
+      int origin = readOrigins.getOrDefault(source, source);
       Opcode copy = SourceCallArgumentLowerer.copyOpcode(
-          parameterType, sourceType, source, mutableBorrows, statement.line());
+          parameterType, sourceType, origin, mutableBorrows, statement.line());
+
       int window = declareInternal(
           "$call" + assemblyTemporary++, statement.line(), parameterType);
       output.add(Instruction.of(copy, window, source));
