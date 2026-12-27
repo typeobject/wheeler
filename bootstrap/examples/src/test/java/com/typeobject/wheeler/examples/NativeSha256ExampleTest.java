@@ -34,7 +34,7 @@ class NativeSha256ExampleTest {
       transitions += 1;
     }
 
-    assertEquals(48_684_524, transitions);
+    assertEquals(48_697_300, transitions);
     assertEquals(MachineStatus.HALTED, machine.status());
     assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(input), machine.hostOutput());
   }

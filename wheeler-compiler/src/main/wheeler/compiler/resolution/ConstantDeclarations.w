@@ -8,7 +8,7 @@ import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
 
 classical class ConstantDeclarations {
-  /// Caps scalar constants before the first executable class member.
+  /// Caps scalar constants in one class.
   public const long MAX_CLASS_CONSTANTS = 256;
   /// Caps expression parentheses in the recovery compiler profile.
   public const long MAX_CONSTANT_EXPRESSION_DEPTH = 32;
@@ -201,63 +201,6 @@ classical class ConstantDeclarations {
     }
 
     return -1;
-  }
-
-  /// Rejects an unindexed field before the next member's parameters or body.
-  /// Columns and scalar boundaries belong to the semantic scanner.
-  public boolean constantPrefixComplete(
-    borrow utf8 source,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long declaration,
-    long tokenCount
-  ) {
-    if (declaration < 0) {
-      return false;
-    }
-
-    if (declaration < tokenCount) {} else {
-      return false;
-    }
-
-    if (
-      scalarAt(source, tokenStarts, tokenLengths, declaration, PUNCTUATION_CLOSE_BRACE)
-    ) {
-      return true;
-    }
-
-    long cursor = declaration;
-    while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
-      if (scalarAt(source, tokenStarts, tokenLengths, cursor, PUNCTUATION_ASSIGN)) {
-        return false;
-      }
-
-      if (scalarAt(source, tokenStarts, tokenLengths, cursor, PUNCTUATION_SEMICOLON)) {
-        return false;
-      }
-
-      if (
-        scalarAt(source, tokenStarts, tokenLengths, cursor, PUNCTUATION_CLOSE_BRACE)
-      ) {
-        return false;
-      }
-
-      if (
-        scalarAt(source, tokenStarts, tokenLengths, cursor, PUNCTUATION_OPEN_PAREN)
-      ) {
-        return true;
-      }
-
-      if (
-        scalarAt(source, tokenStarts, tokenLengths, cursor, PUNCTUATION_OPEN_BRACE)
-      ) {
-        return true;
-      }
-
-      cursor += 1;
-    }
-
-    return false;
   }
 
   /// Returns the end of a bounded constant prefix without binding names or values.

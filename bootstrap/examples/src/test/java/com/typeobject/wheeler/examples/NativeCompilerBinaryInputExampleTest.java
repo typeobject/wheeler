@@ -650,6 +650,20 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void bindsImportedConstantsAfterNominalDeclarations() throws Exception {
+    var fixture = NativeCompilerProductFixtures.executableCalls(
+        "record Peer(long value) {} private const long LATE = 42; "
+            + "protected public private const long VALUE = LATE;",
+        "entry void main() { outcome = VALUE; }");
+    byte[] input = CompilerMachineRunner.frame(fixture.archive(), fixture.manifest().canonicalBytes());
+    byte[] expected = fixture.referenceArtifact();
+
+    var machine = VirtualMachine.withBinaryInput(serializedCompiler(), input, expected.length);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertArrayEquals(expected, machine.hostOutput());
+  }
+
+  @Test
   void rejectsBrokenLayoutsEvenWhenNoBodyReadsThem() throws Exception {
     var compiler = serializedCompiler();
     for (String declaration : List.of(
@@ -658,7 +672,7 @@ final class NativeCompilerBinaryInputExampleTest {
         "record Peer(long value) {} public record Exposed(Peer peer) {}",
         "variant Choice { case Bad(Missing value); }",
         "record Peer(long[65] values) {}",
-        "record Peer(long value) {} private const long LATE = 42;",
+        "record Peer(long value) {} private const long LATE = UNKNOWN;",
         "record Peer(long value) {} theorem Bad proves steps(answer, 1);")) {
       var fixture = NativeCompilerProductFixtures.executableCalls(declaration,
           "entry void main() { outcome = 42; }");
