@@ -22,7 +22,9 @@ classical class BoundedGraphMatrix {
     boolean valid
   ) {}
 
-  private BoundedGraphPlan invalidPlan() {
+  /// Report an incomplete header match or an invalid graph without
+  /// exposing any of the partially populated matrix.
+  public BoundedGraphPlan invalidPlan() {
     return new BoundedGraphPlan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false);
   }
 

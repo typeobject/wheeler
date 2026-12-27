@@ -10,7 +10,9 @@ classical class GraphExecutionOrder {
   private const long MAX_GRAPH_NODES = 7;
   private const long MAX_LINKED_SOURCE_BYTES = 36864;
 
-  private utf8 copySource(
+  /// Read exactly the active bytes of a physical or linked graph slot.
+  /// Both import selection and linking need the current spelling.
+  public utf8 copyExecutionSource(
     long node,
     long tableCount,
     borrow mut bytes storage,
@@ -41,7 +43,7 @@ classical class GraphExecutionOrder {
           /* bytes= */ MAX_LINKED_SOURCE_BYTES,
           /* allocations= */ 1
         );
-        utf8 dependencySource = copySource(
+        utf8 dependencySource = copyExecutionSource(
           dependencyNode,
           tableCount,
           storage,
@@ -52,7 +54,7 @@ classical class GraphExecutionOrder {
           /* bytes= */ MAX_LINKED_SOURCE_BYTES,
           /* allocations= */ 1
         );
-        utf8 dependentSource = copySource(
+        utf8 dependentSource = copyExecutionSource(
           dependentNode,
           tableCount,
           storage,
@@ -109,6 +111,36 @@ classical class GraphExecutionOrder {
 
       position += 1;
     }
+  }
+
+  /// Link prerequisites first. Among ready roots the first helper takes
+  /// precedence over constants. Keep the first constant as a fallback.
+  public long nextRootNode(
+    BoundedGraphPlan plan,
+    borrow mut words linkedRoots,
+    borrow mut words slotOwnerCounts
+  ) {
+    long first = -1;
+    long rank = 0;
+    while (rank < plan.rootCount) limit MAX_GRAPH_NODES {
+      long node = rootNodeAt(plan, rank);
+      assert(-1 < node);
+      if (linkedRoots[node] == 0) {
+        if (rootDependencyReady(plan, node, linkedRoots)) {
+          if (0 < slotOwnerCounts[node]) {
+            return node;
+          }
+
+          if (first < 0) {
+            first = node;
+          }
+        }
+      }
+
+      rank += 1;
+    }
+
+    return first;
   }
 
   /// Selects one direct root dependency by canonical root-import rank.

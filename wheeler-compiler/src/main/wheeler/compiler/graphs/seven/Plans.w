@@ -1,4 +1,4 @@
-//! Builds complete plans for bounded seven-module graphs.
+//! Match the imports of each source before ordering the six- and seven-source graphs.
 
 module wheeler.compiler.graphs.seven.plans;
 
@@ -6,217 +6,220 @@ import wheeler.compiler.graphs.matrix;
 import wheeler.compiler.module_headers;
 
 classical class SevenGraphPlans {
-  private const long MODULE_COUNT = 7;
-  private const long SINGLE_IMPORT = 1;
-  private const long TWO_IMPORTS = 2;
-  private const long THREE_IMPORTS = 3;
-  private const long FOUR_IMPORTS = 4;
-  private const long FIVE_IMPORTS = 5;
-  private const long SIX_IMPORTS = 6;
-  private const long SEVEN_IMPORTS = 7;
+  private const long MAX_NODES = 7;
 
-  private boolean graphEdge(borrow utf8 source, borrow utf8 dependentSource) {
-    HeaderDependency dependency = moduleDependency(source, dependentSource);
-    if (dependency.valid) {} else {
-      return false;
+  // The recovery frame passes separate loans. Select the candidate here
+  // so the rest of the planner can walk the active prefix by index.
+  private HeaderDependency dependency(
+    long index,
+    borrow utf8 owner,
+    borrow utf8 a,
+    borrow utf8 b,
+    borrow utf8 c,
+    borrow utf8 d,
+    borrow utf8 e,
+    borrow utf8 f,
+    borrow utf8 g
+  ) {
+    if (index == 0) {
+      return moduleDependency(a, owner);
     }
 
-    if (dependency.importsCandidate) {} else {
-      return false;
+    if (index == 1) {
+      return moduleDependency(b, owner);
     }
 
-    if (dependency.importCount == SINGLE_IMPORT) {
-      return true;
+    if (index == 2) {
+      return moduleDependency(c, owner);
     }
 
-    if (dependency.importCount == TWO_IMPORTS) {
-      return true;
+    if (index == 3) {
+      return moduleDependency(d, owner);
     }
 
-    if (dependency.importCount == THREE_IMPORTS) {
-      return true;
+    if (index == 4) {
+      return moduleDependency(e, owner);
     }
 
-    if (dependency.importCount == FOUR_IMPORTS) {
-      return true;
+    if (index == 5) {
+      return moduleDependency(f, owner);
     }
 
-    if (dependency.importCount == FIVE_IMPORTS) {
-      return true;
-    }
-
-    return dependency.importCount == SIX_IMPORTS;
+    return moduleDependency(g, owner);
   }
 
-  private long rootRank(borrow utf8 source, borrow utf8 rootSource) {
-    HeaderDependency dependency = moduleDependency(source, rootSource);
-    if (dependency.valid) {} else {
+  // A reachable module can still import a missing name. Match each rank
+  // exactly once before handing the column to the topological sort. Store
+  // source indices plus one so an empty rank differs from source zero.
+  private long importsFor(
+    borrow mut words order,
+    long count,
+    borrow utf8 owner,
+    borrow utf8 a,
+    borrow utf8 b,
+    borrow utf8 c,
+    borrow utf8 d,
+    borrow utf8 e,
+    borrow utf8 f,
+    borrow utf8 g
+  ) {
+    long index = 0;
+    while (index < count) limit MAX_NODES {
+      set(order, index, 0);
+      index += 1;
+    }
+
+    long matched = 0;
+    long imports = 0;
+    index = 0;
+    while (index < count) limit MAX_NODES {
+      HeaderDependency edge = dependency(index, owner, a, b, c, d, e, f, g);
+      if (edge.valid == false) {
+        return -1;
+      }
+
+      imports = edge.importCount;
+      if (count < imports) {
+        return -1;
+      }
+
+      if (edge.importsCandidate) {
+        long rank = edge.candidateImportRank;
+        if (order[rank] != 0) {
+          return -1;
+        }
+
+        set(order, rank, index + 1);
+        matched += 1;
+      }
+
+      index += 1;
+    }
+
+    if (matched != imports) {
       return -1;
     }
 
-    if (dependency.importsCandidate) {} else {
-      return -1;
-    }
-
-    if (dependency.importCount == SINGLE_IMPORT) {
-      return dependency.candidateImportRank;
-    }
-
-    if (dependency.importCount == TWO_IMPORTS) {
-      return dependency.candidateImportRank;
-    }
-
-    if (dependency.importCount == THREE_IMPORTS) {
-      return dependency.candidateImportRank;
-    }
-
-    if (dependency.importCount == FOUR_IMPORTS) {
-      return dependency.candidateImportRank;
-    }
-
-    if (dependency.importCount == FIVE_IMPORTS) {
-      return dependency.candidateImportRank;
-    }
-
-    if (dependency.importCount == SIX_IMPORTS) {
-      return dependency.candidateImportRank;
-    }
-
-    if (dependency.importCount == SEVEN_IMPORTS) {
-      return dependency.candidateImportRank;
-    }
-
-    return -1;
+    return matched;
   }
 
-  private void recordEdge(borrow mut words graph, long source, long dependent, boolean present) {
-    if (present) {
-      set(graph, source * MODULE_COUNT + dependent, 1);
-    }
-  }
-
-  private void recordDirectedEdges(
-    borrow mut words graph,
-    borrow utf8 firstSource,
-    borrow utf8 secondSource,
-    borrow utf8 thirdSource,
-    borrow utf8 fourthSource,
-    borrow utf8 fifthSource,
-    borrow utf8 sixthSource,
-    borrow utf8 seventhSource
+  private long column(
+    borrow mut words order,
+    long count,
+    long node,
+    borrow utf8 a,
+    borrow utf8 b,
+    borrow utf8 c,
+    borrow utf8 d,
+    borrow utf8 e,
+    borrow utf8 f,
+    borrow utf8 g,
+    borrow utf8 root
   ) {
-    recordEdge(graph, 0, 1, graphEdge(firstSource, secondSource));
-    recordEdge(graph, 0, 2, graphEdge(firstSource, thirdSource));
-    recordEdge(graph, 0, 3, graphEdge(firstSource, fourthSource));
-    recordEdge(graph, 0, 4, graphEdge(firstSource, fifthSource));
-    recordEdge(graph, 0, 5, graphEdge(firstSource, sixthSource));
-    recordEdge(graph, 0, 6, graphEdge(firstSource, seventhSource));
-    recordEdge(graph, 1, 0, graphEdge(secondSource, firstSource));
-    recordEdge(graph, 1, 2, graphEdge(secondSource, thirdSource));
-    recordEdge(graph, 1, 3, graphEdge(secondSource, fourthSource));
-    recordEdge(graph, 1, 4, graphEdge(secondSource, fifthSource));
-    recordEdge(graph, 1, 5, graphEdge(secondSource, sixthSource));
-    recordEdge(graph, 1, 6, graphEdge(secondSource, seventhSource));
-    recordEdge(graph, 2, 0, graphEdge(thirdSource, firstSource));
-    recordEdge(graph, 2, 1, graphEdge(thirdSource, secondSource));
-    recordEdge(graph, 2, 3, graphEdge(thirdSource, fourthSource));
-    recordEdge(graph, 2, 4, graphEdge(thirdSource, fifthSource));
-    recordEdge(graph, 2, 5, graphEdge(thirdSource, sixthSource));
-    recordEdge(graph, 2, 6, graphEdge(thirdSource, seventhSource));
-    recordEdge(graph, 3, 0, graphEdge(fourthSource, firstSource));
-    recordEdge(graph, 3, 1, graphEdge(fourthSource, secondSource));
-    recordEdge(graph, 3, 2, graphEdge(fourthSource, thirdSource));
-    recordEdge(graph, 3, 4, graphEdge(fourthSource, fifthSource));
-    recordEdge(graph, 3, 5, graphEdge(fourthSource, sixthSource));
-    recordEdge(graph, 3, 6, graphEdge(fourthSource, seventhSource));
-    recordEdge(graph, 4, 0, graphEdge(fifthSource, firstSource));
-    recordEdge(graph, 4, 1, graphEdge(fifthSource, secondSource));
-    recordEdge(graph, 4, 2, graphEdge(fifthSource, thirdSource));
-    recordEdge(graph, 4, 3, graphEdge(fifthSource, fourthSource));
-    recordEdge(graph, 4, 5, graphEdge(fifthSource, sixthSource));
-    recordEdge(graph, 4, 6, graphEdge(fifthSource, seventhSource));
-    recordEdge(graph, 5, 0, graphEdge(sixthSource, firstSource));
-    recordEdge(graph, 5, 1, graphEdge(sixthSource, secondSource));
-    recordEdge(graph, 5, 2, graphEdge(sixthSource, thirdSource));
-    recordEdge(graph, 5, 3, graphEdge(sixthSource, fourthSource));
-    recordEdge(graph, 5, 4, graphEdge(sixthSource, fifthSource));
-    recordEdge(graph, 5, 6, graphEdge(sixthSource, seventhSource));
-    recordEdge(graph, 6, 0, graphEdge(seventhSource, firstSource));
-    recordEdge(graph, 6, 1, graphEdge(seventhSource, secondSource));
-    recordEdge(graph, 6, 2, graphEdge(seventhSource, thirdSource));
-    recordEdge(graph, 6, 3, graphEdge(seventhSource, fourthSource));
-    recordEdge(graph, 6, 4, graphEdge(seventhSource, fifthSource));
-    recordEdge(graph, 6, 5, graphEdge(seventhSource, sixthSource));
-  }
-
-  private void recordRoot(borrow mut words rootDirect, long source, long rank) {
-    if (0 < rank + 1) {
-      set(rootDirect, source, 1);
+    if (node == count) {
+      return importsFor(order, count, root, a, b, c, d, e, f, g);
     }
+
+    if (node == 0) {
+      return importsFor(order, count, a, a, b, c, d, e, f, g);
+    }
+
+    if (node == 1) {
+      return importsFor(order, count, b, a, b, c, d, e, f, g);
+    }
+
+    if (node == 2) {
+      return importsFor(order, count, c, a, b, c, d, e, f, g);
+    }
+
+    if (node == 3) {
+      return importsFor(order, count, d, a, b, c, d, e, f, g);
+    }
+
+    if (node == 4) {
+      return importsFor(order, count, e, a, b, c, d, e, f, g);
+    }
+
+    if (node == 5) {
+      return importsFor(order, count, f, a, b, c, d, e, f, g);
+    }
+
+    return importsFor(order, count, g, a, b, c, d, e, f, g);
   }
 
-  /// Selects every rooted acyclic seven-module graph admitted by the matrix bound.
-  public BoundedGraphPlan planSevenBoundedGraph(
-    borrow utf8 firstSource,
-    borrow utf8 secondSource,
-    borrow utf8 thirdSource,
-    borrow utf8 fourthSource,
-    borrow utf8 fifthSource,
-    borrow utf8 sixthSource,
-    borrow utf8 seventhSource,
-    borrow utf8 rootSource
+  /// Each dependency owns one column. A self edge stays on the diagonal
+  /// so the matrix rejects it as a cycle. The root owns the final column,
+  /// which records visibility and source order outside the matrix.
+  public BoundedGraphPlan planHeaderGraph(
+    long count,
+    borrow utf8 a,
+    borrow utf8 b,
+    borrow utf8 c,
+    borrow utf8 d,
+    borrow utf8 e,
+    borrow utf8 f,
+    borrow utf8 g,
+    borrow utf8 root
   ) {
+    assert(5 < count);
+    assert(count < MAX_NODES + 1);
     region arena = new region(/* bytes= */ 616, /* allocations= */ 5);
-    words graph = allocate(arena, 49);
-    words rootDirect = allocate(arena, MODULE_COUNT);
-    words rootRanks = allocate(arena, MODULE_COUNT);
-    words order = allocate(arena, MODULE_COUNT);
-    words reachable = allocate(arena, MODULE_COUNT);
-    recordDirectedEdges(
-      graph,
-      firstSource,
-      secondSource,
-      thirdSource,
-      fourthSource,
-      fifthSource,
-      sixthSource,
-      seventhSource
-    );
-    long firstRank = rootRank(firstSource, rootSource);
-    long secondRank = rootRank(secondSource, rootSource);
-    long thirdRank = rootRank(thirdSource, rootSource);
-    long fourthRank = rootRank(fourthSource, rootSource);
-    long fifthRank = rootRank(fifthSource, rootSource);
-    long sixthRank = rootRank(sixthSource, rootSource);
-    long seventhRank = rootRank(seventhSource, rootSource);
-    set(rootRanks, 0, firstRank);
-    set(rootRanks, 1, secondRank);
-    set(rootRanks, 2, thirdRank);
-    set(rootRanks, 3, fourthRank);
-    set(rootRanks, 4, fifthRank);
-    set(rootRanks, 5, sixthRank);
-    set(rootRanks, 6, seventhRank);
-    recordRoot(rootDirect, 0, firstRank);
-    recordRoot(rootDirect, 1, secondRank);
-    recordRoot(rootDirect, 2, thirdRank);
-    recordRoot(rootDirect, 3, fourthRank);
-    recordRoot(rootDirect, 4, fifthRank);
-    recordRoot(rootDirect, 5, sixthRank);
-    recordRoot(rootDirect, 6, seventhRank);
-    BoundedGraphPlan result = planBoundedGraph(
-      graph,
-      rootDirect,
-      rootRanks,
-      MODULE_COUNT,
-      order,
-      reachable
-    );
+    words graph = allocate(arena, count * count);
+    words direct = allocate(arena, count);
+    words ranks = allocate(arena, count);
+    words order = allocate(arena, count);
+    words reachable = allocate(arena, count);
+
+    long node = 0;
+    while (node < count + 1) limit 8 {
+      long imports = column(order, count, node, a, b, c, d, e, f, g, root);
+      if (imports < 0) {
+        break;
+      }
+
+      long rank = 0;
+      while (rank < imports) limit MAX_NODES {
+        long source = order[rank] - 1;
+        if (node == count) {
+          set(direct, source, 1);
+          set(ranks, source, rank);
+        } else {
+          set(graph, source * count + node, 1);
+        }
+
+        rank += 1;
+      }
+
+      node += 1;
+    }
+
+    // Topological sorting writes the order from the beginning. Its first
+    // read sees only the prefix it has already written.
+    BoundedGraphPlan result = invalidPlan();
+    if (node == count + 1) {
+      result = planBoundedGraph(graph, direct, ranks, count, order, reachable);
+    }
+
     drop(reachable);
     drop(order);
-    drop(rootRanks);
-    drop(rootDirect);
+    drop(ranks);
+    drop(direct);
     drop(graph);
     drop(arena);
     return result;
+  }
+
+  /// Select all seven sources from the recovery frame.
+  public BoundedGraphPlan planSevenBoundedGraph(
+    borrow utf8 a,
+    borrow utf8 b,
+    borrow utf8 c,
+    borrow utf8 d,
+    borrow utf8 e,
+    borrow utf8 f,
+    borrow utf8 g,
+    borrow utf8 root
+  ) {
+    return planHeaderGraph(MAX_NODES, a, b, c, d, e, f, g, root);
   }
 }

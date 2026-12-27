@@ -20,6 +20,33 @@ classical class ClosureSchedules {
     long finalGeneration
   ) {}
 
+  // Check every range before acquiring a lease. The generation column
+  // can serve as a seen set until the first source enters the slot.
+  private void checkOrder(
+    long count,
+    long archiveLength,
+    borrow mut words order,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words seen
+  ) {
+    long index = 0;
+    while (index < count) limit MAX_LOCAL_MODULES {
+      long module = order[index];
+      requireMetadata(-1 < module);
+      requireMetadata(module < count);
+      requireMetadata(seen[module] == 0);
+      set(seen, module, 1);
+
+      long length = lengths[module];
+      requireMetadata(0 < length);
+      requireMetadata(length < MAX_SOURCE_BYTES + 1);
+      requireMetadata(-1 < starts[module]);
+      requireMetadata(starts[module] < archiveLength - length + 1);
+      index += 1;
+    }
+  }
+
   /// Stages each immutable source once in leaf-first order and releases it immediately.
   ///
   /// Module slot and generation columns publish only after the complete pass succeeds.
@@ -56,29 +83,22 @@ classical class ClosureSchedules {
     words scratchSlots = allocate(scheduleArena, MAX_LOCAL_MODULES);
     words scratchGenerations = allocate(scheduleArena, MAX_LOCAL_MODULES);
 
-    long checked = 0;
-    while (checked < plan.moduleCount) limit MAX_LOCAL_MODULES {
-      long checkedModule = leafFirstOrder[checked];
-      requireMetadata(-1 < checkedModule);
-      requireMetadata(checkedModule < plan.moduleCount);
-      requireMetadata(scratchGenerations[checkedModule] == 0);
-      set(scratchGenerations, checkedModule, 1);
-      checked += 1;
-    }
+    checkOrder(
+      plan.moduleCount,
+      bufferLength(archive),
+      leafFirstOrder,
+      sourceStarts,
+      sourceLengths,
+      scratchGenerations
+    );
 
     long position = 0;
     long finalGeneration = 0;
     while (position < plan.moduleCount) limit MAX_LOCAL_MODULES {
       long module = leafFirstOrder[position];
-      requireMetadata(-1 < module);
-      requireMetadata(module < plan.moduleCount);
       long sourceStart = sourceStarts[module];
       long sourceLength = sourceLengths[module];
-      requireMetadata(0 < sourceLength);
-      requireMetadata(sourceLength < MAX_SOURCE_BYTES + 1);
-      requireMetadata(-1 < sourceStart);
-      requireMetadata(sourceStart < bufferLength(archive) + 1);
-      requireMetadata(sourceLength < bufferLength(archive) - sourceStart + 1);
+
       ActiveSourceHandle selected = new ActiveSourceHandle(0, 0, 0);
       ActiveSourceAcquireResult acquired = acquireActiveSourceSlot(
         module,
