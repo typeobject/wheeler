@@ -7,12 +7,14 @@ import wheeler.compiler.closure.executable_layouts;
 import wheeler.compiler.closure.linked_container;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.compiler_program_limits;
+import wheeler.compiler.encoding;
+import wheeler.compiler.opcodes;
 
 classical class ExecutableProducts {
   private const long MAX_STRINGS = 16384;
 
   /// A module contributes only its own functions. The linker assigns IDs
-  /// before lowering, so no library entry or imported stub needs a slot.
+  /// before lowering. A library target adds one final entry after lowering.
   public record ExecutableWindow(
     long functions,
     long instructions,
@@ -45,6 +47,57 @@ classical class ExecutableProducts {
       0,
       0,
       layouts
+    );
+  }
+
+  /// A library still needs a runnable container. Append one halt after
+  /// resolving all calls so no source expression can name this entry.
+  public ExecutableWindow appendLibraryEntry(
+    ExecutableWindow window,
+    long root,
+    borrow mut words counts,
+    borrow mut words functions,
+    borrow mut bytes code
+  ) {
+    long row = window.functions;
+    long entry = counts[root];
+    assert(window.root.entryFunction == -1);
+    assert(row < MAX_CLOSURE_FUNCTIONS);
+    assert(window.instructions < MAX_CLOSURE_INSTRUCTIONS);
+    long start = window.codeBytes;
+    long end = writeInstructionHeader(code, start, OPCODE_HALT, INSTRUCTION_FORM_NULLARY);
+
+    // This fresh descriptor has no parameters, result, locals or inverse.
+    // Its empty type range starts just past the last declared function.
+    set(functions, row, root);
+    set(functions, MAX_CLOSURE_FUNCTIONS + row, entry);
+    set(functions, 3 * MAX_CLOSURE_FUNCTIONS + row, root);
+    set(functions, 4 * MAX_CLOSURE_FUNCTIONS + row, start);
+    set(functions, 5 * MAX_CLOSURE_FUNCTIONS + row, end - start);
+    set(functions, 10 * MAX_CLOSURE_FUNCTIONS + row, window.typeCount);
+    set(counts, root, entry + 1);
+
+    ModuleManifestProduct manifest = window.root;
+    return new ExecutableWindow(
+      row + 1,
+      window.instructions + 1,
+      end,
+      window.typeCount,
+      window.strings,
+      window.nameBytes,
+      window.globals,
+      window.proofs,
+      new ModuleManifestProduct(
+        manifest.nameString,
+        entry,
+        manifest.maxHistory,
+        manifest.kind,
+        manifest.maxStepsLow,
+        manifest.maxStepsHigh
+      ),
+      window.rootBase,
+      window.rootStrings,
+      window.layouts
     );
   }
 

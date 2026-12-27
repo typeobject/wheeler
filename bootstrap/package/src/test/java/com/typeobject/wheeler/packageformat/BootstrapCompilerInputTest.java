@@ -21,15 +21,20 @@ final class BootstrapCompilerInputTest {
   void keepsTheRootOrdinalAndAllSourceLengthsAheadOfThePayloads() {
     assertArrayEquals(new byte[] {-2, -1, -1, -1, 2, 1, 1, 0, 0, 0, 2, 0, 0, 0, 1, 2, 3},
         BootstrapCompilerInput.sources(List.of(ONE, new byte[] {2, 3}), 1));
+    assertArrayEquals(new byte[] {-3, -1, -1, -1, 2, 1, 1, 0, 0, 0, 2, 0, 0, 0, 1, 2, 3},
+        BootstrapCompilerInput.library(List.of(ONE, new byte[] {2, 3}), 1));
+
     var files = java.util.Collections.nCopies(8, new byte[32_768]);
     assertEquals(6 + 8 * (4 + 32_768), BootstrapCompilerInput.sources(files, 7).length);
 
     for (int root : new int[] {-1, 8}) {
       assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.sources(files, root));
+      assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.library(files, root));
     }
     for (var bad : List.of(List.<byte[]>of(), java.util.Collections.nCopies(9, ONE),
         List.of(new byte[0]), List.of(ONE, new byte[32_769]))) {
       assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.sources(bad, 0));
+      assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.library(bad, 0));
     }
   }
 

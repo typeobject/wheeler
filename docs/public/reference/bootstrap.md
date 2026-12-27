@@ -164,6 +164,13 @@ keep their bare names. With multiple files, each file must name a distinct
 module. The compiler reads imports from the files, rejects cycles and unused
 modules, and emits dependencies before their callers.
 
+Use `0xfffffffd` with the same lengths and source bytes to link a library.
+Every file must name a module. No module may declare an entry. The root may
+omit all functions. After the linker assigns IDs to the declared
+functions, it appends `$library` with a single `HALT`. Source code cannot
+call that entry. It takes one of the root's 64 function rows and one of its
+4,096 instructions.
+
 Only the root may declare mutable state. Its class, methods and signed state
 share 256 name rows before the compiler merges equal spellings. A class with
 just `main` can declare 254 globals. The compiler numbers them in declaration

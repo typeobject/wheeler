@@ -75,7 +75,14 @@ classical class CompilerDriver {
     borrow mut words sizes,
     borrow mut bytes output
   ) {
-    CoreCompilation result = compileSourceWindows(input, root, offsets, sizes, output);
+    CoreCompilation result = compileSourceWindows(
+      /* library= */ false,
+      input,
+      root,
+      offsets,
+      sizes,
+      output
+    );
     return new Compilation(result.length, result.codeStart);
   }
 

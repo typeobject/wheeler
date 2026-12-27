@@ -248,6 +248,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   shares final declaration IDs across calls, aggregate construction, projections
   and exhaustive matches. The package tests compare source-order and packed
   artifacts with stage 0 and reject a short output before any caller write.
+- [x] The typed source entry links a library without an authored entry.
+  Tests compare every byte for an empty root, a root with 63 methods, the
+  physical binary readers and a library with state, imported types and claims.
+  The linker appends one halt after resolving calls and proof subjects.
 - [x] The typed driver lowers `for` headers and defers the update to the
   closing brace. Nested `continue` and `break` statements reach the nearest
   loop's update or exit. `BootstrapControl.w` and nested loops match stage 0.

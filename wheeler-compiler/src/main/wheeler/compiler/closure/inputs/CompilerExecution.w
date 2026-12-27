@@ -22,6 +22,7 @@ classical class CompilerExecution {
     + 64;
   private const long SOURCE_WINDOWS = 8;
   private const long SOURCE_SET = 4294967294;
+  private const long LIBRARY_SET = 4294967293;
   private const long RANGE_BYTES = 2 * SOURCE_WINDOWS * 8;
   private const long WINDOW_BYTES = PLAN_BYTES + 4 + SOURCE_WINDOWS * (MAX_SOURCE_BYTES + 64);
   private const long SYMBOL_BYTES = (7 * MAX_MODULES + MAX_IMPORTS + 8 * MAX_CONSTANT_PRODUCTS) * 8;
@@ -53,6 +54,7 @@ classical class CompilerExecution {
   }
 
   private CoreCompilation compileModules(
+    boolean library,
     borrow byteview archive,
     borrow byteview packages,
     long localModules,
@@ -121,9 +123,13 @@ classical class CompilerExecution {
       symbol += 1;
     }
 
-    // The root needs the same callable, effect and claim products even
-    // when its dependencies export only constants or it has no imports.
+    // A library exports qualified names even when it has no imports.
+    if (library) {
+      assert(0 < moduleLengths[plan.rootModule]);
+    }
+
     long length = compileExecutableArchive(
+      library,
       archive,
       packages,
       localModules,
@@ -233,6 +239,7 @@ classical class CompilerExecution {
   /// Compile a closed set of physical source windows. Derive the graph
   /// from the source headers before giving any body access to an import.
   public CoreCompilation compileSourceWindows(
+    boolean library,
     borrow byteview input,
     long root,
     borrow mut words offsets,
@@ -278,6 +285,7 @@ classical class CompilerExecution {
       order
     );
     CoreCompilation compiled = compileModules(
+      library,
       archive,
       digest,
       count,
@@ -367,6 +375,7 @@ classical class CompilerExecution {
     drop(names);
 
     CoreCompilation compiled = compileModules(
+      /* library= */ false,
       input,
       packages,
       tool.closure.moduleCount,
@@ -397,7 +406,11 @@ classical class CompilerExecution {
 
   // A source set carries only a root ordinal, lengths and original bytes.
   // Derive names, imports and dependency order from those bytes in Wheeler.
-  private CoreCompilation compileSourceFrame(borrow byteview source, borrow mut bytes output) {
+  private CoreCompilation compileSourceFrame(
+    boolean library,
+    borrow byteview source,
+    borrow mut bytes output
+  ) {
     long extent = bufferLength(source);
     long count = source[4];
     assert(0 < count);
@@ -421,15 +434,22 @@ classical class CompilerExecution {
     }
 
     assert(cursor == extent);
-    CoreCompilation result = compileSourceWindows(source, root, offsets, sizes, output);
+    CoreCompilation result = compileSourceWindows(
+      library,
+      source,
+      root,
+      offsets,
+      sizes,
+      output
+    );
     drop(sizes);
     drop(offsets);
     drop(arena);
     return result;
   }
 
-  /// A zero length selects the scalar profile. SOURCE_SET selects typed
-  /// source windows. Package frames carry a WPK length or the lock marker.
+  /// A zero length selects the scalar profile. The two typed selectors
+  /// choose the root contract before the compiler reads any declarations.
   public CoreCompilation compileCompilerInput(borrow byteview source, borrow mut bytes output) {
     assert(4 < bufferLength(source));
     long selector = readUnsigned(source, 0, 4);
@@ -438,7 +458,11 @@ classical class CompilerExecution {
     }
 
     if (selector == SOURCE_SET) {
-      return compileSourceFrame(source, output);
+      return compileSourceFrame(/* library= */ false, source, output);
+    }
+
+    if (selector == LIBRARY_SET) {
+      return compileSourceFrame(/* library= */ true, source, output);
     }
 
     return compileArchive(source, output);
