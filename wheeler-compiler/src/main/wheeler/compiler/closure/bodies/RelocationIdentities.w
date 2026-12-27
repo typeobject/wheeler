@@ -2,82 +2,97 @@
 
 module wheeler.compiler.closure.relocation_identities;
 
-import wheeler.compiler.opcodes;
+import wheeler.compiler.closure.callable_function_rows;
+import wheeler.compiler.closure.source_call_relocation_link_products;
+import wheeler.compiler.encoding;
 import wheeler.crypto.sha256;
 
 classical class RelocationIdentities {
+  private const long INSTRUCTIONS = 4096;
   private const long IDENTITY_BYTES = 32;
-  private const long IMPORTED_IDENTITY_BYTES = 131072;
-  private const long IMPORTED_ROWS = 12288;
-  private const long INPUT_BYTES = 262400;
-  private const long INSTRUCTION_ROWS = 24576;
-  private const long LOCAL_IDENTITY_BYTES = 131072;
-  private const long LOCAL_ROWS = 8192;
-  private const long MAX_INSTRUCTIONS_PER_MODULE = 4096;
+  private const long HEADER_BYTES = 37 + 8;
+  private const long CALL_BYTES = 4 * 8 + IDENTITY_BYTES;
+  private const long INPUT_BYTES = HEADER_BYTES + INSTRUCTIONS * CALL_BYTES;
 
-  private boolean isCall(long opcode) {
-    boolean call = false;
-    if (opcode == OPCODE_CALL) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_UNCALL) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_CALL_VALUE) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_CALL_VOID) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_CALL_RESULT_SLOT) {
-      call = true;
-    }
-
-    if (opcode == OPCODE_UNCALL_RESULT_SLOT) {
-      call = true;
-    }
-
-    return call;
-  }
-
-  private long writeSigned(long value, borrow mut bytes input, long cursor) {
-    long remaining = value;
-    long index = 0;
-    while (index < 8) limit 8 {
-      long octet = remaining % 256;
-      if (octet < 0) {
-        octet += 256;
-      }
-
-      setByte(input, cursor + index, octet);
-      remaining = (remaining - octet) / 256;
-      index += 1;
-    }
-
-    return cursor + 8;
-  }
-
-  private long copyRelocationIdentity(
+  private long writeCall(
+    long instruction,
+    long direction,
+    long owner,
     borrow byteview identities,
-    long relocation,
+    long row,
     borrow mut bytes input,
     long cursor
   ) {
-    long identityByte = 0;
-    while (identityByte < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      setByte(
-        input,
-        cursor + identityByte,
-        identities[relocation * IDENTITY_BYTES + identityByte]
-      );
-      identityByte += 1;
+    long imported = 0;
+    if (-1 < owner) {
+      imported = 1;
     }
 
-    return cursor + IDENTITY_BYTES;
+    cursor = writeProductWord(instruction, input, cursor);
+    cursor = writeProductWord(direction, input, cursor);
+    cursor = writeProductWord(imported, input, cursor);
+    cursor = writeProductWord(owner, input, cursor);
+    return writeProductIdentities(identities, row, 1, input, cursor);
+  }
+
+  // Local rows cover every call. Imported rows form a subsequence and must
+  // agree on both the target and all 32 bytes of its signature identity.
+  // Check the join even when this call belongs to another function.
+  private long stage(
+    long function,
+    long instructionCount,
+    borrow mut words instructions,
+    long localCount,
+    borrow mut words locals,
+    borrow byteview localIds,
+    long importedCount,
+    borrow mut words imports,
+    borrow byteview importedIds,
+    borrow mut bytes input
+  ) {
+    long cursor = HEADER_BYTES;
+    long local = 0;
+    long imported = 0;
+    long instruction = 0;
+    while (instruction < instructionCount) limit INSTRUCTIONS {
+      if (isLinkedCall(instructions[3 * INSTRUCTIONS + instruction])) {
+        assert(local < localCount);
+        assert(locals[local] == instruction);
+        long target = locals[INSTRUCTIONS + local];
+        assert(-1 < target);
+        assert(target < 64);
+        long caller = instructions[instruction];
+        assert(-1 < caller);
+        assert(caller < 64);
+        long direction = instructions[INSTRUCTIONS + instruction];
+        assert(-1 < direction);
+        assert(direction < 2);
+
+        long owner = -1;
+        if (imported < importedCount) {
+          if (imports[imported] == instruction) {
+            assert(imports[INSTRUCTIONS + imported] == target);
+            assert(sameCallableIdentity(localIds, local, importedIds, imported));
+            owner = imports[2 * INSTRUCTIONS + imported];
+            assert(-1 < owner);
+            assert(owner < 512);
+            imported += 1;
+          }
+        }
+
+        if (caller == function) {
+          cursor = writeCall(instruction, direction, owner, localIds, local, input, cursor);
+        }
+
+        local += 1;
+      }
+
+      instruction += 1;
+    }
+
+    assert(local == localCount);
+    assert(imported == importedCount);
+    return cursor;
   }
 
   /// Publishes one identity after both ordered relocation tables validate completely.
@@ -96,72 +111,39 @@ classical class RelocationIdentities {
     assert(-1 < function);
     assert(function < 64);
     assert(-1 < instructionCount);
-    assert(instructionCount < MAX_INSTRUCTIONS_PER_MODULE + 1);
+    assert(instructionCount < INSTRUCTIONS + 1);
     assert(-1 < localCount);
-    assert(localCount < MAX_INSTRUCTIONS_PER_MODULE + 1);
+    assert(localCount < instructionCount + 1);
     assert(-1 < importedCount);
     assert(importedCount < localCount + 1);
-    assert(bufferLength(instructionRows) == INSTRUCTION_ROWS);
-    assert(bufferLength(localRows) == LOCAL_ROWS);
-    assert(bufferLength(localIdentities) == LOCAL_IDENTITY_BYTES);
-    assert(bufferLength(importedRows) == IMPORTED_ROWS);
-    assert(bufferLength(importedIdentities) == IMPORTED_IDENTITY_BYTES);
+    assert(bufferLength(instructionRows) == 6 * INSTRUCTIONS);
+    assert(bufferLength(localRows) == 2 * INSTRUCTIONS);
+    assert(bufferLength(localIdentities) == INSTRUCTIONS * IDENTITY_BYTES);
+    assert(bufferLength(importedRows) == 3 * INSTRUCTIONS);
+    assert(bufferLength(importedIdentities) == INSTRUCTIONS * IDENTITY_BYTES);
     assert(bufferLength(identity) == IDENTITY_BYTES);
 
-    region product = new region(/* bytes= */ INPUT_BYTES, /* allocations= */ 1);
+    region product = new region(INPUT_BYTES, 1);
     bytes input = allocateBytes(product, INPUT_BYTES);
     writeAscii(input, 0, "wheeler-callable-relocation-product-1");
-    long cursor = 45;
-    long selectedCount = 0;
-    long local = 0;
-    long imported = 0;
-    long instruction = 0;
-    while (instruction < instructionCount) limit MAX_INSTRUCTIONS_PER_MODULE {
-      long opcode = instructionRows[12288 + instruction];
-      if (isCall(opcode)) {
-        assert(local < localCount);
-        assert(localRows[local] == instruction);
-        boolean isImported = false;
-        if (imported < importedCount) {
-          if (importedRows[imported] == instruction) {
-            isImported = true;
-          }
-        }
+    long end = stage(
+      function,
+      instructionCount,
+      instructionRows,
+      localCount,
+      localRows,
+      localIdentities,
+      importedCount,
+      importedRows,
+      importedIdentities,
+      input
+    );
+    long selected = (end - HEADER_BYTES) / CALL_BYTES;
+    assert(writeProductWord(selected, input, 37) == HEADER_BYTES);
 
-        if (instructionRows[instruction] == function) {
-          cursor = writeSigned(instruction, input, cursor);
-          cursor = writeSigned(instructionRows[4096 + instruction], input, cursor);
-          if (isImported) {
-            cursor = writeSigned(1, input, cursor);
-            cursor = writeSigned(importedRows[8192 + imported], input, cursor);
-            cursor = copyRelocationIdentity(importedIdentities, imported, input, cursor);
-          } else {
-            cursor = writeSigned(0, input, cursor);
-            cursor = writeSigned(-1, input, cursor);
-            cursor = copyRelocationIdentity(localIdentities, local, input, cursor);
-          }
-
-          selectedCount += 1;
-        }
-
-        local += 1;
-        if (isImported) {
-          assert(importedRows[4096 + imported] == localRows[4096 + local - 1]);
-          imported += 1;
-        }
-      }
-
-      instruction += 1;
-    }
-
-    assert(local == localCount);
-    assert(imported == importedCount);
-    long countEnd = writeSigned(selectedCount, input, 37);
-    assert(countEnd == 45);
-    assert(cursor < INPUT_BYTES + 1);
-    region hashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(input, 0, cursor, identity, hashArena);
-    drop(hashArena);
+    region hash = new region(1200, 3);
+    hashSha256Range(input, 0, end, identity, hash);
+    drop(hash);
     drop(input);
     drop(product);
   }

@@ -2,86 +2,106 @@
 
 module wheeler.compiler.closure.ownership_product_identities;
 
+import wheeler.compiler.encoding;
 import wheeler.crypto.sha256;
 
 classical class OwnershipProductIdentities {
-  private const long EVENT_ROWS = 40960;
-  private const long IDENTITY_BYTES = 32;
-  private const long INPUT_BYTES = 262400;
-  private const long MAX_EVENTS_PER_MODULE = 8192;
+  private const long EVENTS = 8192;
+  private const long INSTRUCTIONS = 4096;
+  private const long INPUT_BYTES = 36 + 8 + 4 * 8 * EVENTS;
 
-  private long writeSigned(long value, borrow mut bytes input, long cursor) {
-    long remaining = value;
-    long index = 0;
-    while (index < 8) limit 8 {
-      long octet = remaining % 256;
-      if (octet < 0) {
-        octet += 256;
-      }
-
-      setByte(input, cursor + index, octet);
-      remaining = (remaining - octet) / 256;
-      index += 1;
-    }
-
-    return cursor + 8;
+  private void requireSlot(long slot) {
+    assert(-1 < slot);
+    assert(slot < 256);
   }
 
-  /// Publishes one ownership identity after the complete ordered event table validates.
+  // Releases lie on a function boundary. A release at the very end has
+  // no instruction row. All other events name an actual instruction.
+  private void requireEvent(long kind, long ordinal, long destination, long source) {
+    assert(0 < kind);
+    assert(kind < 6);
+    assert(-1 < ordinal);
+    if (kind == 3) {
+      assert(ordinal < INSTRUCTIONS + 1);
+    } else {
+      assert(ordinal < INSTRUCTIONS);
+    }
+
+    if (kind == 4) {
+      assert(destination == -1);
+    } else {
+      requireSlot(destination);
+    }
+
+    if (kind == 5) {
+      assert(source == -1);
+    } else {
+      requireSlot(source);
+    }
+  }
+
+  private long countEvents(long function, long eventCount, borrow mut words eventRows) {
+    assert(-1 < function);
+    assert(function < 64);
+    assert(-1 < eventCount);
+    assert(eventCount < EVENTS + 1);
+    assert(bufferLength(eventRows) == 5 * EVENTS);
+
+    long count = 0;
+    long previous = -1;
+    long event = 0;
+    while (event < eventCount) limit EVENTS {
+      long instruction = eventRows[EVENTS + event];
+      long owner = eventRows[2 * EVENTS + event];
+      assert(-1 < owner);
+      assert(owner < 64);
+      assert((instruction < previous) == false);
+      requireEvent(
+        eventRows[event],
+        instruction,
+        eventRows[3 * EVENTS + event],
+        eventRows[4 * EVENTS + event]
+      );
+      if (owner == function) {
+        count += 1;
+      }
+
+      previous = instruction;
+      event += 1;
+    }
+
+    return count;
+  }
+
+  /// Checks the whole event stream before publishing the selected function.
   public void publishOwnershipProductIdentity(
     long function,
     long eventCount,
     borrow mut words eventRows,
     borrow mut bytes identity
   ) {
-    assert(-1 < function);
-    assert(function < 64);
-    assert(-1 < eventCount);
-    assert(eventCount < MAX_EVENTS_PER_MODULE + 1);
-    assert(bufferLength(eventRows) == EVENT_ROWS);
-    assert(bufferLength(identity) == IDENTITY_BYTES);
+    assert(bufferLength(identity) == 32);
+    long count = countEvents(function, eventCount, eventRows);
 
-    long selectedCount = 0;
-    long previousInstruction = -1;
-    long event = 0;
-    while (event < eventCount) limit MAX_EVENTS_PER_MODULE {
-      long kind = eventRows[event];
-      long instruction = eventRows[8192 + event];
-      long ownerFunction = eventRows[16384 + event];
-      assert(0 < kind);
-      assert(kind < 6);
-      assert(-1 < instruction);
-      assert(previousInstruction < instruction + 1);
-      assert(-1 < ownerFunction);
-      assert(ownerFunction < 64);
-      if (ownerFunction == function) {
-        selectedCount += 1;
-      }
-
-      previousInstruction = instruction;
-      event += 1;
-    }
-
-    region product = new region(/* bytes= */ INPUT_BYTES, /* allocations= */ 1);
+    region product = new region(INPUT_BYTES, 1);
     bytes input = allocateBytes(product, INPUT_BYTES);
     writeAscii(input, 0, "wheeler-callable-ownership-product-1");
-    long cursor = writeSigned(selectedCount, input, 36);
-    event = 0;
-    while (event < eventCount) limit MAX_EVENTS_PER_MODULE {
-      if (eventRows[16384 + event] == function) {
-        cursor = writeSigned(eventRows[event], input, cursor);
-        cursor = writeSigned(eventRows[8192 + event], input, cursor);
-        cursor = writeSigned(eventRows[24576 + event], input, cursor);
-        cursor = writeSigned(eventRows[32768 + event], input, cursor);
+    long cursor = writeProductWord(count, input, 36);
+    long event = 0;
+    while (event < eventCount) limit EVENTS {
+      if (eventRows[2 * EVENTS + event] == function) {
+        cursor = writeProductWord(eventRows[event], input, cursor);
+        cursor = writeProductWord(eventRows[EVENTS + event], input, cursor);
+        cursor = writeProductWord(eventRows[3 * EVENTS + event], input, cursor);
+        cursor = writeProductWord(eventRows[4 * EVENTS + event], input, cursor);
       }
 
       event += 1;
     }
 
-    assert(cursor < INPUT_BYTES + 1);
-    region hashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(input, 0, cursor, identity, hashArena);
-    drop(hashArena);
+    region hash = new region(1200, 3);
+    hashSha256Range(input, 0, cursor, identity, hash);
+    drop(hash);
     drop(input);
     drop(product);
   }

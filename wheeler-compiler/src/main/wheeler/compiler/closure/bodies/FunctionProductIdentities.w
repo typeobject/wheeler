@@ -2,43 +2,78 @@
 
 module wheeler.compiler.closure.function_product_identities;
 
+import wheeler.compiler.artifact_directory;
+import wheeler.compiler.encoding;
 import wheeler.crypto.sha256;
 
 classical class FunctionProductIdentities {
-  private const long DEPENDENCY_IDENTITY_BYTES = 2048;
-  private const long FUNCTION_ROWS = 640;
+  private const long FUNCTIONS = 64;
+  private const long DEPENDENCIES = 64;
   private const long IDENTITY_BYTES = 32;
-  private const long IDENTITY_ARENA_BYTES = 2496;
-  private const long IDENTITY_INPUT_BYTES = 2400;
-  private const long MAX_DIRECT_DEPENDENCIES = 64;
-  private const long MAX_FUNCTIONS_PER_MODULE = 64;
+  private const long INPUT_BYTES = 31 + (7 + DEPENDENCIES) * IDENTITY_BYTES + 7 * 8;
+  private const long ARENA_BYTES = INPUT_BYTES + IDENTITY_BYTES;
 
-  private long copyIdentity(borrow byteview source, borrow mut bytes input, long cursor) {
-    assert(bufferLength(source) == IDENTITY_BYTES);
-    long index = 0;
-    while (index < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      setByte(input, cursor + index, source[index]);
-      index += 1;
+  // The decoder publishes absolute offsets and one type word per local.
+  // A value result adds one word before the locals. Check that count before
+  // converting it to bytes, even if the enclosing artifact has spare room.
+  private void requireBody(long length, borrow mut words rows, long row) {
+    assert(rows[row] == row);
+    long flags = rows[FUNCTIONS + row];
+    assert(artifactRange(flags, 1, 16));
+    long parameters = rows[6 * FUNCTIONS + row];
+    long locals = rows[7 * FUNCTIONS + row];
+    assert(artifactRange(0, locals, 256));
+    assert(artifactRange(0, parameters, locals));
+    long types = rows[9 * FUNCTIONS + row];
+    assert(types == locals + flags / 4 % 2);
+    assert(artifactRange(rows[8 * FUNCTIONS + row], types * 4, length));
+
+    long start = rows[2 * FUNCTIONS + row];
+    long forward = rows[3 * FUNCTIONS + row];
+    long inverse = rows[4 * FUNCTIONS + row];
+    long width = rows[5 * FUNCTIONS + row];
+    assert(artifactRange(start, forward, length));
+    if (flags % 2 == 1) {
+      assert(inverse == start + forward);
+      assert(artifactRange(inverse, width, length));
+    } else {
+      assert(inverse == -1);
+      assert(width == 0);
     }
-
-    return cursor + IDENTITY_BYTES;
   }
 
-  private long writeSigned(long value, borrow mut bytes input, long cursor) {
-    long remaining = value;
-    long index = 0;
-    while (index < 8) limit 8 {
-      long octet = remaining % 256;
-      if (octet < 0) {
-        octet += 256;
-      }
-
-      setByte(input, cursor + index, octet);
-      remaining = (remaining - octet) / 256;
-      index += 1;
+  private long writeBody(
+    borrow byteview artifact,
+    borrow mut words rows,
+    long row,
+    borrow mut bytes input,
+    long cursor,
+    borrow mut bytes digest,
+    borrow mut region hash
+  ) {
+    // All three hashes enter the digest in order. A missing inverse hashes
+    // the empty byte string and must never use its negative start as an index.
+    long forward = rows[3 * FUNCTIONS + row];
+    hashSha256Range(artifact, rows[2 * FUNCTIONS + row], forward, digest, hash);
+    cursor = writeProductIdentities(digest, 0, 1, input, cursor);
+    long inverse = rows[5 * FUNCTIONS + row];
+    long start = 0;
+    if (0 < inverse) {
+      start = rows[4 * FUNCTIONS + row];
     }
 
-    return cursor + 8;
+    hashSha256Range(artifact, start, inverse, digest, hash);
+    cursor = writeProductIdentities(digest, 0, 1, input, cursor);
+    long types = rows[9 * FUNCTIONS + row];
+    hashSha256Range(artifact, rows[8 * FUNCTIONS + row], types * 4, digest, hash);
+    cursor = writeProductIdentities(digest, 0, 1, input, cursor);
+
+    cursor = writeProductWord(rows[FUNCTIONS + row], input, cursor);
+    cursor = writeProductWord(forward, input, cursor);
+    cursor = writeProductWord(inverse, input, cursor);
+    cursor = writeProductWord(rows[6 * FUNCTIONS + row], input, cursor);
+    cursor = writeProductWord(rows[7 * FUNCTIONS + row], input, cursor);
+    return writeProductWord(types, input, cursor);
   }
 
   /// Publishes one stable function body identity after all ranges validate.
@@ -57,92 +92,34 @@ classical class FunctionProductIdentities {
   ) {
     assert(0 < artifactLength);
     assert(artifactLength < bufferLength(artifact) + 1);
-    assert(bufferLength(functionRows) == FUNCTION_ROWS);
-    assert(-1 < function);
-    assert(function < MAX_FUNCTIONS_PER_MODULE);
+    assert(bufferLength(functionRows) == FUNCTIONS * 10);
+    assert(artifactRange(function, 1, FUNCTIONS));
     assert(bufferLength(signatureIdentity) == IDENTITY_BYTES);
-    assert(-1 < dependencyCount);
-    assert(dependencyCount < MAX_DIRECT_DEPENDENCIES + 1);
-    assert(bufferLength(dependencyIdentities) == DEPENDENCY_IDENTITY_BYTES);
+    assert(artifactRange(0, dependencyCount, DEPENDENCIES));
+    assert(bufferLength(dependencyIdentities) == DEPENDENCIES * IDENTITY_BYTES);
     assert(bufferLength(aggregateIdentity) == IDENTITY_BYTES);
     assert(bufferLength(ownershipIdentity) == IDENTITY_BYTES);
     assert(bufferLength(relocationIdentity) == IDENTITY_BYTES);
     assert(bufferLength(identity) == IDENTITY_BYTES);
+    requireBody(artifactLength, functionRows, function);
 
-    long forwardStart = functionRows[128 + function];
-    long forwardLength = functionRows[192 + function];
-    long inverseStart = functionRows[256 + function];
-    long inverseLength = functionRows[320 + function];
-    long typeStart = functionRows[512 + function];
-    long typeCount = functionRows[576 + function];
-    assert(-1 < forwardStart);
-    assert(-1 < forwardLength);
-    assert(forwardStart < artifactLength + 1);
-    assert(forwardLength < artifactLength - forwardStart + 1);
-    assert(-1 < inverseLength);
-    if (0 < inverseLength) {
-      assert(-1 < inverseStart);
-      assert(inverseStart < artifactLength + 1);
-      assert(inverseLength < artifactLength - inverseStart + 1);
-    }
-
-    assert(-1 < typeStart);
-    assert(-1 < typeCount);
-    assert(typeStart < artifactLength + 1);
-    assert(typeCount * 4 < artifactLength - typeStart + 1);
-
-    region identityArena = new region(/* bytes= */ IDENTITY_ARENA_BYTES, /* allocations= */ 4);
-    bytes input = allocateBytes(identityArena, IDENTITY_INPUT_BYTES);
-    bytes forwardIdentity = allocateBytes(identityArena, IDENTITY_BYTES);
-    bytes inverseIdentity = allocateBytes(identityArena, IDENTITY_BYTES);
-    bytes typeIdentity = allocateBytes(identityArena, IDENTITY_BYTES);
-    region forwardHashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(artifact, forwardStart, forwardLength, forwardIdentity, forwardHashArena);
-    region inverseHashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    if (0 < inverseLength) {
-      hashSha256Range(artifact, inverseStart, inverseLength, inverseIdentity, inverseHashArena);
-    } else {
-      hashSha256Range(artifact, 0, 0, inverseIdentity, inverseHashArena);
-    }
-
-    region typeHashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(artifact, typeStart, typeCount * 4, typeIdentity, typeHashArena);
-
+    region arena = new region(ARENA_BYTES, 2);
+    bytes input = allocateBytes(arena, INPUT_BYTES);
+    bytes digest = allocateBytes(arena, IDENTITY_BYTES);
+    region hash = new region(1200, 3);
     writeAscii(input, 0, "wheeler-callable-body-product-1");
-    long cursor = 31;
-    cursor = copyIdentity(signatureIdentity, input, cursor);
-    cursor = copyIdentity(aggregateIdentity, input, cursor);
-    cursor = copyIdentity(ownershipIdentity, input, cursor);
-    cursor = copyIdentity(relocationIdentity, input, cursor);
-    cursor = writeSigned(dependencyCount, input, cursor);
-    long dependencyByte = 0;
-    while (dependencyByte < dependencyCount * IDENTITY_BYTES) limit DEPENDENCY_IDENTITY_BYTES {
-      setByte(input, cursor + dependencyByte, dependencyIdentities[dependencyByte]);
-      dependencyByte += 1;
-    }
+    long cursor = writeProductIdentities(signatureIdentity, 0, 1, input, 31);
+    cursor = writeProductIdentities(aggregateIdentity, 0, 1, input, cursor);
+    cursor = writeProductIdentities(ownershipIdentity, 0, 1, input, cursor);
+    cursor = writeProductIdentities(relocationIdentity, 0, 1, input, cursor);
+    cursor = writeProductWord(dependencyCount, input, cursor);
+    cursor = writeProductIdentities(dependencyIdentities, 0, dependencyCount, input, cursor);
 
-    cursor += dependencyCount * IDENTITY_BYTES;
-    cursor = copyIdentity(forwardIdentity, input, cursor);
-    cursor = copyIdentity(inverseIdentity, input, cursor);
-    cursor = copyIdentity(typeIdentity, input, cursor);
-    cursor = writeSigned(functionRows[64 + function], input, cursor);
-    cursor = writeSigned(forwardLength, input, cursor);
-    cursor = writeSigned(inverseLength, input, cursor);
-    cursor = writeSigned(functionRows[384 + function], input, cursor);
-    cursor = writeSigned(functionRows[448 + function], input, cursor);
-    cursor = writeSigned(typeCount, input, cursor);
-    assert(cursor < IDENTITY_INPUT_BYTES + 1);
-    region productHashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(input, 0, cursor, identity, productHashArena);
-
-    drop(productHashArena);
-    drop(typeHashArena);
-    drop(inverseHashArena);
-    drop(forwardHashArena);
-    drop(typeIdentity);
-    drop(inverseIdentity);
-    drop(forwardIdentity);
+    cursor = writeBody(artifact, functionRows, function, input, cursor, digest, hash);
+    drop(digest);
+    hashSha256Range(input, 0, cursor, identity, hash);
+    drop(hash);
     drop(input);
-    drop(identityArena);
+    drop(arena);
   }
 }

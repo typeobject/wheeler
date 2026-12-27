@@ -3,6 +3,7 @@
 module wheeler.compiler.closure.callable_identities;
 
 import wheeler.compiler.closure.callable_signature_products;
+import wheeler.compiler.encoding;
 import wheeler.crypto.sha256;
 
 classical class CallableProductIdentities {
@@ -11,35 +12,6 @@ classical class CallableProductIdentities {
   private const long MAX_PARAMETERS = 16384;
   private const long MAX_IDENTITY_INPUT_BYTES = 33500;
   private const long CALLABLE_IDENTITY_STORAGE_BYTES = MAX_CALLABLES * IDENTITY_BYTES;
-
-  private long hexNibble(long scalar) {
-    if (47 < scalar) {
-      if (scalar < 58) {
-        return scalar - 48;
-      }
-    }
-
-    if (96 < scalar) {
-      if (scalar < 103) {
-        return scalar - 87;
-      }
-    }
-
-    return -1;
-  }
-
-  private void copyDigest(
-    borrow byteview source,
-    long first,
-    borrow mut bytes output,
-    long cursor
-  ) {
-    long i = 0;
-    while (i < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      setByte(output, cursor + i, source[first + i]);
-      i += 1;
-    }
-  }
 
   // Module rows identify the package. Function order cannot do that:
   // dependency-first traversal can alternate between both packages.
@@ -60,41 +32,13 @@ classical class CallableProductIdentities {
       return -1;
     }
 
-    long start = starts[owner];
-    if (start < 0) {
-      return -1;
-    }
-
-    if (bufferLength(manifest) - 2 * IDENTITY_BYTES < start) {
-      return -1;
+    long packageRow = 0;
+    if (localModules - 1 < owner) {
+      packageRow = 1;
     }
 
     writeAscii(input, 0, "wheeler-callable-signature-1");
-    long cursor = 28;
-    long first = 0;
-    if (localModules - 1 < owner) {
-      first = IDENTITY_BYTES;
-    }
-
-    copyDigest(packages, first, input, cursor);
-    cursor += IDENTITY_BYTES;
-    long i = 0;
-    while (i < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      long high = hexNibble(manifest[start + i * 2]);
-      long low = hexNibble(manifest[start + i * 2 + 1]);
-      if (high < 0) {
-        return -1;
-      }
-
-      if (low < 0) {
-        return -1;
-      }
-
-      setByte(input, cursor + i, high * 16 + low);
-      i += 1;
-    }
-
-    return cursor + IDENTITY_BYTES;
+    return writeProductOwner(packages, packageRow, manifest, starts[owner], input, 28);
   }
 
   private long writeCount(long value, borrow mut bytes input, long cursor) {
@@ -427,7 +371,8 @@ classical class CallableProductIdentities {
       }
 
       hashSha256Range(input, 0, cursor, digest, hash);
-      copyDigest(digest, /* first= */ 0, staged, row * IDENTITY_BYTES);
+      long end = writeProductIdentities(digest, 0, 1, staged, row * IDENTITY_BYTES);
+      assert(end == (row + 1) * IDENTITY_BYTES);
       row += 1;
     }
 
