@@ -6,7 +6,6 @@ import wheeler.compiler.closure.body_calls;
 import wheeler.compiler.closure.body_catalog;
 import wheeler.compiler.closure.body_expressions;
 import wheeler.compiler.closure.body_frame;
-import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.encoding;
 import wheeler.compiler.instruction_encoding;
@@ -69,20 +68,91 @@ classical class BodyStatements {
     bodyInstruction(frame, writeUnary(code, frame[CODE_END], OPCODE_JUMP, target));
   }
 
+  private boolean loopWord(long word) {
+    if (word == TOKEN_FOR) {
+      return true;
+    }
+
+    return word == TOKEN_WHILE;
+  }
+
   private void jumpInLoop(borrow mut words frame, borrow mut bytes code, long token) {
     long open = frame[BLOCK];
-    while (frame[CONTROL + open] != TOKEN_WHILE) limit MAX_COMPILER_TOKENS {
+    while (loopWord(frame[CONTROL + open]) == false) limit MAX_COMPILER_TOKENS {
       open = frame[PARENT + open];
       assert(-1 < open);
     }
 
-    if (frame[SYMBOL + token] == TOKEN_CONTINUE) {
-      jump(frame, code, frame[REPEAT + open]);
-    } else {
-      set(frame, PREVIOUS + token, frame[BREAK + open]);
-      set(frame, BREAK + open, token);
-      set(frame, EXIT + token, branch(frame, code, -1));
+    // Only the closing brace knows where the update and the exit land.
+    // Chain both kinds of jump on the nearest loop's open brace.
+    set(frame, PREVIOUS + token, frame[BREAK + open]);
+    set(frame, BREAK + open, token);
+    set(frame, EXIT + token, branch(frame, code, -1));
+  }
+
+  private void loopHeader(
+    borrow mut words frame,
+    borrow mut words table,
+    borrow byteview archive,
+    borrow byteview names,
+    borrow byteview strings,
+    borrow mut bytes code,
+    long token,
+    long close,
+    long open
+  ) {
+    long first = token + 2;
+    long last = close;
+    if (frame[SYMBOL + token] == TOKEN_FOR) {
+      long semi = terminator(frame, first, close, PUNCTUATION_SEMICOLON);
+      assert(first < semi);
+      first = initializer(frame, table, archive, names, strings, code, first, semi);
+      last = terminator(frame, first, close, PUNCTUATION_SEMICOLON);
+      assert(first < last);
+      assert(last + 3 < close);
+
+      // A loop needs no case tag or arm join. Save the update range in
+      // those columns until its operands follow the body's last local.
+      set(frame, TAG + open, last + 1);
+      set(frame, JOIN + open, close);
     }
+
+    long maximum = bodyExpression(
+      frame,
+      table,
+      archive,
+      names,
+      strings,
+      code,
+      close + 2,
+      open
+    );
+    assert(-1 < maximum);
+    assert(frame[LOCAL_TYPE + maximum] == TYPE_SIGNED);
+    long iterations = bodyLoad(frame, code, OPCODE_LOCAL_CONST, TYPE_SIGNED, 0);
+    set(frame, REPEAT + open, frame[BODY_PC]);
+    set(frame, BREAK + open, -1);
+
+    long condition = bodyExpression(
+      frame,
+      table,
+      archive,
+      names,
+      strings,
+      code,
+      first,
+      last
+    );
+    assert(-1 < condition);
+    set(frame, EXIT + open, branch(frame, code, condition));
+    long cursor = writeBinary(
+      code,
+      frame[CODE_END],
+      OPCODE_LOCAL_LOOP_CHECK,
+      iterations,
+      maximum
+    );
+    bodyInstruction(frame, cursor);
   }
 
   private long enter(
@@ -99,24 +169,22 @@ classical class BodyStatements {
     assert(frame[SYMBOL + token + 1] == PUNCTUATION_OPEN_PAREN);
     long close = frame[MATE + token + 1];
     long open = close + 1;
-    long maximum = -1;
-    long iterations = -1;
-    if (word == TOKEN_WHILE) {
-      // The limit and counter run once. Both the back edge and continue
-      // target the first instruction that evaluates the condition.
+    if (loopWord(word)) {
       assert(frame[SYMBOL + open] == TOKEN_LIMIT);
       open = terminator(frame, close + 2, end, PUNCTUATION_OPEN_BRACE);
-      assert(-1 < open);
-      maximum = bodyExpression(frame, table, archive, names, strings, code, close + 2, open);
-      assert(-1 < maximum);
-      assert(frame[LOCAL_TYPE + maximum] == TYPE_SIGNED);
-      iterations = bodyLoad(frame, code, OPCODE_LOCAL_CONST, TYPE_SIGNED, 0);
-      set(frame, REPEAT + open, frame[BODY_PC]);
-      set(frame, BREAK + open, -1);
+      assert(close + 2 < open);
     }
 
     assert(open < end);
     assert(frame[SYMBOL + open] == PUNCTUATION_OPEN_BRACE);
+    set(frame, PARENT + open, frame[BLOCK]);
+    set(frame, BLOCK, open);
+    set(frame, CONTROL + open, word);
+    if (loopWord(word)) {
+      loopHeader(frame, table, archive, names, strings, code, token, close, open);
+      return open + 1;
+    }
+
     long condition = bodyExpression(
       frame,
       table,
@@ -128,9 +196,6 @@ classical class BodyStatements {
       close
     );
     assert(-1 < condition);
-    set(frame, PARENT + open, frame[BLOCK]);
-    set(frame, BLOCK, open);
-    set(frame, CONTROL + open, word);
     if (word == TOKEN_MATCH) {
       // Each case needs the original selector. Link completed cases back
       // to this brace, where the final arm proves the match exhaustive.
@@ -141,12 +206,6 @@ classical class BodyStatements {
     }
 
     set(frame, EXIT + open, branch(frame, code, condition));
-    if (word == TOKEN_WHILE) {
-      long cursor = frame[CODE_END];
-      cursor = writeBinary(code, cursor, OPCODE_LOCAL_LOOP_CHECK, iterations, maximum);
-      bodyInstruction(frame, cursor);
-    }
-
     return open + 1;
   }
 
@@ -219,9 +278,45 @@ classical class BodyStatements {
     assert(count == table[BODY_WIDTH + descriptor]);
   }
 
+  private void finishLoop(
+    borrow mut words frame,
+    borrow mut words table,
+    borrow byteview archive,
+    borrow byteview names,
+    borrow byteview strings,
+    borrow mut bytes code,
+    long open
+  ) {
+    long repeat = frame[REPEAT + open];
+    long update = repeat;
+    if (frame[CONTROL + open] == TOKEN_FOR) {
+      update = frame[BODY_PC];
+      long start = frame[TAG + open];
+      long end = frame[JOIN + open];
+      assert(
+        storeStatement(frame, table, archive, names, strings, code, start, end) == end + 1
+      );
+    }
+
+    jump(frame, code, repeat);
+    long token = frame[BREAK + open];
+    while (-1 < token) limit MAX_COMPILER_TOKENS {
+      long target = frame[BODY_PC];
+      if (frame[SYMBOL + token] == TOKEN_CONTINUE) {
+        target = update;
+      }
+
+      patch(code, frame[EXIT + token], target);
+      token = frame[PREVIOUS + token];
+    }
+  }
+
   private long leave(
     borrow mut words frame,
     borrow mut words table,
+    borrow byteview archive,
+    borrow byteview names,
+    borrow byteview strings,
     borrow mut bytes code,
     long close
   ) {
@@ -250,13 +345,8 @@ classical class BodyStatements {
     }
 
     set(frame, RETURNED, 0);
-    if (word == TOKEN_WHILE) {
-      jump(frame, code, frame[REPEAT + open]);
-      long token = frame[BREAK + open];
-      while (-1 < token) limit MAX_COMPILER_TOKENS {
-        patch(code, frame[EXIT + token], frame[BODY_PC]);
-        token = frame[PREVIOUS + token];
-      }
+    if (loopWord(word)) {
+      finishLoop(frame, table, archive, names, strings, code, open);
     }
 
     if (word == TOKEN_IF) {
@@ -277,62 +367,6 @@ classical class BodyStatements {
 
     patch(code, frame[EXIT + open], frame[BODY_PC]);
     return next;
-  }
-
-  private void assign(
-    borrow mut words frame,
-    borrow byteview archive,
-    borrow mut bytes code,
-    long name,
-    long operation,
-    long value
-  ) {
-    assert(-1 < value);
-    long type = frame[LOCAL_TYPE + value];
-    long local = bodyLocal(frame, archive, name);
-    long global = -1;
-    if (local < 0) {
-      global = bodyGlobal(frame, archive, name);
-      assert(-1 < global);
-      assert(type == TYPE_SIGNED);
-      if (operation == PUNCTUATION_ASSIGN) {
-        local = value;
-      } else {
-        local = bodyLoad(frame, code, OPCODE_LOCAL_LOAD_GLOBAL, type, global);
-      }
-    } else {
-      assert(frame[LOCAL_TYPE + local] == type);
-    }
-
-    if (operation == PUNCTUATION_ASSIGN) {
-      if (global < 0) {
-        long move = OPCODE_LOCAL_MOVE;
-        if (bodyOwned(type)) {
-          move = OPCODE_OWNED_MOVE;
-        }
-
-        bodyInstruction(frame, writeBinary(code, frame[CODE_END], move, local, value));
-      }
-    } else {
-      long opcode = resultOperation(operation);
-      if (opcode == OPCODE_LOCAL_XOR) {
-        assert(type < TYPE_BOOLEAN + 1);
-      } else {
-        assert(type == TYPE_SIGNED);
-      }
-
-      bodyInstruction(
-        frame,
-        writeTernary(code, frame[CODE_END], opcode, local, local, value)
-      );
-    }
-
-    if (-1 < global) {
-      bodyInstruction(
-        frame,
-        writeBinary(code, frame[CODE_END], OPCODE_LOCAL_STORE_GLOBAL, global, local)
-      );
-    }
   }
 
   private long initializer(
@@ -430,7 +464,7 @@ classical class BodyStatements {
     }
 
     long value = bodyExpression(frame, table, archive, names, strings, code, next + 1, end);
-    assign(frame, archive, code, token, operation, value);
+    assignBodyValue(frame, archive, code, token, operation, value);
     return end + 1;
   }
 
@@ -519,6 +553,29 @@ classical class BodyStatements {
     return storeStatement(frame, table, archive, names, strings, code, token, end);
   }
 
+  private long reversibleStatement(
+    borrow mut words frame,
+    borrow mut words table,
+    borrow byteview archive,
+    borrow byteview names,
+    borrow mut bytes code,
+    long token,
+    long end
+  ) {
+    long stop = terminator(frame, token, end, PUNCTUATION_SEMICOLON);
+    assert(token + 1 < stop);
+    if (frame[SYMBOL + token + 1] == PUNCTUATION_OPEN_PAREN) {
+      if (frame[SYMBOL + token] != TOKEN_ASSERT) {
+        assert(stop == token + 3);
+        writeReversibleCall(frame, table, archive, names, code, token, OPCODE_CALL);
+        return stop + 1;
+      }
+    }
+
+    writeImmediateState(frame, table, archive, code, token, stop);
+    return stop + 1;
+  }
+
   /// The scanner pairs braces before this walk. A close therefore owns
   /// exactly one set of pending exits, even for an empty branch.
   public void writeBodyStatements(
@@ -538,7 +595,7 @@ classical class BodyStatements {
       long word = frame[SYMBOL + token];
       if (word == PUNCTUATION_CLOSE_BRACE) {
         assert(-1 < frame[BLOCK]);
-        token = leave(frame, table, code, token);
+        token = leave(frame, table, archive, names, strings, code, token);
         continue;
       }
 
@@ -549,19 +606,7 @@ classical class BodyStatements {
       }
 
       if (reversible) {
-        long stop = terminator(frame, token, end, PUNCTUATION_SEMICOLON);
-        assert(token + 1 < stop);
-        if (frame[SYMBOL + token + 1] == PUNCTUATION_OPEN_PAREN) {
-          if (word != TOKEN_ASSERT) {
-            assert(stop == token + 3);
-            writeReversibleCall(frame, table, archive, names, code, token, OPCODE_CALL);
-            token = stop + 1;
-            continue;
-          }
-        }
-
-        writeImmediateState(frame, table, archive, code, token, stop);
-        token = stop + 1;
+        token = reversibleStatement(frame, table, archive, names, code, token, end);
         continue;
       }
 
@@ -572,7 +617,7 @@ classical class BodyStatements {
         }
       }
 
-      boolean control = word == TOKEN_WHILE;
+      boolean control = loopWord(word);
       if (word == TOKEN_MATCH) {
         control = true;
       }

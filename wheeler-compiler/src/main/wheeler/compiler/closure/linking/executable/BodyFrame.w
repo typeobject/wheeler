@@ -7,6 +7,7 @@ import wheeler.compiler.closure.body_catalog;
 import wheeler.compiler.closure.callable_type_products;
 import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_nominal_names;
+import wheeler.compiler.closure.source_reversible_result_relations;
 import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.instruction_encoding;
@@ -401,6 +402,64 @@ classical class BodyFrame {
     long local = bodyTemporary(frame, type);
     set(frame, LOCAL_NAME + local, token);
     return local;
+  }
+
+  /// Ordinary stores and loop updates both evaluate the right side before
+  /// reading the destination. A call in the expression can change a global.
+  public void assignBodyValue(
+    borrow mut words frame,
+    borrow byteview archive,
+    borrow mut bytes code,
+    long name,
+    long operation,
+    long value
+  ) {
+    assert(-1 < value);
+    long type = frame[LOCAL_TYPE + value];
+    long local = bodyLocal(frame, archive, name);
+    long global = -1;
+    if (local < 0) {
+      global = bodyGlobal(frame, archive, name);
+      assert(-1 < global);
+      assert(type == TYPE_SIGNED);
+      if (operation == PUNCTUATION_ASSIGN) {
+        local = value;
+      } else {
+        local = bodyLoad(frame, code, OPCODE_LOCAL_LOAD_GLOBAL, type, global);
+      }
+    } else {
+      assert(frame[LOCAL_TYPE + local] == type);
+    }
+
+    if (operation == PUNCTUATION_ASSIGN) {
+      if (global < 0) {
+        long move = OPCODE_LOCAL_MOVE;
+        if (bodyOwned(type)) {
+          move = OPCODE_OWNED_MOVE;
+        }
+
+        bodyInstruction(frame, writeBinary(code, frame[CODE_END], move, local, value));
+      }
+    } else {
+      long opcode = resultOperation(operation);
+      if (opcode == OPCODE_LOCAL_XOR) {
+        assert(type < TYPE_BOOLEAN + 1);
+      } else {
+        assert(type == TYPE_SIGNED);
+      }
+
+      bodyInstruction(
+        frame,
+        writeTernary(code, frame[CODE_END], opcode, local, local, value)
+      );
+    }
+
+    if (-1 < global) {
+      bodyInstruction(
+        frame,
+        writeBinary(code, frame[CODE_END], OPCODE_LOCAL_STORE_GLOBAL, global, local)
+      );
+    }
   }
 
   /// Each case names the selector's type and a distinct arm of that type.

@@ -443,7 +443,7 @@ bounded helper compiler below.
 
 ### Package-manifest composition
 
-`compiler/syntax/tokens/words/SourceWords.w` classifies 82 fixed source words by
+`compiler/syntax/tokens/words/SourceWords.w` classifies 83 fixed source words by
 exact, length-bearing ASCII lanes. `Tokens.w` checks token-column windows before
 projecting those ranges. Keyword, Boolean, primitive-type, intrinsic, and native
 test-metadata consumers no longer use token hashes. The 15-byte vocabulary

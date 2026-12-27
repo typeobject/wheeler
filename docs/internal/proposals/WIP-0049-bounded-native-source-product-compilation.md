@@ -248,6 +248,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   shares final declaration IDs across calls, aggregate construction, projections
   and exhaustive matches. The package tests compare source-order and packed
   artifacts with stage 0 and reject a short output before any caller write.
+- [x] The typed driver lowers `for` headers and defers the update to the
+  closing brace. Nested `continue` and `break` statements reach the nearest
+  loop's update or exit. `BootstrapControl.w` and nested loops match stage 0.
+  Tests check packed jumps, a single limit evaluation, exhaustion and replay.
 - [ ] Every physical compiler module publishes one source-local product artifact.
   The selected set uses direct structured products for callable bodies and canonical
   empty products for callable-free owners. Imported calls resolve from copied names,
@@ -268,7 +272,7 @@ rather than clearing or copying full capacities. The
 
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces token hashes with exact
 word codes across compiler and native test-source consumers. The shared
-vocabulary has 82 spellings. Sentinel-prefixed ASCII lanes keep length and
+vocabulary has 83 spellings. Sentinel-prefixed ASCII lanes keep length and
 order without collisions. Unknown words return zero. The 15-byte word limit
 does not shorten identifiers or source leases.
 

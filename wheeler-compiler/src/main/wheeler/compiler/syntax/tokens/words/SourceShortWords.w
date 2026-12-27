@@ -51,6 +51,10 @@ classical class SourceShortWords {
       return TOKEN_ENUM;
     }
 
+    if (head == 3782642) {
+      return TOKEN_FOR;
+    }
+
     if (head == 29926) {
       return TOKEN_IF;
     }

@@ -22,7 +22,7 @@ final class NativeCompilerSourceWordsExampleTest {
 
   @Test
   void matchesEveryWordAndRejectsChangesInBothLengthBearingLanes() throws Exception {
-    assertEquals(82, WORDS.size());
+    assertEquals(83, WORDS.size());
     var input = new Ranges();
     for (String word : WORDS.keySet()) {
       input.add(word);
@@ -283,6 +283,7 @@ final class NativeCompilerSourceWordsExampleTest {
         break 94001407
         continue 2825521278119
         while 113101617
+        for 101577
         limit 102976443
         long 3327612
         borrow 2911676917
