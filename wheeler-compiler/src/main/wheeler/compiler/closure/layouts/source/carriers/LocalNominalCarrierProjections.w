@@ -2,14 +2,18 @@
 
 module wheeler.compiler.closure.local_nominal_carrier_projections;
 
+import wheeler.compiler.closure.local_nominal_references;
+import wheeler.compiler.closure.source_aggregate_layouts;
+import wheeler.compiler.closure.source_aggregate_syntax;
+import wheeler.compiler.compiler_token_limits;
+import wheeler.compiler.module_linker;
+
 classical class LocalNominalCarrierProjections {
   private const long MAX_OPERATIONS = 256;
   private const long MAX_REFERENCES = 512;
   private const long MAX_VALUES = 1024;
-  private const long OPERATION_ROWS = 2048;
-  private const long REFERENCE_ROWS = 1536;
-  private const long PROJECTION_ROWS = 4096;
-  private const long VALUE_ROWS = 7168;
+  private const long PROJECTION_ROWS = 8 * MAX_REFERENCES;
+  private const long STAGING_BYTES = 8 * (PROJECTION_ROWS + 3 * MAX_COMPILER_TOKENS);
 
   /// Reports value, constructor, and signature carrier extents.
   public record LocalNominalCarrierProjectionPlan(
@@ -20,31 +24,153 @@ classical class LocalNominalCarrierProjections {
     boolean valid
   ) {}
 
-  private boolean whitespaceOnly(borrow utf8 source, long start, long end) {
-    long cursor = start;
-    while (cursor < end) limit 32768 {
-      long scalar = utf8Scalar(source, cursor);
-      boolean whitespace = scalar == 32;
-      if (scalar == 9) {
-        whitespace = true;
+  private LocalNominalCarrierProjectionPlan rejected() {
+    return new LocalNominalCarrierProjectionPlan(0, 0, 0, 0, false);
+  }
+
+  // Constructors can nest. Their order of evaluation differs from the
+  // reference order, so match both coordinates of the original type name.
+  private long constructor(long first, long width, long count, borrow mut words rows) {
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_OPERATIONS {
+      long kind = rows[row];
+      if (kind != 1) {
+        if (kind != 2) {
+          row += 1;
+          continue;
+        }
       }
 
-      if (scalar == 10) {
-        whitespace = true;
+      if (rows[256 + row] == first) {
+        if (rows[512 + row] == width) {
+          if (-1 < selected) {
+            return -2;
+          }
+
+          selected = row;
+        }
       }
 
-      if (scalar == 13) {
-        whitespace = true;
-      }
-
-      if (whitespace == false) {
-        return false;
-      }
-
-      cursor += 1;
+      row += 1;
     }
 
-    return true;
+    return selected;
+  }
+
+  private long valueAt(long start, long count, borrow mut words rows) {
+    long selected = -1;
+    long row = 0;
+    while (row < count) limit MAX_VALUES {
+      if (rows[1024 + row] == start) {
+        if (-1 < selected) {
+          return -2;
+        }
+
+        if (aggregateWindow(rows[row], 1, 64) == false) {
+          return -2;
+        }
+
+        if (aggregateWindow(rows[3072 + row], 1, 256) == false) {
+          return -2;
+        }
+
+        selected = row;
+      }
+
+      row += 1;
+    }
+
+    return selected;
+  }
+
+  private LocalNominalCarrierProjectionPlan bind(
+    long tokens,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long count,
+    borrow mut words refs,
+    long valueCount,
+    borrow mut words values,
+    long operationCount,
+    borrow mut words operations,
+    borrow mut words rows
+  ) {
+    long bound = 0;
+    long constructors = 0;
+    long token = 0;
+    long row = 0;
+    while (row < count) limit MAX_REFERENCES {
+      long target = refs[row];
+      if (aggregateWindow(target, 1, 64) == false) {
+        return rejected();
+      }
+
+      // The scanner skips all legal trivia, including UTF-8 comments.
+      // Advancing past each match also rejects repeated and reversed spans.
+      long start = refs[512 + row];
+      long length = refs[1024 + row];
+      token = nominalNameToken(token, tokens, kinds, starts, lengths, start, length);
+      if (token < 0) {
+        return rejected();
+      }
+
+      token += 1;
+      long owner = constructor(start, length, operationCount, operations);
+      if (owner == -2) {
+        return rejected();
+      }
+
+      long value = -1;
+      if (token < tokens) {
+        if (kinds[token] == 1) {
+          value = valueAt(starts[token], valueCount, values);
+          if (value == -2) {
+            return rejected();
+          }
+        }
+      }
+
+      // A result type has no frame slot. A constructor belongs to its
+      // operation. Only a declaration name can bind a function and local.
+      long role = 3;
+      long function = -1;
+      long local = -1;
+      if (-1 < owner) {
+        if (-1 < value) {
+          return rejected();
+        }
+
+        role = 2;
+        constructors += 1;
+      } else {
+        if (-1 < value) {
+          role = 1;
+          function = values[value];
+          local = values[3072 + value];
+          bound += 1;
+        }
+      }
+
+      set(rows, row, target);
+      set(rows, 512 + row, role);
+      set(rows, 1024 + row, function);
+      set(rows, 1536 + row, local);
+      set(rows, 2048 + row, start);
+      set(rows, 2560 + row, length);
+      set(rows, 3072 + row, -1);
+      set(rows, 3584 + row, owner);
+      row += 1;
+    }
+
+    return new LocalNominalCarrierProjectionPlan(
+      count,
+      bound,
+      constructors,
+      count - bound - constructors,
+      true
+    );
   }
 
   /// Publishes projections only after every carrier has one unambiguous role.
@@ -58,157 +184,47 @@ classical class LocalNominalCarrierProjections {
     borrow mut words operationRows,
     borrow mut words projectionRows
   ) {
-    assert(-1 < referenceCount);
-    assert(referenceCount < MAX_REFERENCES + 1);
-    assert(bufferLength(referenceRows) == REFERENCE_ROWS);
-    assert(-1 < valueCount);
-    assert(valueCount < MAX_VALUES + 1);
-    assert(bufferLength(valueRows) == VALUE_ROWS);
-    assert(-1 < operationCount);
-    assert(operationCount < MAX_OPERATIONS + 1);
-    assert(bufferLength(operationRows) == OPERATION_ROWS);
+    assert(aggregateWindow(0, referenceCount, MAX_REFERENCES));
+    assert(aggregateWindow(0, valueCount, MAX_VALUES));
+    assert(aggregateWindow(0, operationCount, MAX_OPERATIONS));
+    assert(bufferLength(referenceRows) == 3 * MAX_REFERENCES);
+    assert(bufferLength(valueRows) == 7 * MAX_VALUES);
+    assert(bufferLength(operationRows) == 8 * MAX_OPERATIONS);
     assert(bufferLength(projectionRows) == PROJECTION_ROWS);
-
-    region staging = new region(/* bytes= */ 32768, /* allocations= */ 1);
-    words stagedRows = allocate(staging, PROJECTION_ROWS);
-    boolean valid = true;
-    long boundValues = 0;
-    long boundConstructors = 0;
-    long boundSignatures = 0;
-    long reference = 0;
-    while (reference < referenceCount) limit MAX_REFERENCES {
-      long originalStart = referenceRows[512 + reference];
-      long originalLength = referenceRows[1024 + reference];
-      long originalEnd = originalStart + originalLength;
-      long role = 3;
-      long function = -1;
-      long local = -1;
-      long owner = -1;
-      long constructorMatches = 0;
-      long operation = 0;
-      while (operation < operationCount) limit MAX_OPERATIONS {
-        long operationKind = operationRows[operation];
-        if (operationKind == 1) {
-          if (operationRows[256 + operation] == originalStart) {
-            if (operationRows[512 + operation] == originalLength) {
-              owner = operation;
-              constructorMatches += 1;
-            }
-          }
-        }
-
-        if (operationKind == 2) {
-          if (operationRows[256 + operation] == originalStart) {
-            if (operationRows[512 + operation] == originalLength) {
-              owner = operation;
-              constructorMatches += 1;
-            }
-          }
-        }
-
-        operation += 1;
-      }
-
-      if (1 < constructorMatches) {
-        valid = false;
-      }
-
-      long valueMatches = 0;
-      long value = 0;
-      while (value < valueCount) limit MAX_VALUES {
-        long nameStart = valueRows[1024 + value];
-        if (originalEnd < nameStart + 1) {
-          if (whitespaceOnly(source, originalEnd, nameStart)) {
-            function = valueRows[value];
-            local = valueRows[3072 + value];
-            valueMatches += 1;
-          }
-        }
-
-        value += 1;
-      }
-
-      if (1 < valueMatches) {
-        valid = false;
-      }
-
-      if (0 < constructorMatches) {
-        if (0 < valueMatches) {
-          valid = false;
-        }
-
-        role = 2;
-        function = -1;
-        local = -1;
-        boundConstructors += 1;
-      } else {
-        if (valueMatches == 1) {
-          role = 1;
-          owner = -1;
-          boundValues += 1;
-        } else {
-          role = 3;
-          function = -1;
-          local = -1;
-          owner = -1;
-          boundSignatures += 1;
-        }
-      }
-
-      if (role == 1) {
-        if (function < 0) {
-          valid = false;
-        }
-
-        if (63 < function) {
-          valid = false;
-        }
-
-        if (local < 0) {
-          valid = false;
-        }
-
-        if (255 < local) {
-          valid = false;
-        }
-      }
-
-      set(stagedRows, reference, referenceRows[reference]);
-      set(stagedRows, 512 + reference, role);
-      set(stagedRows, 1024 + reference, function);
-      set(stagedRows, 1536 + reference, local);
-      set(stagedRows, 2048 + reference, originalStart);
-      set(stagedRows, 2560 + reference, originalLength);
-      set(stagedRows, 3072 + reference, -1);
-      set(stagedRows, 3584 + reference, owner);
-      reference += 1;
+    if (referenceCount == 0) {
+      return new LocalNominalCarrierProjectionPlan(0, 0, 0, 0, true);
     }
 
-    if (valid) {
-      long column = 0;
-      while (column < 8) limit 8 {
-        long row = 0;
-        while (row < referenceCount) limit MAX_REFERENCES {
-          set(
-            projectionRows,
-            column * MAX_REFERENCES + row,
-            stagedRows[column * MAX_REFERENCES + row]
-          );
-          row += 1;
-        }
-
-        column += 1;
-      }
-    }
-
-    drop(stagedRows);
-    drop(staging);
-    return new LocalNominalCarrierProjectionPlan(
+    region scratch = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ 4);
+    words rows = allocate(scratch, PROJECTION_ROWS);
+    words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
+    words starts = allocate(scratch, MAX_COMPILER_TOKENS);
+    words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
+    long tokens = scanSemanticTokens(source, kinds, starts, lengths);
+    LocalNominalCarrierProjectionPlan plan = bind(
+      tokens,
+      kinds,
+      starts,
+      lengths,
       referenceCount,
-      boundValues,
-      boundConstructors,
-      boundSignatures,
-      valid
+      referenceRows,
+      valueCount,
+      valueRows,
+      operationCount,
+      operationRows,
+      rows
     );
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+
+    if (plan.valid) {
+      publishAggregateRows(rows, projectionRows, MAX_REFERENCES, referenceCount);
+    } else {
+      drop(rows);
+    }
+
+    drop(scratch);
+    return plan;
   }
 }
