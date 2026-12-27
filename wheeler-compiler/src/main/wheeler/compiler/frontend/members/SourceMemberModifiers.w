@@ -23,6 +23,16 @@ classical class SourceMemberModifiers {
   /// Reports one admitted modifier prefix, not admission of the following member.
   public record MemberModifiers(long nextToken, long effects, boolean exported, boolean valid) {}
 
+  /// Both forms own an inverse. Check the whole effect so a forged
+  /// combination with an entry, test or circuit cannot borrow that right.
+  public boolean reversibleMethod(long effects) {
+    if (effects == MEMBER_REV) {
+      return true;
+    }
+
+    return effects == MEMBER_REV + MEMBER_COHERENT;
+  }
+
   private boolean modifierWindowValid(
     borrow mut words starts,
     borrow mut words lengths,

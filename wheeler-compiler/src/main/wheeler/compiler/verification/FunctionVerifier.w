@@ -86,7 +86,7 @@ classical class FunctionVerifier {
       return false;
     }
 
-    if (row.flags == 1) {
+    if (reversibleVoid(row.flags)) {
       if (row.parameters != 0) {
         return false;
       }
@@ -243,14 +243,7 @@ classical class FunctionVerifier {
     long start,
     long length
   ) {
-    BodyTypes body = new BodyTypes(
-      row.locals,
-      types,
-      result,
-      slot,
-      entry,
-      0 < row.inverseBytes
-    );
+    BodyTypes body = new BodyTypes(row.locals, types, result, slot, entry, row.flags);
     return verifiedInstructionCount(artifact, tables, body, tables.code + start, length);
   }
 
@@ -338,7 +331,11 @@ classical class FunctionVerifier {
   }
 
   private long resultWidth(long flags) {
-    if (flags < 2) {
+    if (flags == 0) {
+      return 0;
+    }
+
+    if (reversibleVoid(flags)) {
       return 0;
     }
 

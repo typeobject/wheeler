@@ -233,12 +233,9 @@ classical class ProofVerifier {
       boolean proofValid = false;
       if (rule == PROOF_GENERATED_INVERSE) {
         long functionFlags = readUnsigned(artifact, descriptor + 8, 4);
-        boolean functionFlagsValid = functionFlags == 1;
-        if (functionFlags == 13) {
-          functionFlagsValid = true;
-        }
-
-        if (functionFlagsValid == false) {
+        // The descriptor pass has checked the flag combinations and
+        // both code ranges. Bit zero selects every inverse-bearing form.
+        if (functionFlags % 2 == 0) {
           return 0;
         }
 

@@ -258,7 +258,7 @@ classical class SourceClassicalProofs {
 
       long effect = effects[row];
       if (effect != 0) {
-        if (effect != MEMBER_REV) {
+        if (reversibleMethod(effect) == false) {
           if (effect != MEMBER_ENTRY) {
             return false;
           }
@@ -386,7 +386,7 @@ classical class SourceClassicalProofs {
     long code = PROOF_GENERATED_INVERSE;
     long argument = -1;
     if (rule == TOKEN_INVERSE) {
-      if (effect != MEMBER_REV) {
+      if (reversibleMethod(effect) == false) {
         return false;
       }
     } else {

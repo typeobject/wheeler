@@ -17,6 +17,40 @@ import org.junit.jupiter.api.Test;
 /** Conformance tests for Wheeler-native canonical bytecode verification. */
 class NativeVerifierExampleTest {
   @Test
+  void checksCoherentEffectsInBothDirectionsWithoutAProof() throws Exception {
+    var verifier = verifierProgram();
+    byte[] artifact = new WheelerCompiler().compileToBytecode("""
+        classical class Coherent {
+          coherent rev void outer() { inner(); }
+          coherent rev void inner() {}
+          rev void mark() { checkpoint(); }
+          entry void main() { outer(); }
+        }
+        """);
+    var accepted = VirtualMachine.withBinaryInput(verifier, artifact);
+    accepted.run();
+    assertEquals(1, accepted.global("verification"));
+
+    // Remove the caller's reversible bit, remove the callee's coherent
+    // bit, then forge coherence on a method that takes a checkpoint.
+    var data = ByteBuffer.wrap(artifact).order(ByteOrder.LITTLE_ENDIAN);
+    int first = Math.toIntExact(data.getLong(40 + 4 * 32 + 8)) + 4;
+    for (int row = 0; row < 3; row++) {
+      int flags = first + row * 40 + 8;
+      assertEquals(row == 2 ? 1 : 3, data.getInt(flags));
+      byte[] damaged = artifact.clone();
+      damaged[flags] ^= (byte) (row == 0 ? 1 : 2);
+      assertThrows(VmTrap.class, VirtualMachine.withBinaryInput(verifier, damaged)::run);
+    }
+
+    // Redirect just the inverse call to a reversible, noncoherent method.
+    int inverse = instructionOffset(artifact, 0x0201);
+    assertEquals(1, data.getLong(inverse + 8));
+    artifact[inverse + 8] = 2;
+    assertThrows(VmTrap.class, VirtualMachine.withBinaryInput(verifier, artifact)::run);
+  }
+
+  @Test
   void checksVariantElementIdsInBothSequenceTables() throws Exception {
     var verifier = verifierProgram();
     byte[] artifact = new WheelerCompiler().compileToBytecode("""

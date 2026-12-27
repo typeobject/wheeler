@@ -136,6 +136,11 @@ so its inverse can reconstruct the operation without reading a temporary.
 A method name or an opening brace after `reverse` starts an inverse call.
 A local named `reverse` still accepts assignments and updates.
 
+The typed linker preserves `coherent rev` on argument-free void methods.
+It emits the same inverse layout as `rev` and sets both descriptor bits.
+The verifier checks both streams for constant updates, coherent calls and
+returns. An ordinary caller can still call a coherent method.
+
 `PackedFrame.w` shares typed literals and safe reads in ordinary functions.
 It remaps branch targets and preserves loan transfers, argument windows and
 result pairs. A step proof must hold before and after packing. Reversible

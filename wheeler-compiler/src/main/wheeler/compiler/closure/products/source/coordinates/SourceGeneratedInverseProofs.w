@@ -51,7 +51,7 @@ classical class SourceGeneratedInverseProofs {
           return -1;
         }
       } else {
-        if (effect == MEMBER_REV) {
+        if (reversibleMethod(effect)) {
           reversible += 1;
         } else {
           if (effect != 0) {
