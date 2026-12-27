@@ -49,6 +49,10 @@ classical class GeneratedInverseProducts {
       return opcode;
     }
 
+    if (opcode == OPCODE_CHECKPOINT) {
+      return opcode;
+    }
+
     if (opcode == OPCODE_EXPECT_TRUE) {
       return opcode;
     }

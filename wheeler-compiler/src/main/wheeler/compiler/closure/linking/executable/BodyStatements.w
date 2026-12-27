@@ -605,16 +605,30 @@ classical class BodyStatements {
         continue;
       }
 
-      if (reversible) {
-        token = reversibleStatement(frame, table, archive, names, code, token, end);
-        continue;
-      }
-
       if (-1 < frame[BLOCK]) {
         if (frame[CONTROL + frame[BLOCK]] == TOKEN_MATCH) {
           token = enterCase(frame, table, archive, strings, code, token);
           continue;
         }
+      }
+
+      long history = historyOpcode(frame, token, end);
+      if (-1 < history) {
+        if (reversible) {
+          assert(history == OPCODE_CHECKPOINT);
+        }
+
+        bodyInstruction(
+          frame,
+          writeInstructionHeader(code, frame[CODE_END], history, INSTRUCTION_FORM_NULLARY)
+        );
+        token += 4;
+        continue;
+      }
+
+      if (reversible) {
+        token = reversibleStatement(frame, table, archive, names, code, token, end);
+        continue;
       }
 
       boolean control = loopWord(word);

@@ -36,7 +36,14 @@ classical class InstructionVerifier {
   ) {}
 
   /// The local type window excludes the function's serialized result prefix.
-  public record BodyTypes(long locals, long types, long result, long slot, long entry) {}
+  public record BodyTypes(
+    long locals,
+    long types,
+    long result,
+    long slot,
+    long entry,
+    boolean reversible
+  ) {}
 
   private long typeAt(borrow byteview artifact, BodyTypes body, long operand) {
     return operandType(artifact, body.types, body.locals, operand);
@@ -357,6 +364,16 @@ classical class InstructionVerifier {
       }
 
       return false;
+    }
+
+    if (opcode == OPCODE_CHECKPOINT) {
+      return true;
+    }
+
+    // A barrier cannot appear in either stream of a reversible function,
+    // even when no theorem asks the proof checker to compare the streams.
+    if (opcode == OPCODE_COMMIT) {
+      return body.reversible == false;
     }
 
     if (opcode == OPCODE_RETURN_VALUE) {

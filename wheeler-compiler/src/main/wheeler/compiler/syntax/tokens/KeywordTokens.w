@@ -35,6 +35,10 @@ classical class KeywordTokens {
   public const long TOKEN_INVERSE = 96449190704;
   /// Names the source-word code for `assert`.
   public const long TOKEN_ASSERT = 2886759238;
+  /// Marks a point in reversible history.
+  public const long TOKEN_CHECKPOINT = 2709093068854664;
+  /// Discards prior rewind records.
+  public const long TOKEN_COMMIT = 2940152119;
   /// Names the source-word code for `if`.
   public const long TOKEN_IF = 3357;
   /// Starts the second arm of a conditional.

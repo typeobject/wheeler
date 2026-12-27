@@ -50,10 +50,11 @@ classical class SourceLongWords {
       return TOKEN_BUFFER_LENGTH;
     }
 
-    long classicalHead = 128267992457441761;
-    long classicalTail = 236;
-    boolean classicalWord = sameWordLanes(head, tail, classicalHead, classicalTail);
-    if (classicalWord == true) {
+    if (sameWordLanes(head, tail, 128250533398722537, 30580)) {
+      return TOKEN_CHECKPOINT;
+    }
+
+    if (sameWordLanes(head, tail, 128267992457441761, 236)) {
       return TOKEN_CLASSICAL;
     }
 

@@ -158,6 +158,35 @@ classical class BodyCalls {
     return result;
   }
 
+  /// Only an unqualified empty call statement names a history operation.
+  /// A variable, an expression or a call with arguments uses ordinary lookup.
+  public long historyOpcode(borrow mut words frame, long token, long end) {
+    long word = frame[SYMBOL + token];
+    long opcode = OPCODE_CHECKPOINT;
+    if (word != TOKEN_CHECKPOINT) {
+      if (word != TOKEN_COMMIT) {
+        return -1;
+      }
+
+      opcode = OPCODE_COMMIT;
+    }
+
+    if (end < token + 4) {
+      return -1;
+    }
+
+    if (frame[SYMBOL + token + 1] != PUNCTUATION_OPEN_PAREN) {
+      return -1;
+    }
+
+    if (frame[MATE + token + 1] != token + 2) {
+      return -1;
+    }
+
+    assert(frame[SYMBOL + token + 3] == PUNCTUATION_SEMICOLON);
+    return opcode;
+  }
+
   /// A call in a reversible body must have an inverse of its own. Only
   /// a void method with no arguments can run without a transfer window.
   public void writeReversibleCall(

@@ -55,6 +55,14 @@ classical class StaticStepOpcodes {
       return true;
     }
 
+    if (opcode == OPCODE_CHECKPOINT) {
+      return true;
+    }
+
+    if (opcode == OPCODE_COMMIT) {
+      return true;
+    }
+
     if (opcode == OPCODE_EXPECT_TRUE) {
       return true;
     }

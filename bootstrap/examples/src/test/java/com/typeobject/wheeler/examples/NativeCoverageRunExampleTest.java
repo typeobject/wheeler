@@ -475,7 +475,7 @@ final class NativeCoverageRunExampleTest {
   }
 
   @Test
-  void coversLoopBranchesAndAggregateReadsInExecutionOrder() throws Exception {
+  void coversLoopBranchesAggregateReadsAndHistoryInExecutionOrder() throws Exception {
     String aggregates = """
         classical class Aggregates {
           record Box(long[2] values) {}
@@ -492,8 +492,9 @@ final class NativeCoverageRunExampleTest {
           }
         }
         """;
+    String history = "classical class History { entry void main() { checkpoint(); commit(); } }";
     var collector = runner();
-    for (String source : List.of(LOOP_SUBJECT, aggregates)) {
+    for (String source : List.of(LOOP_SUBJECT, aggregates, history)) {
       var program = new WheelerCompiler().compile(source);
       var coverage = new SemanticCoverage();
       new WheelerRuntime().executeObserved(program, coverage);

@@ -161,6 +161,10 @@ classical class SourceShortWords {
       return TOKEN_CLASS;
     }
 
+    if (head == 7829687334132) {
+      return TOKEN_COMMIT;
+    }
+
     if (head == 61169449460) {
       return TOKEN_CONST;
     }

@@ -121,6 +121,58 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void countsHistoryStatementsAndStopsRewindAtCommit() throws Exception {
+    var compiler = serializedCompiler();
+    String calibration = Files.readString(Path.of("src/main/wheeler/quantum/workflows/CalibrationCompiler.w"));
+    byte[] input = BootstrapCompilerInput.sources(List.of(calibration.getBytes(UTF_8)), 0);
+    var accepted = new VirtualMachine(compare(compiler, new WheelerCompiler().compile(calibration), input));
+    accepted.run();
+    assertEquals(1, accepted.global("compiled"));
+    assertEquals(1, accepted.historySize());
+    accepted.rewindOne();
+    assertThrows(VmTrap.class, accepted::rewindOne);
+
+    String source = """
+        classical class History {
+          state long changes = 0;
+          rev void mark() { checkpoint(); changes += 1; }
+          theorem Rewind proves inverse(mark);
+          void save() { checkpoint(); commit(); }
+          theorem Cost proves steps(save, 3);
+          entry void main() {
+            mark();
+            reverse mark();
+            assert(changes == 0);
+            save();
+            changes += 42;
+            checkpoint();
+          }
+        }
+        """;
+    var frame = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+    var machine = new VirtualMachine(compare(compiler, new WheelerCompiler().compile(source), frame));
+    machine.run();
+    assertEquals(42, machine.global("changes"));
+    var finish = machine.snapshot();
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(0, machine.global("changes"));
+    assertThrows(VmTrap.class, machine::rewindOne);
+    machine.run();
+    assertEquals(finish, machine.snapshot());
+
+    for (String bad : List.of(source.replace("save, 3", "save, 2"),
+        source.replace("checkpoint(); changes", "commit(); changes"),
+        source.replace("commit();", "commit(1);"), source.replace("checkpoint();", "checkpoint(0);"),
+        source.replace("changes += 42;", "changes = commit();"))) {
+      assertThrows(CompilerException.class, () -> new WheelerCompiler().compile(bad));
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 4096);
+    }
+  }
+
+  @Test
   void checksEveryReversibleBindingAndFillsOnlyTheReturnedSlot() throws Exception {
     var compiler = serializedCompiler();
     String source = Files.readString(Path.of("src/main/wheeler/classical/control/ReversibleResult.w"));

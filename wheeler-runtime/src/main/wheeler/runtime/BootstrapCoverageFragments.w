@@ -284,6 +284,16 @@ classical class BootstrapCoverageFragments {
       return cursor + 9;
     }
 
+    if (opcode == OPCODE_CHECKPOINT) {
+      writeAscii(output, cursor, "CHECKPOINT");
+      return cursor + 10;
+    }
+
+    if (opcode == OPCODE_COMMIT) {
+      writeAscii(output, cursor, "COMMIT");
+      return cursor + 6;
+    }
+
     if (opcode == OPCODE_EXPECT_TRUE) {
       writeAscii(output, cursor, "EXPECT_TRUE");
       return cursor + 11;

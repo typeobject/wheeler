@@ -40,6 +40,27 @@ class NativeVerifierExampleTest {
     }
     assertEquals(initial, machine.snapshot());
 
+    // The verifier must catch a barrier in either direction without
+    // depending on an inverse theorem. Both opcodes have an empty payload.
+    byte[] history = compiler.compileToBytecode(
+        "classical class History { rev void mark() { checkpoint(); } "
+            + "entry void main() { mark(); commit(); } }");
+    var checked = VirtualMachine.withBinaryInput(verifier, history);
+    checked.run();
+    assertEquals(1, checked.global("verification"));
+
+    int checkpoint = instructionOffset(history, 0x0301);
+    for (int offset : new int[] {checkpoint, checkpoint + 16}) {
+      byte[] damaged = history.clone();
+      assertEquals(0x0301, ByteBuffer.wrap(damaged).order(ByteOrder.LITTLE_ENDIAN).getShort(offset));
+      damaged[offset] = 2;
+      assertThrows(VmTrap.class, VirtualMachine.withBinaryInput(verifier, damaged)::run);
+    }
+
+    byte[] extraOperand = history.clone();
+    extraOperand[checkpoint + 2] = 1;
+    assertThrows(VmTrap.class, VirtualMachine.withBinaryInput(verifier, extraOperand)::run);
+
     byte[] binaryInputArtifact = compiler.compileToBytecode(
         "classical class BinarySubject { state long length = 0; "
             + "entry void main(borrow byteview source) { length = bufferLength(source); } }");

@@ -224,6 +224,14 @@ classical class InstructionForms {
       return 2;
     }
 
+    if (opcode == OPCODE_CHECKPOINT) {
+      return 0;
+    }
+
+    if (opcode == OPCODE_COMMIT) {
+      return 0;
+    }
+
     return -1;
   }
 

@@ -55,6 +55,10 @@ classical class Opcodes {
   public const long OPCODE_RESULT_FILL_BINARY_SOURCES = 0x020b;
   /// Names the compile-time `OPCODE_EXPECT_EQ` value owned by this module.
   public const long OPCODE_EXPECT_EQ = 0x0300;
+  /// Marks a history point in either direction.
+  public const long OPCODE_CHECKPOINT = 0x0301;
+  /// Clears the rewind log after a successful transition.
+  public const long OPCODE_COMMIT = 0x0302;
 
   /// Names the compile-time `OPCODE_EXPECT_TRUE` value owned by this module.
   public const long OPCODE_EXPECT_TRUE = 0x0303;

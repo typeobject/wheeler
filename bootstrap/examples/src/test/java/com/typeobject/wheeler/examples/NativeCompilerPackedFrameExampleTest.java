@@ -95,6 +95,17 @@ final class NativeCompilerPackedFrameExampleTest {
   }
 
   @Test
+  void packsHistoryStatementsWithoutConsumingLocalOperands() throws Exception {
+    check(executableRoot("", """
+        entry void main() {
+          long commit = 21;
+          checkpoint();
+          outcome = commit + commit;
+        }
+        """));
+  }
+
+  @Test
   void keepsNamedReversibleResultsOutOfTheLocalWindow() throws Exception {
     check(executableRoot("", """
         private rev long difference(long a, long b) {
