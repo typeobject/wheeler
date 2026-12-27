@@ -220,7 +220,7 @@ final class NativeCompilerSourceModuleCallProductsExampleTest {
             words statements = allocate(rows, /* length= */ 28672);
             words calls = allocate(rows, /* length= */ 1024);
             words callStatements = allocate(rows, /* length= */ 256);
-            words dependencyRows = allocate(rows, /* length= */ 8192);
+            words dependencyRows = allocate(rows, /* length= */ DEPENDENCY_WORDS);
             writeAscii(names, 0, "foobar");
             set(bodyStarts, 0, 5);
             set(bodyLengths, 0, 7);
@@ -284,6 +284,7 @@ final class NativeCompilerSourceModuleCallProductsExampleTest {
         .replace("STATEMENT_START", detached ? "7" : "6")
         .replace("CALLABLE_COUNT", imported ? "1" : "2")
         .replace("DEPENDENCY_COUNT", imported ? "1" : "0")
+        .replace("DEPENDENCY_WORDS", imported ? "8192" : "1")
         .replace("STATEMENT_COUNT", imported ? "1" : "2")
         .replace("DEPENDENCY_SETUP", imported ? "set(dependencyRows, 4096, 1);" : ""));
     return new WheelerCompiler().compileModuleFiles(
