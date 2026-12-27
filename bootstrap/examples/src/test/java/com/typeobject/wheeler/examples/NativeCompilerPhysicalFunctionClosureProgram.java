@@ -384,6 +384,7 @@ final class NativeCompilerPhysicalFunctionClosureProgram {
               linkedTypes,
               code,
               linkedCodeLength,
+              noWorkflow(),
               /* proofCount= */ 0,
               proofs,
               sectionTypes,

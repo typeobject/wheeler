@@ -142,7 +142,8 @@ final class ProofProductFixture {
             );
             """ : """
             result = emitLinkedProofSection(
-              proofCount, functionCount, stringCount, rows, strings, output, outputStart
+              proofCount, functionCount, /* circuitCount= */ 0, stringCount, rows, strings,
+              output, outputStart
             );
             """));
     return VirtualMachine.withBinaryInput(new WheelerCompiler().compileModuleFiles(

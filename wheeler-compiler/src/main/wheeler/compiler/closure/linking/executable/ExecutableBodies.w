@@ -14,6 +14,7 @@ import wheeler.compiler.closure.generated_inverse_products;
 import wheeler.compiler.closure.linked_function_section;
 import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.closure.packed_frame;
+import wheeler.compiler.closure.quantum_products;
 import wheeler.compiler.closure.source_classical_coverage;
 import wheeler.compiler.closure.source_classical_proofs;
 import wheeler.compiler.closure.source_global_schema;
@@ -23,6 +24,7 @@ import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.encoding;
+import wheeler.compiler.module_headers;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.proof_rules;
 import wheeler.compiler.proof_verifier;
@@ -460,6 +462,14 @@ classical class ExecutableBodies {
       }
     }
 
+    // A workflow owns its entry statements. The classical function
+    // directory still needs a single halt at the declared entry ID.
+    if (entry) {
+      if (0 < classDomain(frame[SYMBOL])) {
+        close = open + 1;
+      }
+    }
+
     if (slot) {
       writeBodyResult(frame, table, archive, code, open + 1, close);
     } else {
@@ -540,7 +550,8 @@ classical class ExecutableBodies {
       root,
       before.strings,
       published.count - before.strings,
-      before.layouts
+      before.layouts,
+      before.workflow
     );
   }
 
@@ -771,10 +782,6 @@ classical class ExecutableBodies {
       moduleLengths
     );
     drop(pairs);
-    drop(lengths);
-    drop(starts);
-    drop(kinds);
-    drop(source);
 
     ExecutableWindow result = writeFunctions(
       input,
@@ -792,6 +799,37 @@ classical class ExecutableBodies {
       types,
       code
     );
+
+    long domain = classDomain(frame[SYMBOL]);
+    if (0 < domain) {
+      assert(input.root);
+      assert(input.modules == 1);
+      assert(input.packed == false);
+      assert(-1 < input.entry);
+      result = appendQuantumProducts(
+        result,
+        domain,
+        source,
+        kinds,
+        starts,
+        lengths,
+        frame,
+        table,
+        archive,
+        names,
+        constants,
+        proofs,
+        stringStarts,
+        stringLengths,
+        strings,
+        code
+      );
+    }
+
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+    drop(source);
     drop(frame);
     drop(scratch);
     return result;

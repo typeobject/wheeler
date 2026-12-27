@@ -22,7 +22,7 @@ final class NativeCompilerSourceWordsExampleTest {
 
   @Test
   void matchesEveryWordAndRejectsChangesInBothLengthBearingLanes() throws Exception {
-    assertEquals(85, WORDS.size());
+    assertEquals(92, WORDS.size());
     var input = new Ranges();
     for (String word : WORDS.keySet()) {
       input.add(word);
@@ -333,6 +333,13 @@ final class NativeCompilerSourceWordsExampleTest {
         tags 3552281
         rotateRight32 3360224995018391456
         enum 3118337
+        quantum 103730500379
+        hybrid 3092210172
+        prepare 102760844551
+        measure 99722569054
+        reset 108404047
+        apply 93029230
+        applyIf 89401092395
         qreg 3479171
         static 3402485358
         unitary 107087659620

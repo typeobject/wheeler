@@ -144,7 +144,11 @@ A linked native artifact does not set the bootstrap bit. Promotion still require
 - [x] `CompiledProofProducts.w` rebases counted certificate names and subjects. `LinkedProofSection.w` emits canonical split arguments.
 - [x] The complete reversible result-slot and optional proof product fixture matches stage 0 byte for byte.
 - [x] The linked verifier accepts all 17 quantum and hybrid example artifacts from stage 0. It checks register widths, gate operands, coherent lifts, measurement order, workflow edges and circuit claims. The interpreter rejects each artifact before execution.
-- [ ] The native compiler emits matching workflow, circuit and proof sections from the original quantum and hybrid sources.
+- [x] `NativeCircuitCompilationExampleTest` compares all 17 quantum and hybrid
+  artifacts with stage 0. The linker ranks register and circuit names with
+  the other names and emits the workflow and circuits before the claims.
+  It binds circuit claims after function claims. Each subject keeps the ID
+  from its own table. A short output buffer or false claim publishes no bytes.
 - [x] The compiler appends claims in module and declaration order. It rebases subjects and copies qualified dependency names without changing any shared string. Three modules can each name a claim `Limit`. The executable matches stage 0 byte for byte. An invalid dependency or root claim leaves the caller output and publication metadata untouched.
 - [x] A complete mixed-owner fixture applies validated imported relocation rows and matches stage 0 byte for byte.
 - [x] `IdentityRelocationEmitter.w` resolves all relocation identities to final rows before changing one code operand.

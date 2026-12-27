@@ -12,6 +12,7 @@ import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.keyword_tokens;
+import wheeler.compiler.module_headers;
 import wheeler.compiler.module_linker;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.source_member_names;
@@ -69,6 +70,8 @@ classical class BodyFrame {
   public const long NUMBER_TOKEN = -1;
   /// Only a writeAscii statement consumes a quoted spelling.
   public const long ASCII_TOKEN = -2;
+  /// Only the phase parser can consume a number outside the integer grammar.
+  public const long ANGLE_TOKEN = -3;
 
   /// Identifiers include contextual keywords. The scanner keeps punctuation
   /// separate, so these single-byte codes never alias a word.
@@ -105,9 +108,13 @@ classical class BodyFrame {
       long size = lengths[token];
       long symbol = NUMBER_TOKEN;
       if (kinds[token] == 2) {
-        NumberValue number = parseSignedNumber(source, start, start + size, true);
-        assert(number.valid);
-        set(frame, MAGNITUDE + token, number.value);
+        NumberValue number = parseBodyMagnitude(source, start, start + size);
+        if (number.valid) {
+          set(frame, MAGNITUDE + token, number.value);
+        } else {
+          assert(0 < classDomain(frame[SYMBOL]));
+          symbol = ANGLE_TOKEN;
+        }
       } else {
         if (kinds[token] == 3) {
           symbol = utf8Scalar(source, start);

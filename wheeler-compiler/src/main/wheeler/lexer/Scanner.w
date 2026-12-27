@@ -189,6 +189,22 @@ classical class Scanner {
     long end,
     boolean negative
   ) {
+    return decodeNumber(source, start, end, negative, false);
+  }
+
+  /// Probe a body token before the parser knows whether it belongs to a phase.
+  /// A long phase may extend past the integer decoder's 64 digit slots.
+  public NumberValue parseBodyMagnitude(borrow utf8 source, long start, long end) {
+    return decodeNumber(source, start, end, true, true);
+  }
+
+  private NumberValue decodeNumber(
+    borrow utf8 source,
+    long start,
+    long end,
+    boolean negative,
+    boolean probe
+  ) {
     if (start < 0) {
       return new NumberValue(0, false);
     }
@@ -220,6 +236,14 @@ classical class Scanner {
             cursor += 2;
           }
         }
+      }
+    }
+
+    // Only the probe may defer a token to another grammar. The integer
+    // decoder still traps when it needs a 65th digit or separator.
+    if (probe) {
+      if (64 < end - cursor) {
+        return new NumberValue(0, false);
       }
     }
 

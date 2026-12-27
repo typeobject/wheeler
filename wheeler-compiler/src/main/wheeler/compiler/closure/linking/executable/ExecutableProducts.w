@@ -27,7 +27,8 @@ classical class ExecutableProducts {
     ModuleManifestProduct root,
     long rootBase,
     long rootStrings,
-    ExecutableLayoutPlan layouts
+    ExecutableLayoutPlan layouts,
+    QuantumWindow workflow
   ) {}
 
   /// Type declarations already own the first names. The last module binds
@@ -46,7 +47,8 @@ classical class ExecutableProducts {
       missing,
       0,
       0,
-      layouts
+      layouts,
+      noWorkflow()
     );
   }
 
@@ -97,7 +99,8 @@ classical class ExecutableProducts {
       ),
       window.rootBase,
       window.rootStrings,
-      window.layouts
+      window.layouts,
+      window.workflow
     );
   }
 
@@ -159,6 +162,7 @@ classical class ExecutableProducts {
       types,
       code,
       window.codeBytes,
+      window.workflow,
       window.proofs,
       proofs,
       sectionTypes,

@@ -449,7 +449,9 @@ a sentinel as a literal. Numeric decoding allocates no private buffers.
 malformed digits, UTF-8 coordinates, signed-extreme windows, short columns, and
 the shared digit/separator limit. Accepted and rejected queries preserve caller
 columns and fully rewind. The first excess loop iteration traps without caller
-publication.
+publication. Body token staging calls `parseBodyMagnitude` before it knows
+which tokens form a phase. This probe leaves longer tokens for the phase parser
+and counts all 64 integer slots after a radix prefix.
 
 `NativeCompilerSignedLiteralExampleTest` compares complete artifacts with stage 0
 for state initializers, local declarations, scalar helper results and arguments,

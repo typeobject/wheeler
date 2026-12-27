@@ -649,7 +649,7 @@ final class NativeCompilerSourceFrameExampleTest {
     return ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN).putInt(6, length).array();
   }
 
-  private static Program compare(Program compiler, Program reference, byte[] input) throws Exception {
+  static Program compare(Program compiler, Program reference, byte[] input) throws Exception {
     byte[] expected = new BytecodeWriter().write(reference);
     assertRejected(compiler, input, expected.length - 1);
 

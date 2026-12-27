@@ -76,9 +76,11 @@ classical class SourceCallableFrontProducts {
     return new SourceCallableStage(count, members.nominals, executable, members.rootOnly);
   }
 
+  private record ClassWindow(long count, long first, boolean workflow) {}
+
   // A wrong initial window must leave even the scanner columns untouched.
-  private void requireColumns(
-    long size,
+  private ClassWindow scanClass(
+    borrow utf8 source,
     long start,
     long owner,
     long firstCallable,
@@ -105,6 +107,7 @@ classical class SourceCallableFrontProducts {
     borrow mut words modes,
     borrow mut words total
   ) {
+    long size = bufferLength(source);
     assert(0 < size);
     assert(size < MAX_SOURCE_BYTES + 1);
     assert(-1 < start);
@@ -140,6 +143,15 @@ classical class SourceCallableFrontProducts {
     assert(bufferLength(total) == 1);
     assert(-1 < total[0]);
     assert(total[0] < MAX_CLOSURE_PARAMETERS + 1);
+
+    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    long cursor = firstMember(source, kinds, starts, lengths, moduleRange, count);
+    if (cursor < 0) {
+      return new ClassWindow(0, -1, false);
+    }
+
+    boolean workflow = 0 < classDomain(sourceTokenCode(source, starts, lengths, 0));
+    return new ClassWindow(count, cursor, workflow);
   }
 
   private long firstMember(
@@ -294,8 +306,8 @@ classical class SourceCallableFrontProducts {
     borrow mut words parameterModes,
     borrow mut words parameterTotal
   ) {
-    requireColumns(
-      bufferLength(source),
+    ClassWindow window = scanClass(
+      source,
       sourceStart,
       owner,
       firstCallable,
@@ -323,20 +335,13 @@ classical class SourceCallableFrontProducts {
       parameterTotal
     );
 
-    long tokenCount = scanSemanticTokens(source, tokenKinds, tokenStarts, tokenLengths);
-    long cursor = firstMember(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      moduleRange,
-      tokenCount
-    );
+    long tokenCount = window.count;
+    long cursor = window.first;
     if (cursor < 0) {
       return invalidStage();
     }
 
-    Members members = new Members(0, false, true, false);
+    Members members = new Members(0, false, true, window.workflow);
     long count = 0;
     while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
       if (
@@ -359,6 +364,20 @@ classical class SourceCallableFrontProducts {
       );
       if (front.valid == false) {
         return invalidStage();
+      }
+
+      // Keep circuit and register ordinals independent of the classical
+      // signature rows. Both still pass through the same member checks.
+      if (window.workflow) {
+        if (front.kind == TOKEN_QREG) {
+          cursor = front.nextToken;
+          continue;
+        }
+
+        if (circuitMethod(front.effects)) {
+          cursor = front.nextToken;
+          continue;
+        }
       }
 
       if (front.kind == 0) {

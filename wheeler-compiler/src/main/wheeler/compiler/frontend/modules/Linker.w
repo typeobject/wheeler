@@ -109,7 +109,7 @@ classical class ModuleLinker {
     }
   }
 
-  /// Checks the bounded classical-class prefix at one module body.
+  /// Checks the class prefix at the end of the source header.
   public boolean classPrefixValid(
     borrow utf8 source,
     borrow mut words tokenKinds,
@@ -122,10 +122,15 @@ classical class ModuleLinker {
       return false;
     }
 
-    if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, bodyStart) == TOKEN_CLASSICAL
-    ) {} else {
+    long domain = classDomain(sourceTokenCode(source, tokenStarts, tokenLengths, bodyStart));
+    if (domain < 0) {
       return false;
+    }
+
+    if (0 < bodyStart) {
+      if (domain != 0) {
+        return false;
+      }
     }
 
     if (

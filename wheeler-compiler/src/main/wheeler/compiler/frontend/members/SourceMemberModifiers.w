@@ -20,6 +20,15 @@ classical class SourceMemberModifiers {
   /// Marks a dynamic circuit declaration.
   public const long MEMBER_DYNAMIC = MEMBER_UNITARY * 2;
 
+  /// Circuit bodies have their own ordinal space outside the function table.
+  public boolean circuitMethod(long effects) {
+    if (effects == MEMBER_UNITARY) {
+      return true;
+    }
+
+    return effects == MEMBER_DYNAMIC;
+  }
+
   /// Reports one admitted modifier prefix, not admission of the following member.
   public record MemberModifiers(long nextToken, long effects, boolean exported, boolean valid) {}
 

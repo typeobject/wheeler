@@ -141,6 +141,14 @@ It emits the same inverse layout as `rev` and sets both descriptor bits.
 The verifier checks both streams for constant updates, coherent calls and
 returns. An ordinary caller can still call a coherent method.
 
+A single `quantum` or `hybrid` class uses the typed executable frame.
+`QuantumMembers.w` indexes registers, circuits and claims before call lookup.
+`CircuitOperations.w` binds operands and `GateAngles.w` rounds phase literals
+once to binary64. `QuantumProducts.w` expands same-register unitary calls
+with a stack of return cursors. `SourceWorkflow.w` emits the entry effects.
+The linker ranks names across all sections and keeps circuit IDs separate
+from function IDs when it writes claims.
+
 `QuantumVerifier.w` checks linked workflow and circuit sections after the
 function pass. It tracks measured qubits and result slots per circuit.
 `CircuitProofs.w` checks adjoints and cancels adjacent inverse pairs before
@@ -456,7 +464,7 @@ bounded helper compiler below.
 
 ### Package-manifest composition
 
-`compiler/syntax/tokens/words/SourceWords.w` classifies 85 fixed source words by
+`compiler/syntax/tokens/words/SourceWords.w` classifies 92 fixed source words by
 exact, length-bearing ASCII lanes. `Tokens.w` checks token-column windows before
 projecting those ranges. Keyword, Boolean, primitive-type, intrinsic, and native
 test-metadata consumers no longer use token hashes. The 15-byte vocabulary

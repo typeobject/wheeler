@@ -425,6 +425,7 @@ final class NativeCompilerProductLinkedArtifactExampleTest {
               linkedTypes,
               stagedCode,
               codeBytes,
+              noWorkflow(),
               proofCount,
               proofs,
               sectionTypes,
