@@ -305,6 +305,60 @@ classical class BodyCatalog {
     return -1;
   }
 
+  // An ordinary variant cannot contain '<' in its identifier. Among the
+  // generated ones, owner and Holding's field type identify a unique Slot.
+  private long slotVariant(
+    borrow mut words table,
+    borrow byteview names,
+    long owner,
+    long payload
+  ) {
+    long base = reverseSlot(TYPE_VARIANT);
+    long id = 0;
+    while (id < MAX_AGGREGATES) limit MAX_AGGREGATES {
+      long row = table[base + id] - 1;
+      assert(-1 < row);
+      long name = BODY_NOMINAL + row;
+      if (table[OWNER + name] == owner) {
+        if (4 < table[SIZE + name]) {
+          if (names[table[START + name] + 4] == 60) {
+            long holding = table[BODY_CHILD + row] + 1;
+            if (table[FIELD_TYPE + table[ARM_FIRST + holding]] == payload) {
+              return table[BODY_TYPE + row];
+            }
+          }
+        }
+      }
+
+      id += 1;
+    }
+
+    assert(false);
+    return -1;
+  }
+
+  /// Start from the scalar payload and resolve each enclosing variant.
+  public long bodySlot(
+    borrow mut words table,
+    borrow byteview names,
+    long owner,
+    long scalar,
+    long extent,
+    long depth
+  ) {
+    long type = scalar;
+    if (0 < extent) {
+      type = bodySequence(table, scalar, extent);
+    }
+
+    while (0 < depth) limit 64 {
+      type = slotVariant(table, names, owner, type);
+      depth -= 1;
+    }
+
+    return type;
+  }
+
   private void requireType(borrow mut words table, long type) {
     if (TYPE_DONE < type) {
       assert(-1 < bodyDescriptor(table, type));

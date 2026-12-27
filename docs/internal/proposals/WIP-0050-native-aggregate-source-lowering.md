@@ -140,6 +140,12 @@ Scratch token, declaration, descriptor, and projection windows are independently
   closure row distinguishes two records with the same local ID. Tests cover
   qualified and bare uses, shadowing, an extent of 64 and private exports.
   The compiler reproduces the four-file `ModuleMain.w` program byte for byte.
+- [x] The typed compiler numbers private `Slot<T>` variants at first use.
+  Nested payloads precede their containers. `BodyFrame.w` pairs each type
+  with its closing angle so both expression walks skip the payload.
+  Tests compare `Variants.w`, nested slots, fixed array payloads and two
+  modules with the same slot spelling against stage 0. They check the
+  256-byte name limit and reject malformed types before publication.
 - [x] `ExecutableLayouts.w` binds record and variant fields to local declarations and direct public imports before qualifying the descriptor names. The compiler and test runner compare the same qualifier tokens. Tests compare complete executable bytes against stage 0 for a record and variant with the same imported name, local shadowing, self qualification and a chain of type-only dependencies. Private, ambiguous and transitive references leave the output untouched.
 - [x] The native compiler derives aggregate locals from complete callable-owned frontend products and derives splice coordinates from decoded primitive placeholders as specified by WIP-0051.
 - [x] Placement and projection check the same zero and optional move against the encoded bytes. Projection walks each forward and inverse run once, removes one placeholder per outer expression and checks the original byte length before publication. Both passes fit 256 locals.

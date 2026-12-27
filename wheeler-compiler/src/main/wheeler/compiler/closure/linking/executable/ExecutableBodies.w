@@ -727,7 +727,18 @@ classical class ExecutableBodies {
       globals,
       proofs
     );
-    scanBodyTokens(source, input.start, kinds, starts, lengths, pairs, frame);
+    scanBodyTokens(
+      source,
+      input.start,
+      kinds,
+      starts,
+      lengths,
+      pairs,
+      frame,
+      table,
+      strings,
+      input.owner
+    );
     bindBodyQualifiers(
       frame,
       archive,

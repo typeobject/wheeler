@@ -76,6 +76,126 @@ classical class SourceAggregateProducts {
     }
   }
 
+  /// A Slot's payload and depth identify one private variant per module.
+  /// Its source spelling can include comments and alternate integer bases.
+  public long sourceSlotRow(SlotUse use, long depth, long count, borrow mut words rows) {
+    long row = 0;
+    while (row < count) limit MAX_AGGREGATES {
+      if (rows[576 + row] == depth) {
+        if (rows[640 + row] == use.scalar) {
+          if (rows[704 + row] == use.extent) {
+            return row;
+          }
+        }
+      }
+
+      row += 1;
+    }
+
+    return -1;
+  }
+
+  // Number inner variants first. Until the names pass writes the full
+  // spelling, point at '<' so no bare identifier can bind the variant.
+  private SourceAggregateProductPlan slots(
+    SlotUse use,
+    long angle,
+    SourceAggregateProductPlan plan,
+    borrow mut words rows,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    long depth = 1;
+    long payload = use.scalar;
+    long form = 0 - use.extent;
+    while (depth < use.depth + 1) limit MAX_AGGREGATES {
+      long row = sourceSlotRow(use, depth, plan.aggregateCount, rows);
+      if (row < 0) {
+        row = plan.aggregateCount;
+        long arm = plan.caseCount;
+        long field = plan.memberCount;
+        assert(row < MAX_AGGREGATES);
+        assert(arm + 1 < MAX_CASES);
+        assert(field < MAX_MEMBERS);
+        set(rows, row, 4);
+        set(rows, 64 + row, angle);
+        set(rows, 128 + row, 1);
+        set(rows, 192 + row, arm);
+        set(rows, 256 + row, 2);
+        set(rows, 320 + row, field);
+        set(rows, 384 + row, 1);
+        set(rows, 576 + row, depth);
+        set(rows, 640 + row, use.scalar);
+        set(rows, 704 + row, use.extent);
+
+        set(cases, arm, row);
+        set(cases, arm + 1, row);
+        set(cases, 384 + arm, field);
+        set(cases, 384 + arm + 1, field);
+        set(cases, 512 + arm + 1, 1);
+        set(members, field, row);
+        set(members, 256 + field, arm + 1);
+        set(members, 1536 + field, form);
+        set(members, 1792 + field, payload);
+        plan = new SourceAggregateProductPlan(row + 1, arm + 2, field + 1, true);
+      }
+
+      payload = row;
+      form = 1;
+      depth += 1;
+    }
+
+    return plan;
+  }
+
+  // Finish the types in a member before adding the enclosing variant.
+  // A comparison on a local named Slot has no complete type front.
+  private SourceAggregateProductPlan memberSlots(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token,
+    long end,
+    SourceAggregateProductPlan plan,
+    borrow mut words rows,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    while (token + 3 < end) limit MAX_COMPILER_TOKENS {
+      if (lengths[token] == 4) {
+        if (utf8Scalar(source, starts[token + 1]) != PUNCTUATION_LESS_THAN) {
+          token += 1;
+          continue;
+        }
+
+        if (sourceTokenCode(source, starts, lengths, token) == TOKEN_SLOT) {
+          SourceTypeFront type = sourceTypeFront(
+            source,
+            kinds,
+            starts,
+            lengths,
+            end,
+            token,
+            false
+          );
+          if (type.valid) {
+            if (token < type.nameStartToken) {
+              SlotUse use = sourceSlotUse(source, starts, lengths, token, type);
+              plan = slots(use, starts[token + 1], plan, rows, cases, members);
+              token = type.nextToken;
+              continue;
+            }
+          }
+        }
+      }
+
+      token += 1;
+    }
+
+    return plan;
+  }
+
   // The member front checked field names, separators and type syntax.
   // Keep each original byte range, including trivia inside a type. Store
   // the array length separately so equivalent spellings share a descriptor.
@@ -89,6 +209,7 @@ classical class SourceAggregateProducts {
     long owner,
     long arm,
     long row,
+    borrow mut words aggregates,
     borrow mut words members
   ) {
     long token = open + 1;
@@ -115,33 +236,54 @@ classical class SourceAggregateProducts {
 
       long form = 0;
       long value = type.baseType;
-      if (type.compound) {
-        // Only scalar elements can enter a field by way of a fixed array.
-        // A slice would let a loan escape its defining frame.
+      if (token < type.nameStartToken) {
+        SlotUse use = sourceSlotUse(source, starts, lengths, token, type);
+
+        // The field profile admits brackets only on scalar elements.
+        // A slot holding an array can still live in a local or signature.
+        if (use.extent != 0) {
+          return -1;
+        }
+
+        value = sourceSlotRow(use, use.depth, owner, aggregates);
         if (value < 0) {
           return -1;
         }
 
-        if (name != token + 4) {
+        if (use.close + 1 != name) {
           return -1;
         }
 
-        if (
-          punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_SQUARE) == false
-        ) {
-          return -1;
-        }
-
-        long extent = parsedSignedNumber(source, starts, lengths, token + 2);
-        if (MAX_NATIVE_FIXED_ARRAY_LENGTH < extent) {
-          return -1;
-        }
-
-        form = 0 - extent;
+        form = 1;
       } else {
-        if (value < 0) {
-          form = PENDING_FIELD + token;
-          value = type.nameEndToken;
+        if (type.compound) {
+          // Only scalar elements can enter a field by way of a fixed array.
+          // A slice would let a loan escape its defining frame.
+          if (value < 0) {
+            return -1;
+          }
+
+          if (name != token + 4) {
+            return -1;
+          }
+
+          if (
+            punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_SQUARE) == false
+          ) {
+            return -1;
+          }
+
+          long extent = parsedSignedNumber(source, starts, lengths, token + 2);
+          if (MAX_NATIVE_FIXED_ARRAY_LENGTH < extent) {
+            return -1;
+          }
+
+          form = 0 - extent;
+        } else {
+          if (value < 0) {
+            form = PENDING_FIELD + token;
+            value = type.nameEndToken;
+          }
         }
       }
 
@@ -167,6 +309,7 @@ classical class SourceAggregateProducts {
     borrow mut words lengths,
     SourceMemberFront front,
     SourceAggregateProductPlan before,
+    borrow mut words aggregates,
     borrow mut words cases,
     borrow mut words members
   ) {
@@ -200,6 +343,7 @@ classical class SourceAggregateProducts {
           before.aggregateCount,
           row,
           first,
+          aggregates,
           members
         );
         if (member < 0) {
@@ -286,6 +430,7 @@ classical class SourceAggregateProducts {
         row,
         -1,
         before.memberCount,
+        aggregates,
         members
       );
       if (next < 0) {
@@ -294,7 +439,17 @@ classical class SourceAggregateProducts {
 
       after = new SourceAggregateProductPlan(row + 1, before.caseCount, next, true);
     } else {
-      after = arms(source, kinds, starts, lengths, front, before, cases, members);
+      after = arms(
+        source,
+        kinds,
+        starts,
+        lengths,
+        front,
+        before,
+        aggregates,
+        cases,
+        members
+      );
       if (after.valid == false) {
         return after;
       }
@@ -334,7 +489,8 @@ classical class SourceAggregateProducts {
     borrow mut words lengths,
     borrow mut words aggregates,
     borrow mut words cases,
-    borrow mut words members
+    borrow mut words members,
+    boolean includeSlots
   ) {
     SourceAggregateProductPlan plan = new SourceAggregateProductPlan(0, 0, 0, true);
     if (count < 1) {
@@ -375,6 +531,21 @@ classical class SourceAggregateProducts {
       );
       if (front.valid == false) {
         return rejected(plan);
+      }
+
+      if (includeSlots) {
+        plan = memberSlots(
+          source,
+          kinds,
+          starts,
+          lengths,
+          cursor,
+          front.nextToken,
+          plan,
+          aggregates,
+          cases,
+          members
+        );
       }
 
       if (sourceNominalMember(front.kind)) {
@@ -498,7 +669,8 @@ classical class SourceAggregateProducts {
       lengths,
       aggregates,
       cases,
-      members
+      members,
+      false
     );
     if (named.valid == false) {
       return named;
