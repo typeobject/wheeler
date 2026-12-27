@@ -158,7 +158,7 @@ followed by a UTF-8 source selects the scalar profile. A length from 1 through
 16,777,216 gives the package archive size in bytes. Append that archive and
 its canonical bootstrap module manifest in that order.
 
-Use `0xfffffffe` to compile a closed set of classical sources in source order.
+Use `0xfffffffe` to compile a closed set of sources in source order.
 Append the file count and the zero-based root index as one byte each. Write
 one unsigned 32-bit little-endian byte length per file, then the original file
 bytes in that order. The frame must end with the last file. It accepts one to
@@ -168,6 +168,19 @@ A single class can omit the module header. Its functions and nominal types
 keep their bare names. With multiple files, each file must name a distinct
 module. The compiler reads imports from the files, rejects cycles and unused
 modules, and emits dependencies before their callers.
+
+A `quantum` or `hybrid` class must occupy the whole input without a module
+header. Declare at least one register. The compiler assigns register and
+circuit IDs in declaration order. A unitary method may call another unitary
+method on the same register. Each method must use the register directly.
+The compiler rejects recursion and expands each call at its use. A coherent
+lift keeps its function ID. `Phase` and `CPhase` take finite literals. The
+compiler rounds each angle once to binary64, including signed zero.
+
+The workflow runs the entry statements. For example, `prepare(q, 0)` sets
+the basis, `turn()` applies a circuit and `result = measure(q)` writes the
+measurement to class state. A reverse block visits its calls in reverse
+order. The classical entry contains only `HALT`.
 
 Use `0xfffffffd` with the same lengths and source bytes to link a library.
 Every file must name a module. No module may declare an entry. The root may
@@ -499,7 +512,7 @@ metadata handoff, not complete nominal source compilation.
 
 Source keywords, Boolean literals, primitive types, intrinsics, and native test
 metadata now use exact word codes instead of token hashes. The fixed vocabulary
-contains 85 spellings and does not limit identifier length. The longest intrinsic,
+contains 92 spellings and does not limit identifier length. The longest intrinsic,
 `setOutputLength`, takes a mutable bytes loan and a signed length. A compiled
 entry can read a byte view, write bytes and publish the used part of the output.
 

@@ -256,6 +256,12 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   closing brace. Nested `continue` and `break` statements reach the nearest
   loop's update or exit. `BootstrapControl.w` and nested loops match stage 0.
   Tests check packed jumps, a single limit evaluation, exhaustion and replay.
+- [x] A single quantum or hybrid class uses the same typed source frame.
+  The compiler indexes all register and circuit names before binding calls.
+  It expands same-register unitary calls, rejects recursion and keeps coherent
+  lifts as operations. The workflow owns the entry effects. The classical
+  entry contains one halt. Phase tests cover ties, subnormal values, signed
+  zero and overflow against the stage-0 wire bytes.
 - [x] Typed source frames preserve `coherent rev` through entry selection,
   inverse claims, call binding and descriptor emission. The verifier checks
   both streams for coherent operations and call targets without a theorem.

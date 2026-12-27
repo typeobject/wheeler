@@ -143,6 +143,20 @@ classical class KeywordTokens {
   public const long TOKEN_ROTATE_RIGHT_32 = 3360224995018391456;
   /// Names the source-word code for `enum`.
   public const long TOKEN_ENUM = 3118337;
+  /// Names the source-word code for `quantum`.
+  public const long TOKEN_QUANTUM = 103730500379;
+  /// Names the source-word code for `hybrid`.
+  public const long TOKEN_HYBRID = 3092210172;
+  /// Names the source-word code for `prepare`.
+  public const long TOKEN_PREPARE = 102760844551;
+  /// Names the source-word code for `measure`.
+  public const long TOKEN_MEASURE = 99722569054;
+  /// Names the source-word code for `reset`.
+  public const long TOKEN_RESET = 108404047;
+  /// Names the source-word code for `apply`.
+  public const long TOKEN_APPLY = 93029230;
+  /// Names the source-word code for `applyIf`.
+  public const long TOKEN_APPLY_IF = 89401092395;
   /// Names the source-word code for `qreg`.
   public const long TOKEN_QREG = 3479171;
   /// Names the source-word code for `static`.

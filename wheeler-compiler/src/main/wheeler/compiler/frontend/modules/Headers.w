@@ -196,7 +196,25 @@ classical class ModuleHeaders {
     }
   }
 
-  /// Returns the first class token after a valid bounded source header.
+  /// Map a class prefix to its manifest kind. Only a bare source can
+  /// declare a workflow. Module links still require classical classes.
+  public long classDomain(long word) {
+    if (word == TOKEN_CLASSICAL) {
+      return 0;
+    }
+
+    if (word == TOKEN_QUANTUM) {
+      return 1;
+    }
+
+    if (word == TOKEN_HYBRID) {
+      return 2;
+    }
+
+    return -1;
+  }
+
+  /// Returns the first class token after a valid source header.
   public long moduleBodyStart(
     borrow utf8 source,
     borrow mut words tokenKinds,
@@ -211,11 +229,12 @@ classical class ModuleHeaders {
       return -1;
     }
 
-    if (sourceTokenCode(source, tokenStarts, tokenLengths, 0) == TOKEN_CLASSICAL) {
+    long first = sourceTokenCode(source, tokenStarts, tokenLengths, 0);
+    if (-1 < classDomain(first)) {
       return 0;
     }
 
-    if (sourceTokenCode(source, tokenStarts, tokenLengths, 0) == TOKEN_MODULE) {} else {
+    if (first != TOKEN_MODULE) {
       return -1;
     }
 

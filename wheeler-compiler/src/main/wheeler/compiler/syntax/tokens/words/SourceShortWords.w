@@ -137,6 +137,10 @@ classical class SourceShortWords {
       return 0;
     }
 
+    if (head == 60634707577) {
+      return TOKEN_APPLY;
+    }
+
     if (head == 7762054052212) {
       return TOKEN_ASSERT;
     }
@@ -175,6 +179,10 @@ classical class SourceShortWords {
 
     if (head == 61945362917) {
       return TOKEN_FALSE;
+    }
+
+    if (head == 8004147393764) {
+      return TOKEN_HYBRID;
     }
 
     if (head == 8035315218804) {
@@ -219,6 +227,10 @@ classical class SourceShortWords {
 
     if (head == 8342386407406) {
       return TOKEN_REGION;
+    }
+
+    if (head == 65175089908) {
+      return TOKEN_RESET;
     }
 
     if (head == 8342413867374) {
@@ -271,6 +283,10 @@ classical class SourceShortWords {
       return TOKEN_ALLOCATE;
     }
 
+    if (head == 993439048951014) {
+      return TOKEN_APPLY_IF;
+    }
+
     if (head == 997802466963694) {
       return TOKEN_BOOLEAN;
     }
@@ -303,8 +319,20 @@ classical class SourceShortWords {
       return TOKEN_LONGMAP;
     }
 
+    if (head == 1045833638050149) {
+      return TOKEN_MEASURE;
+    }
+
+    if (head == 1059475521304933) {
+      return TOKEN_PREPARE;
+    }
+
     if (head == 1059476607629925) {
       return TOKEN_PRIVATE;
+    }
+
+    if (head == 1063975569406701) {
+      return TOKEN_QUANTUM;
     }
 
     if (head == 1067829478341093) {

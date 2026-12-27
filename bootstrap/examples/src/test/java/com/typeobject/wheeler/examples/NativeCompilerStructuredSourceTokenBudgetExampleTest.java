@@ -30,6 +30,16 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void lowersWorkflowAndCircuitProductsWithinTheScannerAndFrameLimits() throws Exception {
+    String source = "compiler/closure/linking/quantum/";
+    checkFrames(source + "QuantumMembers.w",
+        source + "CircuitOperations.w",
+        source + "GateAngles.w",
+        source + "SourceWorkflow.w",
+        source + "QuantumProducts.w");
+  }
+
+  @Test
   void keepsTheStructuredCompilerWithinTheScannerAndFrameLimits() throws Exception {
     String source = "compiler/closure/products/source/";
     checkFrames(source + "StructuredSourceModuleCompiler.w",

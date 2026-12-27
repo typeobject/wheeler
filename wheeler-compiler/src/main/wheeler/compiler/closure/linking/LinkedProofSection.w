@@ -4,6 +4,7 @@ module wheeler.compiler.closure.linked_proof_section;
 
 import wheeler.compiler.closure.classical_proof_products;
 import wheeler.compiler.encoding;
+import wheeler.compiler.proof_rules;
 
 classical class LinkedProofSection {
   private const long MAX_FUNCTIONS = 4096;
@@ -35,6 +36,7 @@ classical class LinkedProofSection {
   public long emitLinkedProofSection(
     long proofCount,
     long functionCount,
+    long circuitCount,
     long closureStringCount,
     borrow mut words proofRows,
     borrow mut words finalStringRows,
@@ -45,6 +47,8 @@ classical class LinkedProofSection {
     assert(proofCount < MAX_CLASSICAL_PROOFS + 1);
     assert(0 < functionCount);
     assert(functionCount < MAX_FUNCTIONS + 1);
+    assert(-1 < circuitCount);
+    assert(circuitCount < MAX_FUNCTIONS + 1);
     assert(0 < closureStringCount);
     assert(closureStringCount < MAX_STRINGS + 1);
     assert(bufferLength(proofRows) == CLASSICAL_PROOF_ROWS);
@@ -63,15 +67,25 @@ classical class LinkedProofSection {
       assert(sourceName < closureStringCount);
       assert(-1 < finalStringRows[sourceName]);
       assert(finalStringRows[sourceName] < closureStringCount);
-      assert(
-        classicalProofArgumentValid(
-          rule,
-          proofRows[PROOF_ARGUMENT_LOW_ROW + proof],
-          proofRows[PROOF_ARGUMENT_HIGH_ROW + proof]
-        )
-      );
+      long low = proofRows[PROOF_ARGUMENT_LOW_ROW + proof];
+      long high = proofRows[PROOF_ARGUMENT_HIGH_ROW + proof];
       assert(-1 < subject);
-      assert(subject < functionCount);
+      if (rule == PROOF_CIRCUIT_EQUIVALENCE) {
+        assert(subject < circuitCount);
+        assert(high == 0);
+        assert(-1 < low);
+        assert(low < circuitCount);
+      } else {
+        if (rule == PROOF_GENERATED_ADJOINT) {
+          assert(subject < circuitCount);
+          assert(low == 4294967295);
+          assert(high == 4294967295);
+        } else {
+          assert(subject < functionCount);
+          assert(classicalProofArgumentValid(rule, low, high));
+        }
+      }
+
       proof += 1;
     }
 

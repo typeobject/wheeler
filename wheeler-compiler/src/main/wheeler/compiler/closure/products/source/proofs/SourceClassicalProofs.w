@@ -432,6 +432,26 @@ classical class SourceClassicalProofs {
     return true;
   }
 
+  // A workflow numbers function claims first. The circuit pass binds
+  // adjoints and equivalence after all circuit IDs are known.
+  private boolean circuitMember(
+    SourceMemberFront front,
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    if (front.kind == TOKEN_THEOREM) {
+      long rule = sourceTokenCode(source, starts, lengths, front.nameToken + 2);
+      if (rule == TOKEN_ADJOINT) {
+        return true;
+      }
+
+      return rule == TOKEN_EQUIVALENT;
+    }
+
+    return circuitMethod(front.effects);
+  }
+
   private SourceClassicalProofPlan bindMembers(
     borrow utf8 source,
     long count,
@@ -450,6 +470,7 @@ classical class SourceClassicalProofs {
     borrow mut words staged,
     borrow mut bytes names
   ) {
+    boolean workflow = 0 < classDomain(sourceTokenCode(source, starts, lengths, 0));
     long matched = 0;
     long row = 0;
     long used = 0;
@@ -476,6 +497,13 @@ classical class SourceClassicalProofs {
       );
       if (front.valid == false) {
         return rejected();
+      }
+
+      if (workflow) {
+        if (circuitMember(front, source, starts, lengths)) {
+          cursor = front.nextToken;
+          continue;
+        }
       }
 
       long name = front.nameToken;

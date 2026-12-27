@@ -28,7 +28,7 @@ approve a compiler fixed point.
 
 ## Change
 
-`KeywordTokens.w` owns 83 shared keyword, type, intrinsic, and test-metadata
+`KeywordTokens.w` owns 90 shared keyword, type, intrinsic, and test-metadata
 codes. `BooleanTokens.w` keeps the two Boolean literal codes and their predicate.
 Each code has one owner. Existing values remain opaque identities, not evidence
 that arbitrary text is a keyword. The inventory includes `enum` for
@@ -37,9 +37,9 @@ Private copies and primitive-type magic numbers
 disappear. Keeping Boolean codes with their predicate preserves the native
 compiler suite's existing dependency graph. Shared member fronts add visibility,
 method-kind, presence-type, reserved-value, register, and circuit-proof words.
-The vocabulary has 85 spellings, including `checkpoint`, `commit`, `for`,
-`setOutputLength` and the two
-Boolean literals.
+The vocabulary has 92 spellings, including both Boolean literals. The workflow
+pass uses `quantum`, `hybrid`, `prepare`, `measure`, `reset`, `apply` and
+`applyIf`. Only gate names ignore ASCII case.
 
 The declaration pass rejects unindexed fields before the next member's
 parameters or body instead of silently ending its constant prefix. It consumes

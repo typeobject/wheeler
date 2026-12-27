@@ -11,11 +11,27 @@ import wheeler.compiler.closure.linked_manifest_section;
 import wheeler.compiler.closure.linked_proof_section;
 import wheeler.compiler.closure.linked_string_section;
 import wheeler.compiler.compiler_program_limits;
+import wheeler.compiler.encoding;
 import wheeler.compiler.verifier;
+import wheeler.core.encoding.binary;
 
 classical class CanonicalProductEmitter {
   /// Reports the unaligned section archive extent and canonical section count.
   public record CanonicalProductSections(long length, long sectionCount) {}
+
+  /// The root stages both sections after its last classical instruction.
+  /// Register and circuit names occupy the final two string windows.
+  public record QuantumWindow(
+    long registers,
+    long circuits,
+    long workflowBytes,
+    long quantumBytes
+  ) {}
+
+  /// Classical programs leave both optional section windows empty.
+  public QuantumWindow noWorkflow() {
+    return new QuantumWindow(0, 0, 0, 0);
+  }
 
   // All sections except proofs use consecutive type IDs. Keep their
   // unaligned archive coordinates separate from the final file layout.
@@ -28,6 +44,7 @@ classical class CanonicalProductEmitter {
     long variants,
     long functions,
     long code,
+    QuantumWindow workflow,
     long proofs
   ) {
     set(lengths, 0, 24);
@@ -38,20 +55,26 @@ classical class CanonicalProductEmitter {
     set(lengths, 5, code);
 
     long count = 6;
+    if (0 < workflow.registers) {
+      set(lengths, count, workflow.workflowBytes);
+      set(lengths, count + 1, workflow.quantumBytes);
+      count += 2;
+    }
+
+    long consecutive = count;
     if (0 < proofs) {
-      set(lengths, 6, proofs);
-      count = 7;
+      set(lengths, count, proofs);
+      set(types, count, 10);
+      count += 1;
     }
 
     long index = 0;
     long cursor = 0;
-    while (index < count) limit 7 {
-      long kind = index + 1;
-      if (index == 6) {
-        kind = 10;
+    while (index < count) limit 9 {
+      if (index < consecutive) {
+        set(types, index, index + 1);
       }
 
-      set(types, index, kind);
       set(starts, index, cursor);
       cursor += lengths[index];
       index += 1;
@@ -158,6 +181,7 @@ classical class CanonicalProductEmitter {
     long count,
     long rootBase,
     long rootName,
+    QuantumWindow workflow,
     long globalCount,
     borrow mut words globals,
     long aggregateCount,
@@ -173,6 +197,8 @@ classical class CanonicalProductEmitter {
     borrow mut words functionIds,
     borrow mut bytes output
   ) {
+    // Leave the manifest prefix free until the name ranks are final.
+    assert(23 < bufferLength(output));
     assert(0 < count);
     assert(count < 16385);
     assert(-1 < globalCount);
@@ -184,6 +210,13 @@ classical class CanonicalProductEmitter {
 
     region arena = new region(/* bytes= */ 131072, /* allocations= */ 1);
     words selected = allocate(arena, count);
+    long row = count - workflow.registers - workflow.circuits;
+    assert(-1 < row);
+    while (row < count) limit 16384 {
+      set(selected, row, 1);
+      row += 1;
+    }
+
     markLocal(selected, rootBase, rootName);
     markNames(selected, globals, 0, globalCount);
     markNames(selected, functionNames, 0, functionCount);
@@ -213,6 +246,87 @@ classical class CanonicalProductEmitter {
 
     resolveLinkedFunctionNameIds(functionCount, count, functionNames, finalRows, functionIds);
     return extent;
+  }
+
+  // Only register and circuit headers carry string references. The source
+  // pass has already resolved all operands to declaration ordinals.
+  private void bindQuantumNames(
+    QuantumWindow workflow,
+    borrow mut bytes archive,
+    long start,
+    long count,
+    borrow mut words finalRows
+  ) {
+    long name = count - workflow.registers - workflow.circuits;
+    long end = start + workflow.quantumBytes;
+    long cursor = start + 4;
+    long row = 0;
+    while (row < workflow.registers) limit 16384 {
+      assert(cursor + 11 < end);
+      assert(writeUnsignedLittleEndian(archive, cursor + 4, finalRows[name], 4) == cursor + 8);
+      name += 1;
+      cursor += 12;
+      row += 1;
+    }
+
+    cursor += 4;
+    row = 0;
+    while (row < workflow.circuits) limit MAX_CLOSURE_FUNCTIONS {
+      assert(cursor + 15 < end);
+      assert(writeUnsignedLittleEndian(archive, cursor + 4, finalRows[name], 4) == cursor + 8);
+      name += 1;
+      long operations = readUnsigned(archive, cursor + 12, 4);
+      cursor += 16;
+      while (0 < operations) limit MAX_CLOSURE_INSTRUCTIONS {
+        assert(cursor + 7 < end);
+        cursor += 8 + readUnsigned(archive, cursor + 4, 4) * 8;
+        operations -= 1;
+      }
+
+      row += 1;
+    }
+
+    assert(cursor == end);
+  }
+
+  private void requirePayload(long kind, long capacity, long length, QuantumWindow workflow) {
+    assert(-1 < length);
+    assert(length < MAX_LINKED_CODE_BYTES + 1);
+    assert(length < capacity + 1);
+    assert(-1 < kind);
+    assert(kind < 3);
+    if (kind == 0) {
+      assert(workflow == noWorkflow());
+    } else {
+      assert(0 < workflow.registers);
+      assert(workflow.registers < 16385);
+      assert(-1 < workflow.circuits);
+      assert(workflow.circuits < MAX_CLOSURE_FUNCTIONS + 1);
+      assert(35 < workflow.workflowBytes);
+      assert(7 < workflow.quantumBytes);
+      long space = capacity - length;
+      assert(workflow.workflowBytes < space + 1);
+      assert(workflow.quantumBytes < space - workflow.workflowBytes + 1);
+    }
+  }
+
+  private long emitPayload(
+    borrow byteview code,
+    long length,
+    QuantumWindow workflow,
+    long count,
+    borrow mut words finalRows,
+    borrow mut bytes archive,
+    long cursor
+  ) {
+    long payload = length + workflow.workflowBytes + workflow.quantumBytes;
+    copyCode(code, payload, archive, cursor);
+    long end = cursor + payload;
+    if (0 < workflow.registers) {
+      bindQuantumNames(workflow, archive, end - workflow.quantumBytes, count, finalRows);
+    }
+
+    return end;
   }
 
   /// Writes final sections into a private archive. The caller can release
@@ -247,6 +361,7 @@ classical class CanonicalProductEmitter {
     borrow byteview linkedTypes,
     borrow byteview linkedCode,
     long linkedCodeBytes,
+    QuantumWindow workflow,
     long proofCount,
     borrow mut words proofRows,
     borrow mut words sectionTypes,
@@ -254,10 +369,7 @@ classical class CanonicalProductEmitter {
     borrow mut words sectionLengths,
     borrow mut bytes sectionArchive
   ) {
-    assert(-1 < linkedCodeBytes);
-    assert(linkedCodeBytes < MAX_LINKED_CODE_BYTES + 1);
-    assert(linkedCodeBytes < bufferLength(linkedCode) + 1);
-    assert(23 < bufferLength(sectionArchive));
+    requirePayload(rootManifest.kind, bufferLength(linkedCode), linkedCodeBytes, workflow);
 
     long stringBytes = emitNames(
       stringArchive,
@@ -268,6 +380,7 @@ classical class CanonicalProductEmitter {
       closureStringCount,
       rootStringBase,
       rootManifest.nameString,
+      workflow,
       globalCount,
       globalRows,
       aggregateCount,
@@ -342,14 +455,22 @@ classical class CanonicalProductEmitter {
     );
     cursor += functionBytes;
 
-    copyCode(linkedCode, linkedCodeBytes, sectionArchive, cursor);
-    cursor += linkedCodeBytes;
+    cursor = emitPayload(
+      linkedCode,
+      linkedCodeBytes,
+      workflow,
+      closureStringCount,
+      finalStringRows,
+      sectionArchive,
+      cursor
+    );
 
     long proofBytes = 0;
     if (0 < proofCount) {
       proofBytes = emitLinkedProofSection(
         proofCount,
         functionCount,
+        workflow.circuits,
         closureStringCount,
         proofRows,
         finalStringRows,
@@ -367,6 +488,7 @@ classical class CanonicalProductEmitter {
       variantBytes,
       functionBytes,
       linkedCodeBytes,
+      workflow,
       proofBytes
     );
   }
