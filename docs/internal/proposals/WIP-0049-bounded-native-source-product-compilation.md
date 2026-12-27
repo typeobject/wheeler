@@ -209,6 +209,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   before it can carry into another operand. Final scalar calls require a
   closing parenthesis after zero through seven names. Tests check all eight
   arities, missing delimiters, slot 255 and the first slot outside the frame.
+- [x] `LocalStatements.w` selects a typed opcode before `Operands.w` reads
+  a call argument. The argument type determines which class constant to
+  read. A Boolean helper can take the minimum signed value. Tests compare
+  its artifact with stage 0 and reject a Boolean in the same position.
 - [x] The scalar statement widths, instruction writers and type writers fit
   256 locals per function. The writers check the opcode form, index signs and
   output space before writing the header. Tests cover a full output window,
