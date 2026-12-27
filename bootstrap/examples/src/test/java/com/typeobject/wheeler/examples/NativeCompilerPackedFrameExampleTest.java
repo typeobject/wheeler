@@ -95,6 +95,19 @@ final class NativeCompilerPackedFrameExampleTest {
   }
 
   @Test
+  void keepsNamedReversibleResultsOutOfTheLocalWindow() throws Exception {
+    check(executableRoot("", """
+        private rev long difference(long a, long b) {
+          long next = a + 1;
+          long result = a - b;
+          return result;
+        }
+        theorem Undo proves inverse(difference);
+        entry void main() { outcome = difference(43, 1); }
+        """));
+  }
+
+  @Test
   void checksTheOriginalProofSubjectBeforeRemovingReads() throws Exception {
     String members = """
         private long read(long value) { return value; }

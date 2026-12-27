@@ -121,6 +121,46 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void checksEveryReversibleBindingAndFillsOnlyTheReturnedSlot() throws Exception {
+    var compiler = serializedCompiler();
+    String source = Files.readString(Path.of("src/main/wheeler/classical/control/ReversibleResult.w"));
+    String choices = source.replace("long result = left + right;", """
+        long result2 = left - right;
+        long result = (left + right);
+        long other = left + 8;
+        """);
+    String grouped = choices.replace("left + right", "(left) + ((right))")
+        .replace("return result;", "return ((result));");
+    String unused = choices.replace("left - right", "left + 9223372036854775807");
+    for (String program : List.of(source, choices, grouped, unused,
+        choices.replace("return result;", "return other;"))) {
+      byte[] input = BootstrapCompilerInput.sources(List.of(program.getBytes(UTF_8)), 0);
+      var artifact = compare(compiler, new WheelerCompiler().compile(program), input);
+      var machine = new VirtualMachine(artifact);
+      var initial = machine.snapshot();
+      machine.run();
+      assertEquals(42, machine.global("observed"));
+      var finish = machine.snapshot();
+      while (machine.historySize() > 0) {
+        machine.rewindOne();
+      }
+
+      assertEquals(initial, machine.snapshot());
+      machine.run();
+      assertEquals(finish, machine.snapshot());
+    }
+
+    for (String bad : List.of(choices.replace("left - right", "left - observed"),
+        choices.replace("left + 8", "result + 8"), choices.replace("left + 8", "left"),
+        choices.replace("long other", "boolean other"), choices.replace("long other", "long nil"),
+        choices.replace("return result;", "return left;"), choices.replace("return result;", "return missing;"),
+        choices.replace("left + right", "left + right + 1"), choices.replace("left + 8", "left < 8"))) {
+      assertThrows(CompilerException.class, () -> new WheelerCompiler().compile(bad));
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 4096);
+    }
+  }
+
+  @Test
   void evaluatesForLimitsOnceAndRunsTheUpdateAfterContinue() throws Exception {
     var compiler = serializedCompiler();
     String control = Files.readString(Path.of("src/main/wheeler/classical/control/BootstrapControl.w"));

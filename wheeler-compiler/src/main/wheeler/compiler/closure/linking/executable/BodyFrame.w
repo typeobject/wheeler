@@ -14,6 +14,7 @@ import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.module_linker;
 import wheeler.compiler.opcodes;
+import wheeler.compiler.source_member_names;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.storage_opcodes;
 import wheeler.compiler.tokens;
@@ -398,10 +399,81 @@ classical class BodyFrame {
     long type
   ) {
     assert(bodyIdentifier(frame[SYMBOL + token]));
+    assert(sourceValueWordValid(frame[SYMBOL + token]));
     assert(bodyLocal(frame, archive, token) == -1);
     long local = bodyTemporary(frame, type);
     set(frame, LOCAL_NAME + local, token);
     return local;
+  }
+
+  /// Parentheses around a complete relation or operand add no instructions.
+  /// Each skipped opening parenthesis also removes one token from the end.
+  public long resultGrouping(borrow mut words frame, long first, long end) {
+    long start = first;
+    while (start < end) limit MAX_COMPILER_TOKENS {
+      if (frame[SYMBOL + start] != PUNCTUATION_OPEN_PAREN) {
+        break;
+      }
+
+      if (frame[MATE + start] != end - 1) {
+        break;
+      }
+
+      start += 1;
+      end -= 1;
+    }
+
+    assert(start < end);
+    return start - first;
+  }
+
+  /// A named reversible result selects a relation, never a frame local.
+  /// Find the last statement first so the forward walk can check each
+  /// binding against the original parameter frame and emit just one fill.
+  public long returnedBinding(
+    borrow mut words frame,
+    borrow mut words table,
+    borrow byteview archive,
+    long first,
+    long end
+  ) {
+    long start = end - 1;
+    while (first < start) limit MAX_COMPILER_TOKENS {
+      if (frame[SYMBOL + start - 1] == PUNCTUATION_SEMICOLON) {
+        break;
+      }
+
+      start -= 1;
+    }
+
+    assert(frame[SYMBOL + start] == TOKEN_RETURN);
+    long depth = resultGrouping(frame, start + 1, end - 1);
+    long name = start + 1 + depth;
+    assert(name + 1 == end - 1 - depth);
+    assert(bodyIdentifier(frame[SYMBOL + name]));
+    assert(bodyLookup(frame, table, BODY_CONSTANT, name, archive, archive) == -1);
+    return name;
+  }
+
+  /// Match both the length and every byte. A common prefix does not
+  /// identify the expression whose operands the inverse must preserve.
+  public boolean selectsBinding(
+    borrow mut words frame,
+    borrow byteview archive,
+    long name,
+    long result
+  ) {
+    assert(bodyIdentifier(frame[SYMBOL + name]));
+    assert(sourceValueWordValid(frame[SYMBOL + name]));
+    assert(frame[SYMBOL + name + 1] == PUNCTUATION_ASSIGN);
+    return compareSourceStringRanges(
+      archive,
+      frame[POSITION + name],
+      frame[TOKEN_SIZE + name],
+      archive,
+      frame[POSITION + result],
+      frame[TOKEN_SIZE + result]
+    ) == 0;
   }
 
   /// Ordinary stores and loop updates both evaluate the right side before
