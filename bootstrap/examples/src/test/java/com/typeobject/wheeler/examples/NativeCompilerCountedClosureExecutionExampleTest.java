@@ -2,6 +2,7 @@ package com.typeobject.wheeler.examples;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.typeobject.wheeler.compiler.SourceModuleInspection;
@@ -11,11 +12,13 @@ import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.core.vm.VmTrap;
+import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
 import com.typeobject.wheeler.packageformat.BootstrapModuleManifest;
 import com.typeobject.wheeler.packageformat.PackageArchive;
 import com.typeobject.wheeler.packageformat.PackageManifestParser;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -26,6 +29,20 @@ import org.junit.jupiter.api.Test;
 
 /** Differential evidence for counted package-closure execution. */
 final class NativeCompilerCountedClosureExecutionExampleTest {
+  @Test
+  void keepsSevenFrameExecutionOutOfTheCompilerAndItsLibrary() throws Exception {
+    var tool = CompilerSources.sortedModuleNames();
+    var library = CompilerSources.sortedModuleNames("library");
+    var fixtures = CompilerSources.graphFiles();
+    assertFalse(fixtures.isEmpty());
+
+    for (var path : fixtures) {
+      String fixture = SourceModuleInspection.inspect(Files.readAllBytes(path)).name();
+      assertFalse(tool.contains(fixture), fixture);
+      assertFalse(library.contains(fixture), fixture);
+    }
+  }
+
   @Test
   void reproducesASevenImportArtifactFromCountedArchiveColumns() throws Exception {
     assertCountedFixture(directFixture(), 58);
@@ -111,6 +128,18 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
     byte[] expected = new BytecodeWriter().write(expectedProgram);
     assertArrayEquals(expected, writer.hostOutput());
     assertEquals(1, writer.global("published"));
+
+    // Feed the same files to the shipped entry in the opposite order.
+    // The fixture and compiler must agree on both library and tool roots.
+    var windows = fixture.sources().values().stream().map(s -> s.getBytes(StandardCharsets.UTF_8))
+        .toList().reversed();
+    byte[] frame = outcome < 0 ? BootstrapCompilerInput.library(windows, 0)
+        : BootstrapCompilerInput.sources(windows, 0);
+    var machine = VirtualMachine.withBinaryInput(
+        NativeCompilerBinaryInputExampleTest.serializedCompiler(), frame, expected.length);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertArrayEquals(expected, machine.hostOutput());
+
     if (-1 < outcome) {
       VirtualMachine artifact = new VirtualMachine(
           new BytecodeReader().read(writer.hostOutput()));
@@ -305,7 +334,7 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
     return new Fixture(archive, manifest, sources);
   }
 
-  private static Program program() throws Exception {
+  static Program program() throws Exception {
     return program("");
   }
 
@@ -314,97 +343,18 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
     CoreSources.addBinaryClosure(sources);
     sources.put("Sha256.w", CoreSources.read("crypto/Sha256.w"));
     sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.closure.compiler_inputs"));
-    sources.putAll(CompilerSources.moduleClosure(
-        "wheeler.compiler.closure.small_executor"));
-    sources.put("CountedClosureExecutionExample.w", """
-        module example.counted_closure_execution;
+    sources.putAll(CompilerSources.graphClosure("wheeler.compiler.closure.small_executor"));
 
-        import wheeler.compiler.closure.compiler_inputs;
-        import wheeler.compiler.closure.plan;
-        import wheeler.compiler.closure.small_executor;
-        import wheeler.compiler.graphs.executor;
+    String path = "NativeCountedClosure.w";
+    String source = Files.readString(CompilerSources.FIXTURES.resolve(path));
+    if (!mutation.isEmpty()) {
+      String call = "GraphPlanExecution execution =";
+      source = source.replace(call, mutation + "\n" + call);
+    }
 
-        classical class CountedClosureExecutionExample {
-          private const long MAX_IMPORTS = 3072;
-          private const long MAX_MODULES = 512;
-
-          state long published = 0;
-          state long order = 0;
-
-          entry void main(borrow byteview source, borrow mut bytes output) {
-            CompilerInputFrame frame = compilerInputFrame(source);
-            region inputArena = new region(/* bytes= */ 17039360, /* allocations= */ 2);
-            bytes archive = allocateBytes(inputArena, frame.archiveLength);
-            bytes manifest = allocateBytes(inputArena, frame.manifestLength);
-            copyCompilerInputs(source, archive, manifest);
-
-            region columns = new region(/* bytes= */ 77824, /* allocations= */ 9);
-            words identityStarts = allocate(columns, MAX_MODULES);
-            words edgeTargets = allocate(columns, MAX_IMPORTS);
-            words executable = allocate(columns, MAX_MODULES);
-            words archiveSourceStarts = allocate(columns, MAX_MODULES);
-            words archiveSourceLengths = allocate(columns, MAX_MODULES);
-            words firstImports = allocate(columns, MAX_MODULES);
-            words directImportCounts = allocate(columns, MAX_MODULES);
-            words importRanks = allocate(columns, MAX_IMPORTS);
-            words leafFirstOrder = allocate(columns, MAX_MODULES);
-
-            CompilerInputResult indexed = openCompilerInputs(
-              archive, manifest, identityStarts, edgeTargets, archiveSourceStarts,
-              archiveSourceLengths, firstImports, directImportCounts, importRanks,
-              leafFirstOrder, executable
-            );
-            match (indexed) {
-              case CompilerInputResult.Value(CompilerInputPlan input) {
-                CountedClosurePlan plan = input.closure;
-                assert(plan.moduleCount == 8);
-                long index = 0;
-                while (index < plan.moduleCount) limit 8 {
-                  order = order * 10 + leafFirstOrder[index];
-                  index += 1;
-                }
-
-                MUTATION
-                GraphPlanExecution execution = executeSmallCountedClosure(
-                  archive,
-                  manifest,
-                  plan,
-                  firstImports,
-                  directImportCounts,
-                  edgeTargets,
-                  importRanks,
-                  archiveSourceStarts,
-                  archiveSourceLengths,
-                  output
-                );
-                assert(0 < execution.length);
-                setOutputLength(output, execution.length);
-                published = 1;
-              }
-              case CompilerInputResult.Error(long offset) {
-                assert(offset < 0);
-              }
-            }
-
-            drop(leafFirstOrder);
-            drop(importRanks);
-            drop(directImportCounts);
-            drop(firstImports);
-            drop(archiveSourceLengths);
-            drop(archiveSourceStarts);
-            drop(executable);
-            drop(edgeTargets);
-            drop(identityStarts);
-            drop(columns);
-            drop(manifest);
-            drop(archive);
-            drop(inputArena);
-          }
-        }
-        """.replace("MUTATION", mutation));
+    sources.put(path, source);
     return new WheelerCompiler().compileModuleFiles(
-        sources,
-        "example.counted_closure_execution");
+        sources, "wheeler.conformance.compiler.counted_closure");
   }
 
   private static byte[] framed(byte[] archive, byte[] manifest) {

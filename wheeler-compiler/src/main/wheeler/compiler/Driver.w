@@ -1,4 +1,4 @@
-//! Preserves the bounded compiler API over the lowering core and graph compiler.
+//! Compiles binary inputs, separate source windows and scalar recovery sources.
 
 module wheeler.compiler.driver;
 
@@ -46,18 +46,12 @@ import wheeler.compiler.closure.ownership_product_identities;
 import wheeler.compiler.closure.relocation_identities;
 import wheeler.compiler.closure.scalar_module_identities;
 import wheeler.compiler.closure.schedule;
-import wheeler.compiler.closure.small_executor;
 import wheeler.compiler.closure.source_call_products;
 import wheeler.compiler.compiler_core;
-import wheeler.compiler.compiler_graphs;
 
 classical class CompilerDriver {
   /// Carries the exact bounds of one verified compiler artifact.
   public record Compilation(long length, long codeStart) {}
-
-  private Compilation publicCompilation(GraphCompilation compiled) {
-    return new Compilation(compiled.length, compiled.codeStart);
-  }
 
   /// Compiles a framed source or a counted archive from the binary host input.
   public Compilation compileInput(borrow byteview input, borrow mut bytes output) {
@@ -86,150 +80,9 @@ classical class CompilerDriver {
     return new Compilation(result.length, result.codeStart);
   }
 
-  /// Compiles one bounded bootstrap source into caller-owned artifact storage.
+  /// Compile one scalar recovery source into caller-owned artifact storage.
   public Compilation compileMinimal(borrow utf8 source, borrow mut bytes output) {
     CoreCompilation compiled = compileMinimalCore(source, output);
     return new Compilation(compiled.length, compiled.codeStart);
-  }
-
-  /// Compiles one root with one direct scalar-constant module.
-  public Compilation compileMinimalWithConstantImport(
-    borrow utf8 importedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(compileGraphWithConstantImport(importedSource, rootSource, output));
-  }
-
-  /// Compiles a two-module constant graph and its root.
-  public Compilation compileMinimalWithConstantImports(
-    borrow utf8 firstImportedSource,
-    borrow utf8 secondImportedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(
-      compileGraphWithConstantImports(
-        firstImportedSource,
-        secondImportedSource,
-        rootSource,
-        output
-      )
-    );
-  }
-
-  /// Compiles a three-module constant graph and its root.
-  public Compilation compileMinimalWithThreeConstantImports(
-    borrow utf8 firstImportedSource,
-    borrow utf8 secondImportedSource,
-    borrow utf8 thirdImportedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(
-      compileGraphWithThreeConstantImports(
-        firstImportedSource,
-        secondImportedSource,
-        thirdImportedSource,
-        rootSource,
-        output
-      )
-    );
-  }
-
-  /// Compiles a supported four-module constant graph and its root.
-  public Compilation compileMinimalWithFourConstantImports(
-    borrow utf8 firstImportedSource,
-    borrow utf8 secondImportedSource,
-    borrow utf8 thirdImportedSource,
-    borrow utf8 fourthImportedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(
-      compileGraphWithFourConstantImports(
-        firstImportedSource,
-        secondImportedSource,
-        thirdImportedSource,
-        fourthImportedSource,
-        rootSource,
-        output
-      )
-    );
-  }
-
-  /// Compiles one supported six-module scalar-constant graph and its root.
-  public Compilation compileMinimalWithSixConstantImports(
-    borrow utf8 firstImportedSource,
-    borrow utf8 secondImportedSource,
-    borrow utf8 thirdImportedSource,
-    borrow utf8 fourthImportedSource,
-    borrow utf8 fifthImportedSource,
-    borrow utf8 sixthImportedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(
-      compileGraphWithSixConstantImports(
-        firstImportedSource,
-        secondImportedSource,
-        thirdImportedSource,
-        fourthImportedSource,
-        fifthImportedSource,
-        sixthImportedSource,
-        rootSource,
-        output
-      )
-    );
-  }
-
-  /// Compiles one supported seven-module scalar-constant graph and its root.
-  public Compilation compileMinimalWithSevenConstantImports(
-    borrow utf8 firstImportedSource,
-    borrow utf8 secondImportedSource,
-    borrow utf8 thirdImportedSource,
-    borrow utf8 fourthImportedSource,
-    borrow utf8 fifthImportedSource,
-    borrow utf8 sixthImportedSource,
-    borrow utf8 seventhImportedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(
-      compileGraphWithSevenConstantImports(
-        firstImportedSource,
-        secondImportedSource,
-        thirdImportedSource,
-        fourthImportedSource,
-        fifthImportedSource,
-        sixthImportedSource,
-        seventhImportedSource,
-        rootSource,
-        output
-      )
-    );
-  }
-
-  /// Compiles one supported five-module constant graph and its root.
-  public Compilation compileMinimalWithFiveConstantImports(
-    borrow utf8 firstImportedSource,
-    borrow utf8 secondImportedSource,
-    borrow utf8 thirdImportedSource,
-    borrow utf8 fourthImportedSource,
-    borrow utf8 fifthImportedSource,
-    borrow utf8 rootSource,
-    borrow mut bytes output
-  ) {
-    return publicCompilation(
-      compileGraphWithFiveConstantImports(
-        firstImportedSource,
-        secondImportedSource,
-        thirdImportedSource,
-        fourthImportedSource,
-        fifthImportedSource,
-        rootSource,
-        output
-      )
-    );
   }
 }
