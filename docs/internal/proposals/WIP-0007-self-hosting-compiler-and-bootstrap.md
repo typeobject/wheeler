@@ -273,6 +273,9 @@ close this WIP's whole-compiler acceptance gate.
 - [x] Counted physical source products and identity-based relocations feed a verified
   linked subset. Direct products preserve scalar types, borrowed operations, result
   slots, generated inverses, and proof rows within their admitted forms.
+- [x] The compiler entry accepts up to eight typed sources without a package archive.
+  It derives imports from the headers and preserves bare names for a lone class.
+  The full-size `Records.w` source and an eight-module call chain match stage 0.
 - [x] The compiler package has native source-backed cases with deterministic shard
   selection, fresh execution storage, canonical rows, and report identities.
 - [x] A bounded scalar AOT profile runs verified, capsule-bound WBC on x86-64 Linux.
@@ -293,7 +296,9 @@ close this WIP's whole-compiler acceptance gate.
 
 ## Testing and acceptance
 
-- [ ] Stage 1 and stage 2 `.wbc` artifacts are byte-identical in clean CI.
+- [x] Stage 1 and stage 2 `.wbc` artifacts are byte-identical in clean CI.
+  The [five-stage build](https://github.com/typeobject/wheeler/actions/runs/52093004257/job/161075945656)
+  compared all 4,007,704 bytes from each derivation.
 - [ ] Stage 0, stage 1, and stage 2 produce identical artifacts for every accepted example.
 - [ ] All stages produce the same stable diagnostics for the negative corpus.
 - [x] Canonical CI reproduces the alternate stage 0, builds the complete workspace, and emits the same verified artifact tree under Temurin and Zulu JDK 26 on separate clean workers. The final job compares every output byte before accepting the run, and build identities exclude checkout paths.

@@ -18,6 +18,22 @@ final class BootstrapCompilerInputTest {
           "00".repeat(32), "22".repeat(32), "33".repeat(32), List.of())));
 
   @Test
+  void keepsTheRootOrdinalAndAllSourceLengthsAheadOfThePayloads() {
+    assertArrayEquals(new byte[] {-2, -1, -1, -1, 2, 1, 1, 0, 0, 0, 2, 0, 0, 0, 1, 2, 3},
+        BootstrapCompilerInput.sources(List.of(ONE, new byte[] {2, 3}), 1));
+    var files = java.util.Collections.nCopies(8, new byte[32_768]);
+    assertEquals(6 + 8 * (4 + 32_768), BootstrapCompilerInput.sources(files, 7).length);
+
+    for (int root : new int[] {-1, 8}) {
+      assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.sources(files, root));
+    }
+    for (var bad : List.of(List.<byte[]>of(), java.util.Collections.nCopies(9, ONE),
+        List.of(new byte[0]), List.of(ONE, new byte[32_769]))) {
+      assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.sources(bad, 0));
+    }
+  }
+
+  @Test
   void encodesBothPairsInOrderAndChangesOnlyTheToolSelector() {
     byte[] ordinary = BootstrapCompilerInput.locked(LOCK, ONE, new byte[] {2},
         new byte[] {3}, new byte[] {4}, false);

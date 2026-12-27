@@ -1,0 +1,110 @@
+package com.typeobject.wheeler.examples;
+
+import static com.typeobject.wheeler.examples.NativeCompilerBinaryInputExampleTest.assertRejected;
+import static com.typeobject.wheeler.examples.NativeCompilerBinaryInputExampleTest.serializedCompiler;
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import com.typeobject.wheeler.compiler.WheelerCompiler;
+import com.typeobject.wheeler.core.bytecode.BytecodeReader;
+import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
+import com.typeobject.wheeler.core.bytecode.Program;
+import com.typeobject.wheeler.core.vm.VirtualMachine;
+import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/** Exercise the compiler artifact's typed entry without an archive or a test driver. */
+final class NativeCompilerSourceFrameExampleTest {
+  private static final String MAIN = "classical class Main { entry void main() {} }";
+
+  @Test
+  void preservesBareRecordFunctionAndClassNamesAtTheSourceLimit() throws Exception {
+    var compiler = serializedCompiler();
+    String source = Files.readString(Path.of("src/main/wheeler/classical/data/Records.w"));
+    String full = source + " ".repeat(32_768 - source.getBytes(UTF_8).length);
+    var reference = new WheelerCompiler().compile(full);
+    byte[] input = BootstrapCompilerInput.sources(List.of(full.getBytes(UTF_8)), 0);
+    var program = compare(compiler, reference, input);
+    assertEquals("main", program.function(program.entryFunctionId()).name());
+
+    var machine = new VirtualMachine(program);
+    machine.run();
+    assertEquals(5, machine.global("width"));
+    assertEquals(1, machine.global("equal"));
+    assertRejected(compiler, length(Arrays.copyOf(input, input.length + 1), 32_769), 4096);
+  }
+
+  @Test
+  void resolvesEightModulesWithTheRootLastAndDependenciesInReverseOrder() throws Exception {
+    var modules = new LinkedHashMap<String, String>();
+    for (int i = 6; i >= 0; i--) {
+      String imports = i == 0 ? "" : "import p.m" + (i - 1) + ";";
+      String value = i == 0 ? "36" : "f" + (i - 1) + "() + 1";
+      modules.put("M" + i + ".w", "module p.m" + i + "; " + imports
+          + " classical class M" + i + " { public long f" + i + "() { return " + value + "; } }");
+    }
+    modules.put("Root.w", """
+        module p.root;
+        import p.m6;
+        classical class Root {
+          state long result = 0;
+          entry void main() { result = f6(); }
+        }
+        """);
+
+    var reference = new WheelerCompiler().compileModuleFiles(modules, "p.root");
+    var files = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+    var input = BootstrapCompilerInput.sources(files, 7);
+    var machine = new VirtualMachine(compare(serializedCompiler(), reference, input));
+    machine.run();
+    assertEquals(42, machine.global("result"));
+  }
+
+  @Test
+  void rejectsBadHeadersInvalidUtf8AndExtraBytesBeforePublication() throws Exception {
+    var compiler = serializedCompiler();
+    byte[] input = BootstrapCompilerInput.sources(List.of(MAIN.getBytes(UTF_8)), 0);
+    for (int size : new int[] {4, 5, 6, 9, 10, input.length - 1, input.length + 1}) {
+      assertRejected(compiler, Arrays.copyOf(input, size), 4096);
+    }
+    for (int size : new int[] {-1, 0, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
+      assertRejected(compiler, length(input.clone(), size), 4096);
+    }
+    for (int count : new int[] {0, 9, 255}) {
+      byte[] bad = input.clone();
+      bad[4] = (byte) count;
+      assertRejected(compiler, bad, 4096);
+    }
+
+    byte[] badRoot = input.clone();
+    badRoot[5] = 1;
+    assertRejected(compiler, badRoot, 4096);
+    assertRejected(compiler, BootstrapCompilerInput.sources(
+        List.of(new byte[] {(byte) 0xc2}, new byte[] {(byte) 0x80}), 0), 4096);
+    assertRejected(compiler, BootstrapCompilerInput.sources(
+        List.of(MAIN.getBytes(UTF_8), MAIN.getBytes(UTF_8)), 0), 4096);
+  }
+
+  private static byte[] length(byte[] input, int length) {
+    return ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN).putInt(6, length).array();
+  }
+
+  private static Program compare(Program compiler, Program reference, byte[] input) throws Exception {
+    byte[] expected = new BytecodeWriter().write(reference);
+    assertRejected(compiler, input, expected.length - 1);
+
+    var machine = VirtualMachine.withBinaryInput(compiler, input, expected.length);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertEquals(1, machine.global("verification"));
+    assertArrayEquals(expected, machine.hostOutput());
+    return new BytecodeReader().read(machine.hostOutput());
+  }
+}

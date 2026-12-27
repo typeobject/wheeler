@@ -120,9 +120,20 @@ Three different paths provide native evidence today:
   owns that backend. Native execution does not imply self-hosted compilation.
 
 The `compiler` target accepts binary input. A four-byte little-endian zero
-followed by a UTF-8 source selects single-source compilation. A length from
-1 through 16,777,216 gives the package archive size in bytes. Append that
-archive and its canonical bootstrap module manifest in that order.
+followed by a UTF-8 source selects the scalar profile. A length from 1 through
+16,777,216 gives the package archive size in bytes. Append that archive and
+its canonical bootstrap module manifest in that order.
+
+Use `0xfffffffe` to compile a closed set of classical sources in source order.
+Append the file count and the zero-based root index as one byte each. Write
+one unsigned 32-bit little-endian byte length per file, then the original file
+bytes in that order. The frame must end with the last file. It accepts one to
+eight files, each with 1 through 32,768 bytes of strict UTF-8.
+
+A single class can omit the module header. Its functions and nominal types
+keep their bare names. With multiple files, each file must name a distinct
+module. The compiler reads imports from the files, rejects cycles and unused
+modules, and emits dependencies before their callers.
 
 Use `0xffffffff` for a tool with one exact normal dependency on a library
 that has no dependencies. The caller reads the expected identities from the

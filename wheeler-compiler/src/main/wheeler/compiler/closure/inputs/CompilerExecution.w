@@ -21,6 +21,8 @@ classical class CompilerExecution {
   private const long PLAN_BYTES = (7 * MAX_MODULES + 2 * MAX_IMPORTS + 2 * INPUT_NAME_ROWS) * 8
     + 64;
   private const long SOURCE_WINDOWS = 8;
+  private const long SOURCE_SET = 4294967294;
+  private const long RANGE_BYTES = 2 * SOURCE_WINDOWS * 8;
   private const long WINDOW_BYTES = PLAN_BYTES + 4 + SOURCE_WINDOWS * (MAX_SOURCE_BYTES + 64);
   private const long SYMBOL_BYTES = (7 * MAX_MODULES + MAX_IMPORTS + 8 * MAX_CONSTANT_PRODUCTS) * 8;
 
@@ -393,12 +395,50 @@ classical class CompilerExecution {
     return compiled;
   }
 
-  /// A zero archive length selects one strict UTF-8 source. A nonzero
-  /// length selects the archive and manifest transport used by the planner.
+  // A source set carries only a root ordinal, lengths and original bytes.
+  // Derive names, imports and dependency order from those bytes in Wheeler.
+  private CoreCompilation compileSourceFrame(borrow byteview source, borrow mut bytes output) {
+    long extent = bufferLength(source);
+    long count = source[4];
+    assert(0 < count);
+    assert(count < SOURCE_WINDOWS + 1);
+    long cursor = 6 + 4 * count;
+    assert(cursor < extent);
+    long root = source[5];
+    assert(root < count);
+
+    region arena = new region(/* bytes= */ RANGE_BYTES, /* allocations= */ 2);
+    words offsets = allocate(arena, count);
+    words sizes = allocate(arena, count);
+    long row = 0;
+    while (row < count) limit SOURCE_WINDOWS {
+      long size = readUnsigned(source, 6 + 4 * row, 4);
+      assert(size < extent - cursor + 1);
+      set(offsets, row, cursor);
+      set(sizes, row, size);
+      cursor += size;
+      row += 1;
+    }
+
+    assert(cursor == extent);
+    CoreCompilation result = compileSourceWindows(source, root, offsets, sizes, output);
+    drop(sizes);
+    drop(offsets);
+    drop(arena);
+    return result;
+  }
+
+  /// A zero length selects the scalar profile. SOURCE_SET selects typed
+  /// source windows. Package frames carry a WPK length or the lock marker.
   public CoreCompilation compileCompilerInput(borrow byteview source, borrow mut bytes output) {
     assert(4 < bufferLength(source));
-    if (readUnsigned(source, 0, 4) == 0) {
+    long selector = readUnsigned(source, 0, 4);
+    if (selector == 0) {
       return compileSourceRange(source, 4, bufferLength(source) - 4, output);
+    }
+
+    if (selector == SOURCE_SET) {
+      return compileSourceFrame(source, output);
     }
 
     return compileArchive(source, output);

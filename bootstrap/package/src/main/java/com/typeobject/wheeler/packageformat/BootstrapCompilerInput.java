@@ -3,14 +3,36 @@ package com.typeobject.wheeler.packageformat;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HexFormat;
+import java.util.List;
 
-/** Encodes the two archive and graph pairs read by the Wheeler compiler entry. */
+/** Encodes the source and package frames read by the Wheeler compiler entry. */
 public final class BootstrapCompilerInput {
   private static final int MAX_ARCHIVE = 16 * 1024 * 1024;
   private static final int MAX_GRAPH = 262_144;
   private static final int HEADER = 5 * Integer.BYTES + 3 * 32;
 
   private BootstrapCompilerInput() {}
+
+  /** Keep source bytes separate. The compiler reads the headers and resolves every import. */
+  public static byte[] sources(List<byte[]> files, int root) {
+    if (files.isEmpty() || files.size() > 8 || root < 0 || root >= files.size()) {
+      throw new IllegalArgumentException("Invalid source count or root");
+    }
+
+    int size = Integer.BYTES + 2 + files.size() * Integer.BYTES;
+    for (byte[] file : files) {
+      if (file.length < 1 || file.length > 32_768) {
+        throw new IllegalArgumentException("Invalid source length");
+      }
+      size += file.length;
+    }
+
+    var frame = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+    frame.putInt(-2).put((byte) files.size()).put((byte) root);
+    files.forEach(file -> frame.putInt(file.length));
+    files.forEach(frame::put);
+    return frame.array();
+  }
 
   public static byte[] locked(PackageLock lock, byte[] tool, byte[] graph, byte[] library,
       byte[] imports, boolean packed) {
