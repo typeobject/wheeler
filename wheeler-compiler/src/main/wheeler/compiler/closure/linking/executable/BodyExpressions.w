@@ -511,12 +511,18 @@ classical class BodyExpressions {
     borrow mut bytes code,
     long first,
     long end,
-    long slot
+    boolean binding,
+    boolean publish
   ) {
+    long slot = frame[LOCAL_END];
     long cursor = frame[CODE_END];
     long type = frame[EXPECTED_TYPE];
+    long depth = resultGrouping(frame, first, end);
+    first += depth;
+    end -= depth;
     long token = split(frame, first, end);
     if (token < 0) {
+      assert(binding == false);
       long source = preserved(frame, table, archive, first, end, type);
       if (-1 < source) {
         return writeResultSlotSourceBody(code, cursor, slot, source);
@@ -527,18 +533,63 @@ classical class BodyExpressions {
     }
 
     assert(type == TYPE_SIGNED);
-    long left = preserved(frame, table, archive, first, token, type);
+    long lhs = resultGrouping(frame, first, token);
+    long left = preserved(frame, table, archive, first + lhs, token - lhs, type);
     assert(-1 < left);
     long operation = resultOperation(frame[SYMBOL + token]);
     assert(-1 < operation);
     assert(operation != OPCODE_LOCAL_LT);
-    long right = preserved(frame, table, archive, token + 1, end, type);
+
+    long rhs = resultGrouping(frame, token + 1, end);
+    long start = token + 1 + rhs;
+    end -= rhs;
+    long right = preserved(frame, table, archive, start, end, type);
     if (-1 < right) {
-      return writeResultSlotBinarySourcesBody(code, cursor, slot, left, operation, right);
+      if (publish) {
+        return writeResultSlotBinarySourcesBody(code, cursor, slot, left, operation, right);
+      }
+    } else {
+      long amount = bodyImmediate(frame, table, archive, start, end, type);
+      if (publish) {
+        return writeResultSlotBinaryBody(code, cursor, slot, left, operation, amount);
+      }
     }
 
-    long amount = bodyImmediate(frame, table, archive, token + 1, end, type);
-    return writeResultSlotBinaryBody(code, cursor, slot, left, operation, amount);
+    return cursor;
+  }
+
+  private long namedResult(
+    borrow mut words frame,
+    borrow mut words table,
+    borrow byteview archive,
+    borrow mut bytes code,
+    long first,
+    long end
+  ) {
+    long name = returnedBinding(frame, table, archive, first, end);
+    long next = frame[CODE_END];
+    while (frame[SYMBOL + first] == TOKEN_LONG) limit MAX_COMPILER_TOKENS {
+      assert(first + 3 < name);
+      boolean selected = selectsBinding(frame, archive, first + 1, name);
+      first += 3;
+      long stop = first;
+      while (frame[SYMBOL + stop] != PUNCTUATION_SEMICOLON) limit MAX_COMPILER_TOKENS {
+        assert(stop < name);
+        stop += 1;
+      }
+
+      long cursor = fillResult(frame, table, archive, code, first, stop, true, selected);
+      if (selected) {
+        next = cursor;
+      }
+
+      first = stop + 1;
+    }
+
+    assert(frame[SYMBOL + first] == TOKEN_RETURN);
+    assert(first + 1 + resultGrouping(frame, first + 1, end - 1) == name);
+    assert(frame[CODE_END] < next);
+    return next;
   }
 
   /// A reversible value lives in a presence bit and a payload immediately
@@ -552,7 +603,6 @@ classical class BodyExpressions {
     long end
   ) {
     assert(first + 2 < end);
-    assert(frame[SYMBOL + first] == TOKEN_RETURN);
     assert(frame[SYMBOL + end - 1] == PUNCTUATION_SEMICOLON);
     long type = frame[EXPECTED_TYPE];
     if (type != TYPE_SIGNED) {
@@ -560,7 +610,14 @@ classical class BodyExpressions {
     }
 
     long slot = frame[LOCAL_END];
-    long next = fillResult(frame, table, archive, code, first + 1, end - 1, slot);
+    long next = -1;
+    if (frame[SYMBOL + first] == TOKEN_RETURN) {
+      next = fillResult(frame, table, archive, code, first + 1, end - 1, false, true);
+    } else {
+      assert(type == TYPE_SIGNED);
+      next = namedResult(frame, table, archive, code, first, end);
+    }
+
     assert(bodyTemporary(frame, TYPE_BOOLEAN) == slot);
     assert(bodyTemporary(frame, type) == slot + 1);
     bodyInstruction(frame, next);

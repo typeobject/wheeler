@@ -35,7 +35,11 @@ classical class SourceMemberNames {
       return false;
     }
 
-    long code = sourceTokenCode(source, starts, lengths, token);
+    return sourceValueWordValid(sourceTokenCode(source, starts, lengths, token));
+  }
+
+  /// Body frames already hold the exact word code for each identifier.
+  public boolean sourceValueWordValid(long code) {
     if (code == TOKEN_DONE_VALUE) {
       return false;
     }

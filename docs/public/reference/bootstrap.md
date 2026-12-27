@@ -196,6 +196,12 @@ the same lookup for parameters and results. A public signature cannot expose
 a private type. A byte view or slice cannot escape as a result. The locked
 frame admits one leaf library.
 
+A reversible `long` function can name several binary expressions and return
+one name. Each left operand must be a parameter. The right operand can be
+another parameter or a signed constant. The compiler checks all bindings.
+Only the returned expression fills the caller's result slot. Its inverse
+checks the same operands before it restores the vacant slot.
+
 Packing pools typed literals before the first branch target and shares
 reads only while their source stays unchanged. A proof must hold for the
 original instructions and the packed body. Reversible functions keep both
