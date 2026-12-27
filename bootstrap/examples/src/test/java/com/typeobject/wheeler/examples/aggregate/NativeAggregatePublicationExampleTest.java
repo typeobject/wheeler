@@ -69,7 +69,7 @@ final class NativeAggregatePublicationExampleTest {
 
   @Test
   void allocatesTheReportBeforePublishingAndReplaysEveryRowByteAndCleanup() throws Exception {
-    checkPublicationReplay(OWNER + "::compileAggregateSourceModuleProductWithImports");
+    checkPublicationReplay(OWNER + "::publish");
   }
 
   @Test
@@ -80,7 +80,7 @@ final class NativeAggregatePublicationExampleTest {
   private static void checkPublicationReplay(String checkpointOwner) throws Exception {
     Program program = markedProgram(1);
     FunctionBody compiler = program.functions().stream()
-        .filter(function -> function.name().equals(OWNER + "::compileAggregateSourceModuleProductWithImports"))
+        .filter(function -> function.name().equals(OWNER + "::publish"))
         .findFirst().orElseThrow();
     int beforeReport = finalReportInstruction(compiler) - 1;
     FunctionBody checkpointFunction = program.functions().stream()
@@ -131,18 +131,26 @@ final class NativeAggregatePublicationExampleTest {
     int stagingRegion = prepared.regions().size();
     Map<String, BufferValue> caller = namedBuffers(CALLER_BUFFERS, prepared,
         prepared.regions().getLast().id());
-    Map<String, BufferValue> staged = namedBuffers(stagingBufferNames(), privateProducts, stagingRegion);
-    int wordCells = staged.values().stream().filter(buffer -> buffer.kind() == BufferKind.WORDS)
-        .mapToInt(BufferValue::length).sum();
+    // Only the output tables still belong to the publisher. The binding,
+    // projection and composition scratch must have gone out of scope.
+    List<BufferValue> privateBuffers = privateProducts.buffers().stream()
+        .filter(buffer -> buffer.regionId() == stagingRegion).toList();
+    assertEquals(39, privateBuffers.size());
+    List<BufferValue> live = privateBuffers.stream().filter(buffer -> !buffer.dropped()).toList();
+    Map<String, BufferValue> staged = namedBuffers(stagingBufferNames(), live);
+    int wordCells = WORD_WINDOWS.stream().mapToInt(window -> window.stride() * window.columns()).sum();
     int codeBytes = SOURCE_BYTES + 12_288 + 32;
-    int peakSourceBuffers = 7;
-    assertEquals(wordCells * Long.BYTES + peakSourceBuffers * SOURCE_BYTES + codeBytes,
-        privateProducts.regions().get(stagingRegion).maxBytes());
-    int wordBuffers = 5 + 2 + 6 + 6 + 8 + 2;
-    int codeBuffers = 3;
-    int bufferIdentities = wordBuffers + codeBuffers + peakSourceBuffers;
-    assertEquals(bufferIdentities, staged.size());
-    assertEquals(bufferIdentities, privateProducts.regions().get(stagingRegion).maxObjects());
+    int outputBytes = wordCells * Long.BYTES + codeBytes;
+    RegionValue region = privateProducts.regions().get(stagingRegion);
+    assertEquals(outputBytes, region.usedBytes());
+    assertEquals(WORD_WINDOWS.size() + 3, region.liveObjects());
+
+    // Both indexes and the new placement rows coexist during projection.
+    int indexCells = 64 * 10 + 4096 * 6;
+    int scratchBytes = (2 * indexCells + 256 * 3) * Long.BYTES;
+    assertEquals(outputBytes + scratchBytes, region.maxBytes());
+    assertEquals(region.liveObjects() + 5, region.maxObjects());
+
     Map<Integer, List<Long>> expected = new LinkedHashMap<>();
     for (BufferValue buffer : prepared.buffers()) expected.put(buffer.id(), new ArrayList<>(buffer.elements()));
     for (Window window : WORD_WINDOWS) {
@@ -242,6 +250,24 @@ final class NativeAggregatePublicationExampleTest {
     }
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"aggregateCount", "localCaseCount", "localMemberCount", "operationCount",
+      "argumentCount", "localNominalReferenceCount", "firstLocalCallable", "localCallableCount",
+      "nominalReferenceCount", "callCount"})
+  void rejectsInvalidCountsBeforeAllocatingProducts(String field) throws Exception {
+    Program program = NativeCompilerAggregateAwareSourceProductExampleTest.program(1, source -> {
+      String label = "/* " + field + "= */ ";
+      String marked = mark(source);
+      int first = marked.indexOf(label, marked.indexOf("prepared = 1;"));
+      assertTrue(first >= 0, field);
+      int end = marked.indexOf(',', first);
+      return marked.substring(0, first) + label + "9223372036854775807" + marked.substring(end);
+    });
+    var machine = VirtualMachine.withBinaryInput(
+        program, SOURCE.getBytes(StandardCharsets.US_ASCII), SOURCE_BYTES);
+    assertBackingRejectedWithoutAllocation(machine);
+  }
+
   @Test
   void rejectsBothCarrierBackingSizesBeforeAllocatingPrivateStorage() throws Exception {
     int carrierCells = 512 * 4;
@@ -331,7 +357,10 @@ final class NativeAggregatePublicationExampleTest {
   }
 
   private static Map<String, BufferValue> namedBuffers(List<String> names, MachineSnapshot snapshot, int region) {
-    List<BufferValue> buffers = snapshot.buffers().stream().filter(buffer -> buffer.regionId() == region).toList();
+    return namedBuffers(names, snapshot.buffers().stream().filter(buffer -> buffer.regionId() == region).toList());
+  }
+
+  private static Map<String, BufferValue> namedBuffers(List<String> names, List<BufferValue> buffers) {
     assertEquals(names.size(), buffers.size());
     Map<String, BufferValue> result = new LinkedHashMap<>();
     for (int index = 0; index < names.size(); index++) result.put(names.get(index), buffers.get(index));

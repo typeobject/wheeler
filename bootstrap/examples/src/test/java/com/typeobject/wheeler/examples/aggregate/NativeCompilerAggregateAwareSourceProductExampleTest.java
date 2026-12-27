@@ -32,9 +32,7 @@ final class NativeCompilerAggregateAwareSourceProductExampleTest {
     long frameCapacity = compiler.globals().stream().filter(global -> global.name().equals("frameCapacity"))
         .findFirst().orElseThrow().initialValue();
     for (String phase : List.of("aggregate_primitive_compiler::", "aggregate_source_bindings::",
-        "structured_source_targets::",
-        "aggregate_compiled_callable_bodies::copyPublished",
-        "aggregate_compiled_callable_bodies::requirePublicationBackings")) {
+        "structured_source_targets::", "aggregate_compiled_callable_bodies::")) {
       var functions = compiler.functions().stream().filter(function -> function.name().contains(phase)).toList();
       assertTrue(!functions.isEmpty(), phase);
       for (var function : functions) {

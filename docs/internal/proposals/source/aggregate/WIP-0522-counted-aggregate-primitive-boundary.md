@@ -15,9 +15,9 @@
 
 WIP-0516 combines the counted primitive call with original globals, detached
 claims, projection coordinates, and final nominal joins. This proposal isolates
-the production call boundary and its private phases. It does not remove any
-requirement from WIP-0516 or establish compilation of the physical aggregate
-owner. That owner's full frame still exceeds the native limit.
+the production call boundary and its private phases. The aggregate compiler
+now fits the native frame limit. WIP-0516 still owns the original source
+coordinates and final nominal joins.
 
 The old boundary copied an exact source buffer and called a wrapper around
 `compileMinimalCore`. The counted compiler already accepts a byte range. Keep
@@ -64,15 +64,17 @@ bytes           = word cells * 8 + 32768 = 1146904
 buffer IDs      = 15 + 4 + 3 + 2 + 1 = 25
 ```
 
-The aggregate workspace retains 249,280 word cells, seven simultaneous source
-windows, and three code/digest windows. Its reservation remains 2,268,704 bytes.
-Removing the exact copy reduces lifetime IDs from 40 to 39. The primitive call
-now keeps the full carrier backing live, not a shorter exact allocation. This
-saves a copy and an ID, not necessarily peak live bytes across nested arenas.
+The aggregate caller checks source and class ranges, counts, and all output
+sizes before creating a private region. The 17 word tables occupy 187,584
+cells. The artifact, supplemental code, and digest occupy 45,088 bytes.
+Binding and projection borrow the region and drop their scratch before
+composition. Two indexes and the placement table then need 51,200 more
+cells. The region reserves 1,955,360 bytes and 25 live objects. The phases
+still allocate 39 buffer identities over the whole call.
 
-The binding phases introduce no owned buffers or regions. They still allocate
-parser and result records, including one three-field value-phase report. The
-preflight and copy helpers allocate neither records nor owned storage.
+Only the 20 output buffers remain live when the publisher constructs the
+report. It copies active rows after that last allocation. The preflight and
+copy helpers allocate neither records nor owned storage.
 
 The source window remains 32,768 bytes with 4,096 raw tokens. Callable staging
 admits 64 rows, but final verification admits only 24 functions, including a
@@ -98,17 +100,26 @@ Measured frames:
 | Phase | Parameters | Locals |
 | --- | ---: | ---: |
 | Primitive window validation | 7 | 67 |
-| Primitive compilation | 12 | 234 |
-| Original-source values | 27 | 186 |
+| Primitive compilation | 12 | 237 |
+| Original-source values | 27 | 184 |
 | Aggregate operations | 27 | 152 |
 | Publication backing validation | 20 | 120 |
 | Word publication copy | 4 | 36 |
 | Byte publication copy | 3 | 16 |
-| Qualified local target binding | 20 | 202 |
-| Remaining aggregate orchestrator | 56 | 828 |
+| Qualified local target binding | 19 | 196 |
+| Source binding | 25 | 200 |
+| Carrier projection | 25 | 191 |
+| Composition | 12 | 153 |
+| Aggregate caller | 56 | 238 |
+| Private storage | 45 | 247 |
+| Product generation | 46 | 230 |
+| Report and publication | 42 | 249 |
 
-The aggregate orchestrator previously used 1,308 locals in this development
-branch. Extraction reduces that count but does not close its frame requirement.
+The 828-local caller held all scratch and output loans through publication.
+The private storage frame now passes each phase only the required loans.
+
+### Earlier consumer measurements
+
 Forty-two example invocations, including two token guards, pass with 32 source
 checks and twelve documentation checks. Capacity probes compile the
 full 32,768-byte source with 24 final functions and a 514-byte target name. The
@@ -150,6 +161,6 @@ measurements exclude parser/result-record storage and describe this intact case.
 - [x] Every publication backing and representative late failures preserve prepared caller state.
 - [x] Counted primitive publication through composition, cleanup, and representative rejection rewind and replay exactly.
 - [x] Maximum source, name, function, and scalar windows have direct boundary evidence.
-- [x] Calculated storage, measured case live bytes, lifetime IDs, and every new phase frame fit.
+- [x] All phases fit 256 locals. The publication fixture checks peak capacity, live products, and lifetime buffer IDs separately.
 - [x] Changed physical products, packages, locks, documentation, and a locked consumer agree.
 - [ ] The exact verified feature tree is committed, pushed, and checked remotely.

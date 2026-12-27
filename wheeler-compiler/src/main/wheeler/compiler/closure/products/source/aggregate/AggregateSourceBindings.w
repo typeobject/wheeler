@@ -10,6 +10,7 @@ import wheeler.compiler.closure.aggregate_instruction_products;
 import wheeler.compiler.closure.aggregate_projection_targets;
 import wheeler.compiler.closure.aggregate_resolved_operands;
 import wheeler.compiler.closure.aggregate_source_owners;
+import wheeler.compiler.closure.imported_callable_stubs;
 import wheeler.compiler.closure.local_nominal_carrier_projections;
 import wheeler.compiler.closure.resolved_aggregate_operations;
 import wheeler.compiler.closure.source_statement_products;
@@ -22,6 +23,143 @@ classical class AggregateSourceBindings {
     long valueCount,
     long projectionCount
   ) {}
+
+  /// Carries only the checked scalar windows. Each phase borrows the columns
+  /// it needs, so the caller keeps both the private rows and the output loans.
+  public record AggregateDimensions(
+    long aggregates,
+    long cases,
+    long members,
+    long operations,
+    long arguments,
+    long references,
+    long firstCallable,
+    long callables,
+    long firstRecord,
+    long firstVariant,
+    long imports,
+    long calls
+  ) {}
+
+  /// Links source value counts to the supplemental code they produced.
+  public record BoundAggregateOperations(
+    AggregateSourceValuePlan values,
+    AggregateInstructionProductPlan code
+  ) {}
+
+  /// Resolves the original source before the primitive phase changes any
+  /// byte coordinates. Only products needed at publication leave this phase.
+  public BoundAggregateOperations bindAggregateOperations(
+    borrow mut region arena,
+    AggregateDimensions counts,
+    borrow byteview archive,
+    long start,
+    long length,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members,
+    borrow mut words operations,
+    borrow mut words arguments,
+    borrow mut words references,
+    borrow mut words bodyStarts,
+    borrow mut words bodyLengths,
+    borrow mut words statements,
+    borrow mut words values,
+    borrow mut words locals,
+    borrow mut words projections,
+    borrow mut words destinations,
+    borrow mut words owners,
+    borrow mut words operands,
+    borrow mut words placements,
+    borrow mut words constructors,
+    borrow mut words fields,
+    borrow mut words resolved,
+    borrow mut bytes code
+  ) {
+    bytes original = allocateBytes(arena, length);
+    long copied = copyImportedSource(archive, start, length, original, 0);
+    assert(copied == length);
+    utf8 source = freezeUtf8(original);
+    words statementLocals = allocate(arena, 8192);
+    AggregateSourceValuePlan bound = bindAggregateSourceValues(
+      source,
+      archive,
+      start,
+      counts.firstCallable,
+      counts.callables,
+      bodyStarts,
+      bodyLengths,
+      counts.operations,
+      operations,
+      counts.arguments,
+      arguments,
+      counts.aggregates,
+      aggregates,
+      counts.cases,
+      cases,
+      counts.references,
+      references,
+      statements,
+      values,
+      locals,
+      statementLocals,
+      projections,
+      destinations,
+      owners,
+      operands,
+      placements,
+      constructors
+    );
+    drop(statementLocals);
+
+    // A slice descriptor of zero is valid. Distinguish an operation with
+    // no slice before joining the indexed and structural owner products.
+    words structures = allocate(arena, 1024);
+    words ownerTypes = allocate(arena, 256);
+    words ownerCases = allocate(arena, 256);
+    words slices = allocate(arena, 256);
+    long row = 0;
+    while (row < counts.operations) limit 256 {
+      set(slices, row, -1);
+      row += 1;
+    }
+
+    AggregateInstructionProductPlan supplemental = resolveAggregateSourceOperations(
+      source,
+      counts.operations,
+      operations,
+      counts.arguments,
+      arguments,
+      counts.aggregates,
+      aggregates,
+      counts.cases,
+      cases,
+      counts.members,
+      members,
+      bound.valueCount,
+      bound.projectionCount,
+      values,
+      structures,
+      projections,
+      destinations,
+      owners,
+      operands,
+      placements,
+      constructors,
+      ownerTypes,
+      ownerCases,
+      fields,
+      slices,
+      resolved,
+      code
+    );
+    drop(slices);
+    drop(ownerCases);
+    drop(ownerTypes);
+    drop(structures);
+    drop(source);
+    return new BoundAggregateOperations(bound, supplemental);
+  }
 
   /// Binds admitted original-source windows into compiler-private value and placement rows.
   /// Rejection may change scratch. The outer adapter must not lend caller publication buffers.
