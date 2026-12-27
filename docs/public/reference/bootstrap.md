@@ -14,9 +14,10 @@ Wheeler's promotion gate therefore requires two independent forms of evidence:
 2. an independently derived trusted compiler produces the same bytes without first
    running candidate-produced code.
 
-The repository does not yet contain `wheeler.bootstrap.yaml` because the Wheeler
-compiler has not completed that self-hosting gate. Creating the manifest early
-would give an absent event a convincing seal.
+The Wheeler compiler rebuilds its complete locked package on the bootstrap VM.
+The cold build compares five compiler artifacts. Recovery promotion still
+requires conformance across the accepted corpus and review of the seed chain.
+The repository has no promoted `wheeler.bootstrap.yaml`.
 
 ## Build one compiler stage
 
@@ -48,6 +49,52 @@ the reference directory to locate the section. Publication links a complete
 temporary file to a new path in the same directory. The command fails if
 the path already exists or the filesystem cannot create hard links.
 
+## Reproduce the compiler from source
+
+Start at the root of a Git checkout. Use Python 3.11 or later, Git, `tar`,
+and two separately sourced JDKs that support Java 26. Set `JAVA_HOME` to the
+ordinary JDK and `ALTERNATE_JDK` to the other one. Set `ECJ` to a local copy
+of `org.eclipse.jdt:ecj:3.47.0`. The script checks its SHA-256 identity
+`3f3b20eb897228435ed74d7f15de7a2ca637af3156a46e1000a61230bde70562`
+before it starts. Choose a new directory under an existing parent.
+
+```bash
+python3 -B -m unittest discover -s bootstrap/compiler
+python3 bootstrap/compiler/reproduce.py --ecj "$ECJ" \
+  --alternate-jdk "$ALTERNATE_JDK" --output fixed-point
+cmp fixed-point/stage1.wbc fixed-point/stage2.wbc
+```
+
+The script exports `HEAD` twice. It ignores working tree edits and rejects
+a running script that differs from the export. Each build starts without a
+prior Wheeler compiler, Gradle or a dependency download. The subprocesses
+run with `LC_ALL=C` and `TZ=UTC`. Each JDK runs its own verifier and VM.
+
+| Artifact | Host | Compiler that reads the locked sources |
+| --- | --- | --- |
+| `trusted.wbc` | Alternate JDK | Stage 0 built with ECJ |
+| `stage1.wbc` | Ordinary JDK | Stage 0 built with `javac` |
+| `diverse.wbc` | Alternate JDK | `trusted.wbc` |
+| `stage2.wbc` | Ordinary JDK | `stage1.wbc` |
+| `stage3.wbc` | Ordinary JDK | `stage2.wbc` |
+
+The script compares both stage-0 outputs, runs the alternate seed and
+compares its output with stage 1 before it runs stage 1. Each comparison
+covers the original bytes, input and output reports, and diagnostics.
+The last three runs must also agree on the seed identity, transition count
+and host limits. A mismatch stops the build before the next seed runs.
+
+On success the `compiler-fixed-point` CI job publishes those five files,
+`fixed-point.json` and two inventory directories. The JSON records the
+revision, commands, working directories, environment, parent identities,
+reports and diagnostics. The `ecj` and `javac` directories list hashes by
+logical path for the package inputs, Java sources, host files and generated
+classes. Each includes the JDK release file. Both JDKs and the ECJ jar
+remain opaque inputs. The two paths share the Java stage-0 sources. Review
+the host origins before trusting either path. Running stage 3 tests reuse of
+the compiler as a seed on the bootstrap VM. A native recovery release has
+separate [ancestry requirements](#seed-ancestry).
+
 ## Present stage-0 work
 
 Ordinary acceptance begins by rebuilding the alternate Java seed from source:
@@ -56,8 +103,8 @@ Ordinary acceptance begins by rebuilding the alternate Java seed from source:
 ./bootstrap/gradlew -p bootstrap :stage0:clean :stage0:build
 ```
 
-This supplies routine reproduction of the current alternate implementation. It
-is neither a Wheeler fixed point nor an independent derivation.
+This command tests the Java seed alone. Run the cold build above to compare
+the Wheeler stages.
 
 Three different paths provide native evidence today:
 

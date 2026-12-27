@@ -5,9 +5,10 @@ package driver. The Java seed lives in [`../bootstrap/stage0`](../bootstrap/stag
 Examples consume this package through exact locks. They do not carry compiler
 copies.
 
-Self-hosting is unfinished. Native compilation reproduces selected physical
-compiler products, including complete callable bodies and their linked
-executable. That is not a compiler fixed point or a Java-free recovery path.
+The compiler rebuilds its complete locked package on the bootstrap VM.
+The [cold build](../docs/public/reference/bootstrap.md#reproduce-the-compiler-from-source)
+compares the original bytes of both stages, a separate ECJ derivation and a
+third stage built with stage 2. Ordinary workspace builds still use stage 0.
 The [status map](../docs/internal/proposals/self-hosting-status.md) owns current
 coverage, identities, and open promotion requirements.
 
@@ -590,8 +591,9 @@ This README is not a second evidence ledger.
 
 ## Promotion
 
-Stage 1 must compile the complete compiler source set into a byte-identical stage
-2. Promotion also requires diagnostic parity, diverse-bootstrap and provenance
+The fixed-point check runs `wheeler.compiler.main::main` with the locked
+package frame and compares the whole artifact. Promotion also requires
+example and diagnostic parity, reviewed derivation and provenance
 evidence, and the native recovery and Java-free requirements of
 [WIP-0007](../docs/internal/proposals/WIP-0007-self-hosting-compiler-and-bootstrap.md)
 and [WIP-0008](../docs/internal/proposals/WIP-0008-java-free-runtime-and-native-bootstrap.md).

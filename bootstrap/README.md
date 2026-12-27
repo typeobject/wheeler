@@ -13,6 +13,21 @@ The `runtime/io` package is the executable stage-0 oracle for WIP-0032's bounded
 
 The canonical Wheeler compiler lives in [`../wheeler-compiler`](../wheeler-compiler). Stage 0 compiles that exact package into stage 1. Stage 1 compiles the same package and options into stage 2. Complete stage-1 and stage-2 artifacts must match byte for byte before the result can become a recovery-seed candidate.
 
+## Rebuild the complete compiler
+
+Run the [cold build](../docs/public/reference/bootstrap.md#reproduce-the-compiler-from-source)
+from a Git checkout. It needs Python 3.11 or later, Git, `tar`, two JDKs and
+the pinned ECJ jar. It reads the committed sources and uses no Gradle cache.
+
+```bash
+python3 bootstrap/compiler/reproduce.py --ecj "$ECJ" \
+  --alternate-jdk "$ALTERNATE_JDK" --output fixed-point
+```
+
+The alternate compiler runs before the candidate. The script compares the
+original bytes and diagnostics, then runs stage 1 and stage 2 in order.
+It publishes the five artifacts and their inventories only after they agree.
+
 ## Running the bootstrap gate
 
 From the repository root:
@@ -55,7 +70,7 @@ A fixed point proves reproducibility, not innocence. A malicious seed can reprod
 
 The diverse path must not execute the candidate seed before comparing its result. It may use an independently built prior Wheeler recovery compiler, another reviewed stage-0 implementation, or a separately sourced host toolchain capable of reproducing this seed. Agreement narrows the trust argument. It does not repeal the need to trust hardware, reviewers, and at least one derivation path.
 
-`wheeler bootstrap-features` publishes the complete closed feature contract for a known recovery profile. `wheeler bootstrap-modules` derives the exact rooted compiler-tool graph from a canonical source archive and publishes its source identities atomically. `wheeler bootstrap-manifest` is the final stage-0 evidence gate. It compares canonical stage 1, stage 2, diverse output, and diagnostic bytes. It verifies the source package, schema-3 snapshot-bound lock, exact feature vocabulary, rooted module graph, and closed acceptance artifact set. It then writes `wheeler.bootstrap.yaml` atomically. It never executes the candidate and it rejects identical ordinary/diverse compiler or toolchain identities. The full option list and schema are in [`../docs/public/reference/bootstrap.md`](../docs/public/reference/bootstrap.md). There is intentionally no checked-in bootstrap manifest until the repository can supply real fixed-point and diverse evidence. Empty ceremony is still empty, even in canonical YAML.
+`wheeler bootstrap-features` publishes the complete closed feature contract for a known recovery profile. `wheeler bootstrap-modules` derives the exact rooted compiler-tool graph from a canonical source archive and publishes its source identities atomically. `wheeler bootstrap-manifest` is the final stage-0 evidence gate. It compares canonical stage 1, stage 2, diverse output, and diagnostic bytes. It verifies the source package, schema-3 snapshot-bound lock, exact feature vocabulary, rooted module graph, and closed acceptance artifact set. It then writes `wheeler.bootstrap.yaml` atomically. It never executes the candidate and it rejects identical ordinary/diverse compiler or toolchain identities. The full option list and schema are in [`../docs/public/reference/bootstrap.md`](../docs/public/reference/bootstrap.md). The cold build records a comparison. Promotion also requires a closed acceptance set and reviewed provenance.
 
 ## Scope and deletion
 

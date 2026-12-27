@@ -7,10 +7,10 @@ names the remaining contract, not a new promise or a duplicate acceptance suite.
 The linked record owns its status, detailed requirements, and design questions.
 Completed stages remain in the [topic catalogs](index.mdx#catalog).
 
-Prioritize the compiler's complete physical closure. Add language or runtime
-facilities when a real compiler boundary requires them. A working scalar native
-image, a passing package shard, and a linked compiler subset are useful evidence,
-but none establishes the compiler fixed point.
+Keep the complete compiler fixed point green while extending artifact and
+diagnostic parity. The [cold build](../../../bootstrap/compiler/reproduce.py)
+checks the physical package. Standalone module products, native execution
+and recovery have separate gates.
 
 ## Compiler closure
 
@@ -19,7 +19,7 @@ refer to the required products, not a demand that every umbrella finish first.
 
 | WIP | Remaining gate |
 | --- | --- |
-| [WIP-0007](WIP-0007-self-hosting-compiler-and-bootstrap.md) | Complete compiler and diagnostic parity, stage-1/stage-2 equality, diverse derivation, and compiler cutover |
+| [WIP-0007](WIP-0007-self-hosting-compiler-and-bootstrap.md) | Complete example and diagnostic parity, review the seed chain and switch ordinary builds to the proven compiler |
 | [WIP-0044](WIP-0044-counted-native-compiler-closure-execution.md) | Drive every physical compiler module through the counted closure |
 | [WIP-0045](WIP-0045-counted-native-module-symbol-products.md) | Stable candidate diagnostics and complete scalar/callable products across that closure |
 | [WIP-0046](WIP-0046-counted-native-aggregate-layout-products.md) | Feed every module's aggregate products through dependency packing and identity publication |
