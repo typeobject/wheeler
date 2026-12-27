@@ -311,7 +311,8 @@ theorem syntax. Its one-inverse-per-callable rule remains separate from general
 claim binding. Ordinary structured compilation previously rejected all claims
 after an earlier path silently dropped a valid step claim. The shared coverage
 owner now connects ordinary binding to artifact publication as described below.
-The intact mixed-member runner join remains open under WIP-0498.
+The [mixed-member runner](WIP-0498-native-test-member-front-admission.md)
+checks this claim in the typed executable path.
 
 The ordinary path proves claim absence through the same member fronts. It reuses
 three empty 4,096-cell product columns and the module-name pair in an existing

@@ -90,18 +90,19 @@ from 288 locals to 217. The native compiler allows 256.
 - [x] Generate the selected entry from the same member ranges.
 - [x] Both misspellings stop the run before the caller receives a report.
 - [x] Invalid first and later members leave the descriptor tables untouched.
-- [ ] Run the selected mixed-member test with all its declarations intact.
+- [x] Run the selected mixed-member test with all its declarations intact.
 - [x] Check all caller cells on rejection, rewind, and run all 255 cases.
-- [ ] Docs, examples, package identities, and locks agree.
+- [x] Docs, examples, package identities, and locks agree.
 
-## Remaining work
+## Selected entry execution
 
-The runner still calls `compileMinimal` in `TestSourceCompilation.w`. The
-minimal parser rejects the mixed-member test before code generation. Keep its
-record, variant, enum, helper named `entry`, global, constant, and `steps(entry, 8)`
-claim together. The test constructs a variant and then stores the helper result.
+`TestSourceCompilation.w` passes the selected entry and each dependency to
+`compileSourceSet` in separate windows. The typed compiler keeps the record,
+variant, enum, helper named `entry`, global, constant and `steps(entry, 8)`
+claim. The old minimal parser rejected the variant before code generation.
 
-[WIP-0516](source/aggregate/WIP-0516-counted-aggregate-primitive-compilation.md)
-tracks how the compiler maps those operations back to the original source.
-Verify the step claim on the final instructions. Compare the full artifact and
-report with stage 0, then check execution, rewind, and replay.
+`NativeTestEntryProjectionExampleTest` selects `fast` from two tests. It checks
+all emitted bytes against stage 0, runs the native artifact, rewinds and replays
+it. The selected case constructs a variant and stores 7 in `observed`. Its
+complete report matches independent execution and coverage. A false step
+claim leaves the output untouched.

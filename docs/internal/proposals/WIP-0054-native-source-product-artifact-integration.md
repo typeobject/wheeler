@@ -48,9 +48,10 @@ missing product would create a second frontend rather than finish this one.
 The standalone `AggregateCompiledCallableBodies.w` adapter returns
 a primitive artifact plus supplemental instruction products. Its dedicated test
 explicitly expects no record or variant descriptors in that primitive artifact.
-Calling that helper from the test runner does not assemble a nominal executable.
-Source-derived result types, complete frames and instructions, globals, entry,
-proofs, strings, and relocations must reach final emission together.
+The test runner now uses the typed package passes through `compileSourceSet`.
+The mixed-member case reaches final emission with its original globals,
+nominal types, helper, selected entry and proof. The standalone adapter still
+needs a complete source-local artifact.
 
 The existing aggregate fixture also uses direct variant-field syntax rejected by
 stage 0. It tests those bounded products, not full source-profile parity. Keep
@@ -294,7 +295,7 @@ remaining checklist below preserves that requirement.
   It checks rejection before publication, execution, rewind and replay.
 - [ ] Complete nominal source artifacts preserve results, frames, instructions,
   globals, entry, proofs, strings, and relocations together.
-- [ ] The intact mixed-member native runner executes its original selected body.
+- [x] The intact mixed-member native runner executes its original selected body.
 - [ ] Combined resource checks cover synthesized entries as well as source callables.
 - [ ] Every physical compiler module publishes one product-built artifact matching
   stage 0, with complete negative, boundary, publication, and execution checks.

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
+import com.typeobject.wheeler.core.bytecode.Opcode;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.core.vm.VmTrap;
@@ -83,8 +84,8 @@ final class NativeCoverageRunExampleTest {
         entry void main() {}
       }
       """;
-  private static final String UNSUPPORTED_SUBJECT = """
-      classical class UnsupportedCoverageSubject {
+  private static final String LOOP_SUBJECT = """
+      classical class LoopSubject {
         entry void main() {
           long index = 0;
           while (index < 1) limit 1 {
@@ -474,18 +475,71 @@ final class NativeCoverageRunExampleTest {
   }
 
   @Test
+  void coversLoopBranchesAndAggregateReadsInExecutionOrder() throws Exception {
+    String aggregates = """
+        classical class Aggregates {
+          record Box(long[2] values) {}
+          variant Result { case Boxed(Box box); case Empty(); }
+          entry void main() {
+            Result item = new Result.Boxed(new Box(new long[2](11, 13)));
+            match (item) {
+              case Result.Boxed(Box value) {
+                long[] view = slice(value.values, 1, 1);
+                assert(view[0] == value.values[1]);
+              }
+              case Result.Empty() { assert(false); }
+            }
+          }
+        }
+        """;
+    var collector = runner();
+    for (String source : List.of(LOOP_SUBJECT, aggregates)) {
+      var program = new WheelerCompiler().compile(source);
+      var coverage = new SemanticCoverage();
+      new WheelerRuntime().executeObserved(program, coverage);
+
+      byte[] artifact = new BytecodeWriter().write(program);
+      var machine = VirtualMachine.withBinaryInput(collector, artifact, 32_768);
+      CompilerMachineRunner.runWithoutRewindHistory(machine);
+      assertArrayEquals(coverage.canonicalReport().getBytes(StandardCharsets.UTF_8), machine.hostOutput());
+    }
+  }
+
+  @Test
   void unsupportedNativeTracePublishesNoPartialReport() throws Exception {
-    Program compiler = NativeModuleCompilerHarness.program();
-    byte[] artifact = NativeModuleCompilerHarness.compile(
-        compiler, List.of(), UNSUPPORTED_SUBJECT);
-    VirtualMachine machine = VirtualMachine.withBinaryInput(runner(), artifact, 32_768);
+    // A valid first row must not escape when the next opcode has no name.
+    var modules = new LinkedHashMap<>(CompilerSources.moduleClosure("wheeler.compiler.opcodes"));
+    modules.putAll(CompilerSources.moduleClosure("wheeler.compiler.storage_opcodes"));
+    modules.put("Fragments.w", RuntimeSources.read("runtime/BootstrapCoverageFragments.w"));
+    modules.put("Trace.w", """
+        module example.trace;
+        import wheeler.compiler.opcodes;
+        import wheeler.runtime.bootstrap_coverage_fragments;
+        classical class Trace {
+          entry void main(borrow byteview input, borrow mut bytes output) {
+            region arena = new region(16384, 3);
+            words functions = allocate(arena, MAX_INTERPRETED_STEPS);
+            words pcs = allocate(arena, MAX_INTERPRETED_STEPS);
+            bytes control = allocateBytes(arena, MAX_INTERPRETED_STEPS);
+            writeTransitionFragments(input, functions, pcs, control, 2, output);
+            drop(control);
+            drop(pcs);
+            drop(functions);
+            drop(arena);
+          }
+        }
+        """);
+    var collector = new WheelerCompiler().compileModuleFiles(modules, "example.trace");
+    byte[] trace = ByteBuffer.allocate(512 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        .putShort((short) Opcode.LOCAL_CONST.code()).putShort((short) Opcode.HALT.code()).array();
+    var valid = VirtualMachine.withBinaryInput(collector, trace, 512);
+    CompilerMachineRunner.runWithoutRewindHistory(valid);
+    assertEquals(2, valid.hostOutput()[0]);
 
-    assertThrows(
-        VmTrap.class,
-        () -> CompilerMachineRunner.runWithoutRewindHistory(machine));
-
-    assertEquals(0, machine.global("reportLength"));
-    assertArrayEquals(new byte[32_768], machine.hostOutput());
+    trace[3] = -1;
+    var invalid = VirtualMachine.withBinaryInput(collector, trace, 512);
+    assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(invalid));
+    assertArrayEquals(new byte[512], invalid.hostOutput());
   }
 
   private static Program coverageIdentity() throws Exception {

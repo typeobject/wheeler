@@ -180,18 +180,13 @@ classical class CountedModuleSymbols {
       return -1;
     }
 
-    long visibilityWordCode = sourceTokenCode(source, tokenStarts, tokenLengths, declaration);
-    long visibility = -1;
-    if (visibilityWordCode == TOKEN_PUBLIC) {
+    // constantDeclarationEnd checked the optional modifier. A bare const
+    // belongs to this class and has no row in a direct importer's scope.
+    long visibility = 0;
+    if (
+      sourceTokenCode(source, tokenStarts, tokenLengths, declaration) == TOKEN_PUBLIC
+    ) {
       visibility = 1;
-    } else {
-      if (visibilityWordCode == TOKEN_PRIVATE) {
-        visibility = 0;
-      }
-    }
-
-    if (visibility < 0) {
-      return -1;
     }
 
     long name = constantNameToken(source, tokenStarts, tokenLengths, declaration);

@@ -295,8 +295,8 @@ both argument words, and merges proof names into the existing canonical string
 table without duplicating IDs. It verifies the final private container before
 publishing bytes or identity. Claim-free ordinary modules reuse private scratch
 without allocating new owned buffers. Generated-inverse coverage remains a
-separate homogeneous-callable policy. The intact mixed-member runner join remains
-open.
+separate homogeneous-callable policy. Native test execution checks the selected
+entry and its claims through the same typed passes as the package compiler.
 
 `projectSourceClaimOrigins` blanks a validated origin window in a private source
 copy. It checks the whole ordered, nonoverlapping batch and UTF-8 byte boundaries
@@ -332,9 +332,9 @@ can bind the destination. A helper can read or forward `borrow bytes` as a
 
 The compiler orders imported signatures by direct import rank and all 32 bytes
 of the callable identity. Repeated calls share one verifier stub. Each call
-keeps its own relocation without reopening dependency source. Native global-instruction
-linking, global conditions, nested control, nominal/entry composition, and the
-intact mixed-member runner remain open.
+keeps its own relocation without reopening dependency source. The standalone product path still needs native
+global-instruction linking, global conditions, nested control and nominal entry
+composition.
 
 An exact `assert(global == literal)` uses zero-local `EXPECT_EQ` when the state
 declaration precedes the assertion. Source-global products retain the original
