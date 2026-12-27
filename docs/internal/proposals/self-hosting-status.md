@@ -2,18 +2,25 @@
 
 [Proposal guide](index.mdx) · [Open work](roadmap.md)
 
-The compiler is not self-hosted yet. Stage 0 still produces the compiler used by
-the evidence harness. Wheeler compiles and links a growing physical subset, but
-there is no complete stage-1/stage-2 fixed point or accepted native recovery seed.
+The complete Wheeler compiler reproduces itself byte for byte on the Java
+bootstrap VM. The [cold build](../../../bootstrap/compiler/reproduce.py)
+starts from two clean exports, compiles the locked compiler and core packages
+and checks a separate ECJ derivation before running the candidate. Stage 1
+builds stage 2 and stage 2 builds stage 3. All five artifacts must agree.
+
+Ordinary builds still use Java stage 0. Full example and diagnostic parity,
+review of the opaque host inputs and the native recovery release remain open.
+See the [reproduction procedure](../../public/reference/bootstrap.md#reproduce-the-compiler-from-source).
 
 This page owns the cross-proposal progress summary. Individual WIPs own contracts
 and historical evidence. Tests and lockfiles own exact current pins. Do not copy
 the closure history into each parent after every small adoption patch.
 
-## Three different evidence paths
+## Evidence paths
 
 | Path | What it establishes | What it does not establish |
 | --- | --- | --- |
+| Locked compiler build | Stage 1 compiles every module in its own tool target and produces identical stage 2 bytes | Full language parity or trust in the host lineage |
 | Native package tests | Wheeler discovers, compiles, executes, and reports admitted test targets from exact source plans | Compilation of every compiler module or the full language profile |
 | Counted physical products | Wheeler reads physical archive ranges, emits source-local products, retains local prefixes, and resolves imported calls | A complete compiler until every physical module takes this path |
 | Native images and scalar AOT | Verified WBC executes under the named machine-code profile with exact capsule binding | Wheeler-owned native lowering, full runtime parity, or Java-free recovery |
@@ -42,7 +49,11 @@ eight disjoint identity shards. This does not close the compiler or recovery gat
 | Fixed point and compiler promotion | [WIP-0007](WIP-0007-self-hosting-compiler-and-bootstrap.md) | Complete stage equality, diagnostic parity, and diverse derivation |
 | Runtime and recovery cutover | [WIP-0008](WIP-0008-java-free-runtime-and-native-bootstrap.md), [WIP-0053](WIP-0053-auditable-bootstrap-seed-chain.md) | Reproducible cold native build followed by Java/Gradle deletion |
 
-## Current retained boundary
+## Source-local product milestones
+
+These records describe the standalone product interfaces at each milestone.
+The complete package build uses typed body windows and the shared linked
+emitter. It does not require a standalone artifact for each module.
 
 The row-publication series ends at
 [WIP-0495](WIP-0495-retained-package-manifest-target-row-publication.md).

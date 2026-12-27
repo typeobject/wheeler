@@ -284,8 +284,10 @@ close this WIP's whole-compiler acceptance gate.
   products through WIP-0044 through WIP-0049, WIP-0051, and WIP-0054.
 - [ ] Compile the complete accepted example and negative corpus with Wheeler semantic
   analysis and lowering. Match canonical artifacts and stable diagnostics.
-- [ ] Produce byte-identical stage-1 and stage-2 compiler artifacts and compare the
-  independent diverse derivation before candidate acceptance.
+- [x] [Rebuild the locked compiler](../../../bootstrap/compiler/reproduce.py) from
+  two clean exports. Compare the ECJ-seeded build with the `javac` candidate
+  before running it. Require identical stage 1, stage 2 and stage 3 bytes.
+- [ ] Review the host origins, closed inputs and seed ancestry before promotion.
 - [ ] Switch ordinary builds to the proven compiler and complete Java deletion with
   WIP-0008. Preserve a reproducible source-to-seed recovery path under WIP-0053.
 

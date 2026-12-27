@@ -22,6 +22,42 @@ on:
       - 'bootstrap/tools/src/test/java/com/typeobject/wheeler/tools/Documentation*.java'
 
 jobs:
+  compiler-fixed-point:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - name: Check the order of trusted and candidate execution
+      run: python3 -B -m unittest discover -s bootstrap/compiler
+    - name: Set up the host for the Eclipse compiler
+      uses: actions/setup-java@v4
+      with:
+        java-version: '26'
+        distribution: zulu
+    - name: Stage the separate host compiler
+      run: |
+        echo "ALTERNATE_JDK=$JAVA_HOME" >> "$GITHUB_ENV"
+        curl --fail --location --retry 4 --retry-all-errors \
+          https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.47.0/ecj-3.47.0.jar \
+          -o "$RUNNER_TEMP/ecj.jar"
+    - name: Set up the ordinary Java compiler
+      uses: actions/setup-java@v4
+      with:
+        java-version: '26'
+        distribution: temurin
+    - name: Rebuild the compiler from two clean exports and compare each stage
+      run: |
+        python3 bootstrap/compiler/reproduce.py --ecj "$RUNNER_TEMP/ecj.jar" \
+          --alternate-jdk "$ALTERNATE_JDK" --output "$RUNNER_TEMP/fixed-point"
+    - name: Publish the comparison, host identities and original artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: compiler-fixed-point
+        path: ${{ runner.temp }}/fixed-point
+        if-no-files-found: error
+
   build:
     strategy:
       fail-fast: false
