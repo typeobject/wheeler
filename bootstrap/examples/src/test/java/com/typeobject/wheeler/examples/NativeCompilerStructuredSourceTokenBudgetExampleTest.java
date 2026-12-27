@@ -45,6 +45,18 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void keepsProductIdentityWritersWithinTheScannerAndFrameLimits() throws Exception {
+    String closure = "compiler/closure/";
+    checkFrames("compiler/backend/Encoding.w",
+        closure + "layouts/AggregateIdentities.w",
+        closure + "bodies/FunctionProductIdentities.w",
+        closure + "bodies/RelocationIdentities.w",
+        closure + "bodies/OwnershipProductIdentities.w",
+        closure + "products/ScalarModuleIdentities.w",
+        closure + "symbols/SymbolIdentities.w");
+  }
+
+  @Test
   void keepsLinkedVerificationWithinTheScannerAndFrameLimits() throws Exception {
     String verifier = "compiler/verification/";
     checkFrames(verifier + "FunctionVerifier.w", verifier + "Verifier.w",

@@ -1,71 +1,160 @@
-//! Binds validated aggregate layouts to package, module, and artifact identities.
+//! Binds packed aggregate layouts to package, module, and artifact identities.
 
 module wheeler.compiler.closure.aggregate_identities;
 
+import wheeler.compiler.artifact_directory;
+import wheeler.compiler.encoding;
 import wheeler.crypto.sha256;
 
 classical class AggregateIdentities {
-  private const long AGGREGATE_ROWS = 576;
-  private const long CASE_ROWS = 512;
-  private const long DEPENDENCY_IDENTITY_BYTES = 2048;
+  private const long AGGREGATES = 64;
+  private const long CASES = 128;
+  private const long MEMBERS = 256;
   private const long IDENTITY_BYTES = 32;
-  private const long IDENTITY_ARENA_BYTES = 20032;
-  private const long IDENTITY_INPUT_BYTES = 20000;
-  private const long MAX_AGGREGATES_PER_MODULE = 64;
-  private const long MAX_DIRECT_DEPENDENCIES = 64;
-  private const long MAX_CASES_PER_MODULE = 128;
-  private const long MAX_MEMBERS_PER_MODULE = 256;
-  private const long MEMBER_ROWS = 1024;
+  private const long DEPENDENCIES = 64;
+  private const long HEADER_BYTES = 34 + 3 * IDENTITY_BYTES + 4 * 8;
+  private const long ROW_BYTES = 8 * (8 * AGGREGATES + 4 * CASES + 4 * MEMBERS);
+  private const long INPUT_BYTES = HEADER_BYTES + DEPENDENCIES * IDENTITY_BYTES + ROW_BYTES;
+  private const long ARENA_BYTES = INPUT_BYTES + IDENTITY_BYTES;
 
-  private long writeSigned(long value, borrow mut bytes input, long cursor) {
-    long remaining = value;
-    long index = 0;
-    while (index < 8) limit 8 {
-      long octet = remaining % 256;
-      if (octet < 0) {
-        octet += 256;
-      }
-
-      setByte(input, cursor + index, octet);
-      remaining = (remaining - octet) / 256;
-      index += 1;
+  // Walk the member prefix exactly once. Record and sequence members have
+  // no case. The variant pass below checks each field against its own arm.
+  private void fields(long owner, long arm, long first, long count, borrow mut words members) {
+    long row = first;
+    while (row < first + count) limit MEMBERS {
+      assert(members[row] == owner);
+      assert(members[MEMBERS + row] == arm);
+      row += 1;
     }
-
-    return cursor + 8;
   }
 
-  private long copyIdentity(borrow byteview identity, borrow mut bytes input, long cursor) {
-    assert(bufferLength(identity) == IDENTITY_BYTES);
-    long index = 0;
-    while (index < IDENTITY_BYTES) limit IDENTITY_BYTES {
-      setByte(input, cursor + index, identity[index]);
-      index += 1;
+  private void variant(
+    long owner,
+    long first,
+    long count,
+    long field,
+    long size,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    assert(0 < count);
+    long end = field + size;
+    long arm = first;
+    while (arm < first + count) limit CASES {
+      assert(cases[arm] == owner);
+      assert(cases[2 * CASES + arm] == field);
+      long width = cases[3 * CASES + arm];
+      assert(artifactRange(field, width, end));
+      fields(owner, arm, field, width, members);
+      field += width;
+      arm += 1;
     }
 
-    return cursor + IDENTITY_BYTES;
+    assert(field == end);
   }
 
-  private boolean validWindow(long first, long count, long total) {
-    boolean valid = true;
-    if (first < 0) {
-      valid = false;
-    }
+  // A range can fit its backing and still overlap a preceding descriptor.
+  // Require consecutive runs in both tables, including empty records and arms.
+  private void requireLayout(
+    long owner,
+    long aggregateCount,
+    long caseCount,
+    long memberCount,
+    borrow mut words aggregates,
+    borrow mut words cases,
+    borrow mut words members
+  ) {
+    assert(bufferLength(aggregates) == 9 * AGGREGATES);
+    assert(bufferLength(cases) == 4 * CASES);
+    assert(bufferLength(members) == 4 * MEMBERS);
+    assert(artifactRange(owner, 1, 512));
+    assert(artifactRange(0, aggregateCount, AGGREGATES));
+    assert(artifactRange(0, caseCount, CASES));
+    assert(artifactRange(0, memberCount, MEMBERS));
 
-    if (count < 0) {
-      valid = false;
-    }
+    long arm = 0;
+    long field = 0;
+    long row = 0;
+    while (row < aggregateCount) limit AGGREGATES {
+      long kind = aggregates[row];
+      assert(0 < kind);
+      assert(kind < 5);
+      assert(aggregates[AGGREGATES + row] == owner);
+      assert(aggregates[4 * AGGREGATES + row] == arm);
+      assert(aggregates[6 * AGGREGATES + row] == field);
+      long arms = aggregates[5 * AGGREGATES + row];
+      long width = aggregates[7 * AGGREGATES + row];
+      assert(artifactRange(arm, arms, caseCount));
+      assert(artifactRange(field, width, memberCount));
 
-    if (total < first) {
-      valid = false;
-    }
+      if (kind == 4) {
+        variant(row, arm, arms, field, width, cases, members);
+      } else {
+        assert(arms == 0);
+        if (kind != 1) {
+          assert(width == 1);
+          long extent = aggregates[8 * AGGREGATES + row];
+          if (kind == 2) {
+            assert(0 < extent);
+          } else {
+            assert(extent == -1);
+          }
+        }
 
-    if (valid) {
-      if (total - first < count) {
-        valid = false;
+        fields(row, -1, field, width, members);
       }
+
+      arm += arms;
+      field += width;
+      row += 1;
     }
 
-    return valid;
+    assert(arm == caseCount);
+    assert(field == memberCount);
+  }
+
+  // All three tables use row-major order in the digest. Only the descriptor
+  // table omits a column. The module identity already names the checked owner.
+  private long writeRows(
+    borrow mut words rows,
+    long count,
+    long stride,
+    borrow mut bytes input,
+    long cursor
+  ) {
+    long row = 0;
+    while (row < count) limit MEMBERS {
+      cursor = writeProductWord(rows[row], input, cursor);
+      long cell = row + stride;
+      if (stride == AGGREGATES) {
+        cell += stride;
+      }
+
+      while (cell < bufferLength(rows)) limit 7 {
+        cursor = writeProductWord(rows[cell], input, cursor);
+        cell += stride;
+      }
+
+      row += 1;
+    }
+
+    return cursor;
+  }
+
+  private long writeHeader(
+    borrow byteview packageIdentity,
+    borrow byteview moduleIdentity,
+    borrow byteview digest,
+    long count,
+    borrow byteview dependencies,
+    borrow mut bytes input
+  ) {
+    writeAscii(input, 0, "wheeler-aggregate-module-product-1");
+    long cursor = writeProductIdentities(packageIdentity, 0, 1, input, 34);
+    cursor = writeProductIdentities(moduleIdentity, 0, 1, input, cursor);
+    cursor = writeProductIdentities(digest, 0, 1, input, cursor);
+    cursor = writeProductWord(count, input, cursor);
+    return writeProductIdentities(dependencies, 0, count, input, cursor);
   }
 
   /// Publishes one stable identity after every packed layout row validates.
@@ -89,129 +178,44 @@ classical class AggregateIdentities {
     assert(artifactLength < bufferLength(artifact) + 1);
     assert(bufferLength(packageIdentity) == IDENTITY_BYTES);
     assert(bufferLength(moduleIdentity) == IDENTITY_BYTES);
-    assert(-1 < dependencyCount);
-    assert(dependencyCount < MAX_DIRECT_DEPENDENCIES + 1);
-    assert(bufferLength(dependencyIdentities) == DEPENDENCY_IDENTITY_BYTES);
-    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
-    assert(bufferLength(caseRows) == CASE_ROWS);
-    assert(bufferLength(memberRows) == MEMBER_ROWS);
+    assert(artifactRange(0, dependencyCount, DEPENDENCIES));
+    assert(bufferLength(dependencyIdentities) == DEPENDENCIES * IDENTITY_BYTES);
     assert(bufferLength(identity) == IDENTITY_BYTES);
-    assert(-1 < owner);
-    assert(-1 < aggregateCount);
-    assert(aggregateCount < MAX_AGGREGATES_PER_MODULE + 1);
-    assert(-1 < caseCount);
-    assert(caseCount < MAX_CASES_PER_MODULE + 1);
-    assert(-1 < memberCount);
-    assert(memberCount < MAX_MEMBERS_PER_MODULE + 1);
+    requireLayout(
+      owner,
+      aggregateCount,
+      caseCount,
+      memberCount,
+      aggregateRows,
+      caseRows,
+      memberRows
+    );
 
-    region inputArena = new region(/* bytes= */ IDENTITY_ARENA_BYTES, /* allocations= */ 2);
-    bytes input = allocateBytes(inputArena, IDENTITY_INPUT_BYTES);
-    bytes artifactIdentity = allocateBytes(inputArena, IDENTITY_BYTES);
-    region artifactHashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(artifact, 0, artifactLength, artifactIdentity, artifactHashArena);
+    region arena = new region(ARENA_BYTES, 2);
+    bytes input = allocateBytes(arena, INPUT_BYTES);
+    bytes digest = allocateBytes(arena, IDENTITY_BYTES);
+    region hash = new region(1200, 3);
+    hashSha256Range(artifact, 0, artifactLength, digest, hash);
 
-    writeAscii(input, 0, "wheeler-aggregate-module-product-1");
-    long cursor = 34;
-    cursor = copyIdentity(packageIdentity, input, cursor);
-    cursor = copyIdentity(moduleIdentity, input, cursor);
-    cursor = copyIdentity(artifactIdentity, input, cursor);
-    cursor = writeSigned(dependencyCount, input, cursor);
-    long dependencyByte = 0;
-    while (dependencyByte < dependencyCount * IDENTITY_BYTES) limit DEPENDENCY_IDENTITY_BYTES {
-      setByte(input, cursor + dependencyByte, dependencyIdentities[dependencyByte]);
-      dependencyByte += 1;
-    }
+    long cursor = writeHeader(
+      packageIdentity,
+      moduleIdentity,
+      digest,
+      dependencyCount,
+      dependencyIdentities,
+      input
+    );
+    drop(digest);
 
-    cursor += dependencyCount * IDENTITY_BYTES;
-    cursor = writeSigned(aggregateCount, input, cursor);
-    cursor = writeSigned(caseCount, input, cursor);
-    cursor = writeSigned(memberCount, input, cursor);
-
-    long aggregate = 0;
-    while (aggregate < aggregateCount) limit MAX_AGGREGATES_PER_MODULE {
-      long kind = aggregateRows[aggregate];
-      assert(0 < kind);
-      assert(kind < 5);
-      assert(aggregateRows[64 + aggregate] == owner);
-      long firstCase = aggregateRows[256 + aggregate];
-      long aggregateCases = aggregateRows[320 + aggregate];
-      long firstMember = aggregateRows[384 + aggregate];
-      long aggregateMembers = aggregateRows[448 + aggregate];
-      assert(validWindow(firstCase, aggregateCases, caseCount));
-      assert(validWindow(firstMember, aggregateMembers, memberCount));
-      if (kind == 1) {
-        assert(aggregateCases == 0);
-      }
-
-      if (kind == 2) {
-        assert(aggregateMembers == 1);
-        assert(0 < aggregateRows[512 + aggregate]);
-      }
-
-      if (kind == 3) {
-        assert(aggregateMembers == 1);
-        assert(aggregateRows[512 + aggregate] == -1);
-      }
-
-      if (kind == 4) {
-        assert(0 < aggregateCases);
-      }
-
-      cursor = writeSigned(kind, input, cursor);
-      cursor = writeSigned(aggregateRows[128 + aggregate], input, cursor);
-      cursor = writeSigned(aggregateRows[192 + aggregate], input, cursor);
-      cursor = writeSigned(firstCase, input, cursor);
-      cursor = writeSigned(aggregateCases, input, cursor);
-      cursor = writeSigned(firstMember, input, cursor);
-      cursor = writeSigned(aggregateMembers, input, cursor);
-      cursor = writeSigned(aggregateRows[512 + aggregate], input, cursor);
-      aggregate += 1;
-    }
-
-    long nextCase = 0;
-    while (nextCase < caseCount) limit MAX_CASES_PER_MODULE {
-      long caseAggregate = caseRows[nextCase];
-      assert(-1 < caseAggregate);
-      assert(caseAggregate < aggregateCount);
-      assert(aggregateRows[caseAggregate] == 4);
-      long caseFirstMember = caseRows[256 + nextCase];
-      long caseMembers = caseRows[384 + nextCase];
-      assert(validWindow(caseFirstMember, caseMembers, memberCount));
-      cursor = writeSigned(caseAggregate, input, cursor);
-      cursor = writeSigned(caseRows[128 + nextCase], input, cursor);
-      cursor = writeSigned(caseFirstMember, input, cursor);
-      cursor = writeSigned(caseMembers, input, cursor);
-      nextCase += 1;
-    }
-
-    long member = 0;
-    while (member < memberCount) limit MAX_MEMBERS_PER_MODULE {
-      long memberAggregate = memberRows[member];
-      assert(-1 < memberAggregate);
-      assert(memberAggregate < aggregateCount);
-      long memberCase = memberRows[256 + member];
-      if (aggregateRows[memberAggregate] == 4) {
-        assert(-1 < memberCase);
-        assert(memberCase < caseCount);
-        assert(caseRows[memberCase] == memberAggregate);
-      } else {
-        assert(memberCase == -1);
-      }
-
-      cursor = writeSigned(memberAggregate, input, cursor);
-      cursor = writeSigned(memberCase, input, cursor);
-      cursor = writeSigned(memberRows[512 + member], input, cursor);
-      cursor = writeSigned(memberRows[768 + member], input, cursor);
-      member += 1;
-    }
-
-    assert(cursor < IDENTITY_INPUT_BYTES + 1);
-    region productHashArena = new region(/* bytes= */ 1200, /* allocations= */ 3);
-    hashSha256Range(input, 0, cursor, identity, productHashArena);
-    drop(productHashArena);
-    drop(artifactHashArena);
-    drop(artifactIdentity);
+    cursor = writeProductWord(aggregateCount, input, cursor);
+    cursor = writeProductWord(caseCount, input, cursor);
+    cursor = writeProductWord(memberCount, input, cursor);
+    cursor = writeRows(aggregateRows, aggregateCount, AGGREGATES, input, cursor);
+    cursor = writeRows(caseRows, caseCount, CASES, input, cursor);
+    cursor = writeRows(memberRows, memberCount, MEMBERS, input, cursor);
+    hashSha256Range(input, 0, cursor, identity, hash);
+    drop(hash);
     drop(input);
-    drop(inputArena);
+    drop(arena);
   }
 }

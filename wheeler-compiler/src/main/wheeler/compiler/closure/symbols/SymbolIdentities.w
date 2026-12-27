@@ -4,6 +4,7 @@ module wheeler.compiler.closure.symbol_identities;
 
 import wheeler.compiler.closure.manifest_assertions;
 import wheeler.compiler.closure.plan;
+import wheeler.compiler.encoding;
 import wheeler.crypto.sha256;
 
 classical class CountedSymbolIdentities {
@@ -12,22 +13,6 @@ classical class CountedSymbolIdentities {
   private const long SYMBOL_IDENTITY_BYTES = 32;
   private const long SYMBOL_IDENTITY_INPUT_BYTES = 350;
   private const long SYMBOL_IDENTITY_STORAGE_BYTES = 524288;
-
-  private long hexNibble(long scalar) {
-    if (47 < scalar) {
-      if (scalar < 58) {
-        return scalar - 48;
-      }
-    }
-
-    if (96 < scalar) {
-      if (scalar < 103) {
-        return scalar - 87;
-      }
-    }
-
-    return -1;
-  }
 
   private void writeIdentityInput(
     borrow byteview archive,
@@ -43,16 +28,9 @@ classical class CountedSymbolIdentities {
     borrow mut bytes input
   ) {
     writeAscii(input, 0, "wheeler-module-symbol-1");
-    long cursor = 0;
-    while (cursor < SYMBOL_IDENTITY_BYTES) limit SYMBOL_IDENTITY_BYTES {
-      setByte(input, 23 + cursor, packageIdentity[cursor]);
-      long high = hexNibble(manifest[moduleIdentityStart + cursor * 2]);
-      long low = hexNibble(manifest[moduleIdentityStart + cursor * 2 + 1]);
-      assert(-1 < high);
-      assert(-1 < low);
-      setByte(input, 55 + cursor, high * 16 + low);
-      cursor += 1;
-    }
+    assert(
+      writeProductOwner(packageIdentity, 0, manifest, moduleIdentityStart, input, 23) == 87
+    );
 
     setByte(input, 87, symbolKinds[symbol]);
     setByte(input, 88, symbolVisibilities[symbol]);
@@ -64,7 +42,8 @@ classical class CountedSymbolIdentities {
     setByte(input, 91, nameLength / 256 % 256);
     setByte(input, 92, 0);
     setByte(input, 93, 0);
-    cursor = 0;
+
+    long cursor = 0;
     while (cursor < nameLength) limit 256 {
       setByte(input, 94 + cursor, archive[symbolStarts[symbol] + cursor]);
       cursor += 1;
