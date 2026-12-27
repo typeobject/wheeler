@@ -13,18 +13,27 @@ public final class BootstrapCompilerOptionsParser {
     CanonicalYaml.fields(root, Set.of("schema", "compiler"), "compiler options");
     int schema = CanonicalYaml.integer(
         CanonicalYaml.required(root, "schema", "compiler options"), "schema");
-    if (schema != BootstrapCompilerOptions.SCHEMA_VERSION) {
+    if (schema != 1 && schema != BootstrapCompilerOptions.SCHEMA_VERSION) {
       throw new PackageFormatException("Unsupported compiler options schema " + schema);
     }
     CanonicalYaml.Mapping compiler = CanonicalYaml.mapping(
         CanonicalYaml.required(root, "compiler", "compiler options"), "compiler options.compiler");
-    CanonicalYaml.fields(compiler, Set.of("profile", "source-maps"), "compiler options.compiler");
+
+    boolean packed = schema == BootstrapCompilerOptions.SCHEMA_VERSION;
+    CanonicalYaml.fields(compiler, packed ? Set.of("profile", "source-maps", "packed-frames")
+        : Set.of("profile", "source-maps"), "compiler options.compiler");
+    if (packed && !CanonicalYaml.bool(
+        CanonicalYaml.required(compiler, "packed-frames", "compiler options.compiler"),
+        "packed-frames")) {
+      throw new PackageFormatException("Schema 2 requires packed frames");
+    }
+
     return new BootstrapCompilerOptions(
         CanonicalYaml.string(
             CanonicalYaml.required(compiler, "profile", "compiler options.compiler"), "profile"),
         CanonicalYaml.bool(
             CanonicalYaml.required(compiler, "source-maps", "compiler options.compiler"),
-            "source-maps"));
+            "source-maps"), packed);
   }
 
   private static String strictUtf8(byte[] bytes) {

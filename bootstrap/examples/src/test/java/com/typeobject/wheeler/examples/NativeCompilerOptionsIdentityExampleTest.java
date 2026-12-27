@@ -60,6 +60,22 @@ final class NativeCompilerOptionsIdentityExampleTest {
         .getBytes(StandardCharsets.UTF_8));
   }
 
+  @Test
+  void bindsTheLayoutToTheOptionsIdentity() throws Exception {
+    Program program = program();
+    var options = new BootstrapCompilerOptions("bootstrap-1", false, true);
+    VirtualMachine machine = vm(program, options.canonicalBytes());
+    machine.run();
+
+    assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(options.canonicalBytes()),
+        machine.hostOutput());
+    String text = options.canonicalText();
+    assertNoIdentity(program, text.replace("schema: 2", "schema: 1").getBytes(StandardCharsets.UTF_8));
+    assertNoIdentity(program, text.replace("true", "false").getBytes(StandardCharsets.UTF_8));
+    assertNoIdentity(program, text.replace("  packed-frames: true\n", "")
+        .getBytes(StandardCharsets.UTF_8));
+  }
+
   private static Program program() throws Exception {
     return new WheelerCompiler().compileModuleFiles(
         Map.of(

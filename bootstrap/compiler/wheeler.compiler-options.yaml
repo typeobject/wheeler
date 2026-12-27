@@ -1,0 +1,5 @@
+schema: 2
+compiler:
+  profile: "bootstrap-1"
+  source-maps: false
+  packed-frames: true

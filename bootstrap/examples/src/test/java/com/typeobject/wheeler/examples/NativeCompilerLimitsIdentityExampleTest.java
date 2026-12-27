@@ -52,6 +52,27 @@ final class NativeCompilerLimitsIdentityExampleTest {
         .getBytes(StandardCharsets.UTF_8));
   }
 
+  @Test
+  void countsCommittedTransitionsSeparatelyFromProgramSteps() throws Exception {
+    Program program = program();
+    var host = new BootstrapCompilerLimits.HostExecution(4_194_304, 4_000_000_000L);
+    var limits = new BootstrapCompilerLimits(32_768, 4_096, 256, 4_096, 16_384,
+        131_072, 1, 33_554_432, 1_024, 4_000_000, host);
+    VirtualMachine machine = vm(program, limits.canonicalBytes());
+    machine.run();
+
+    assertArrayEquals(MessageDigest.getInstance("SHA-256").digest(limits.canonicalBytes()),
+        machine.hostOutput());
+    assertEquals(12, machine.global("limitCount"));
+    String text = limits.canonicalText();
+    for (String invalid : new String[] {
+        text.replace("schema: 2", "schema: 1"), text.replace("4194304", "4194305"),
+        text.replace("4000000000", "4000000001"), text.replace("4000000000", "04000000000"),
+        text.replace("steps: 4000000", "steps: 4000000000"), text.replace("4000000000", "0")}) {
+      assertNoIdentity(program, invalid.getBytes(StandardCharsets.UTF_8));
+    }
+  }
+
   private static Program program() throws Exception {
     return new WheelerCompiler().compileModuleFiles(
         Map.of(

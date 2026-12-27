@@ -33,7 +33,7 @@ classical class NativeCompilerOptionsIdentity {
     return 17;
   }
 
-  /// Publishes SHA-256 only for exact canonical schema-1 options.
+  /// Publishes SHA-256 after checking source-order or packed options.
   ///
   /// - Effects: Mutates fixture state and caller-owned identity output.
   entry void main(borrow byteview source, borrow mut bytes identity) {
@@ -42,6 +42,11 @@ classical class NativeCompilerOptionsIdentity {
     region arena = new region(1300, 6);
     bytes expected = allocateBytes(arena, 64);
     long expectedLength = writeHeader(expected);
+    boolean packed = source[8] == 50;
+    if (packed) {
+      setByte(expected, 8, 50);
+    }
+
     long cursor = consumeMetadata(source, 0, expected, expectedLength);
     long profileStart = cursor;
     while (cursor < bufferLength(source)) limit 128 {
@@ -70,6 +75,12 @@ classical class NativeCompilerOptionsIdentity {
 
     setByte(expected, 0, 10);
     cursor = consumeMetadata(source, cursor, expected, 1);
+    if (packed) {
+      writeAscii(expected, 0, "  packed-frames: true");
+      setByte(expected, 21, 10);
+      cursor = consumeMetadata(source, cursor, expected, 22);
+    }
+
     requireMetadata(cursor == bufferLength(source));
     publishSha256(source, identity, arena);
     profileLength = parsedProfileLength;

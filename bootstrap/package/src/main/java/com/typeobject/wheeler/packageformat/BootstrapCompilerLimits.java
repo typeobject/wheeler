@@ -16,10 +16,27 @@ public record BootstrapCompilerLimits(
     int diagnostics,
     int heapBytes,
     int stackDepth,
-    int steps) {
-  public static final int SCHEMA_VERSION = 1;
+    int steps,
+    HostExecution host) {
+  public static final int SCHEMA_VERSION = 2;
   public static final String FILE_NAME = "wheeler.compiler-limits.yaml";
   private static final int MAX_LIMIT = 1_073_741_824;
+
+  /** A committed host run discards rewind history and counts each VM transition. */
+  public record HostExecution(int outputBytes, long committedTransitions) {
+    public HostExecution {
+      if (outputBytes < 1 || outputBytes > 4 * 1024 * 1024
+          || committedTransitions < 1 || committedTransitions > 4_000_000_000L) {
+        throw new PackageFormatException("Invalid compiler host execution limits");
+      }
+    }
+  }
+
+  public BootstrapCompilerLimits(int sourceBytes, int tokens, int nesting, int declarations,
+      int symbols, int instructions, int diagnostics, int heapBytes, int stackDepth, int steps) {
+    this(sourceBytes, tokens, nesting, declarations, symbols, instructions, diagnostics,
+        heapBytes, stackDepth, steps, null);
+  }
 
   public BootstrapCompilerLimits {
     positive(sourceBytes, "source bytes");
@@ -35,7 +52,12 @@ public record BootstrapCompilerLimits(
   }
 
   public String canonicalText() {
-    return "schema: " + SCHEMA_VERSION + "\n"
+    // The step claim in the artifact governs run(). A host driving single
+    // transitions needs a separate ceiling and a fixed output buffer size.
+    String execution = host == null ? "" : field("output-bytes", host.outputBytes())
+        + field("committed-transitions", host.committedTransitions());
+
+    return "schema: " + (host == null ? 1 : SCHEMA_VERSION) + "\n"
         + "limits:\n"
         + field("source-bytes", sourceBytes)
         + field("tokens", tokens)
@@ -46,7 +68,8 @@ public record BootstrapCompilerLimits(
         + field("diagnostics", diagnostics)
         + field("heap-bytes", heapBytes)
         + field("stack-depth", stackDepth)
-        + field("steps", steps);
+        + field("steps", steps)
+        + execution;
   }
 
   public byte[] canonicalBytes() {
@@ -62,7 +85,7 @@ public record BootstrapCompilerLimits(
     }
   }
 
-  private static String field(String name, int value) {
+  private static String field(String name, long value) {
     return "  " + name + ": " + value + "\n";
   }
 
