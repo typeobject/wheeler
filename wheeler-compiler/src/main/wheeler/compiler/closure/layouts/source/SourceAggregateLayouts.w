@@ -81,6 +81,28 @@ classical class SourceAggregateLayouts {
     return TYPE_VARIANT;
   }
 
+  /// Linked sequences can refer to a nominal in the completed declaration
+  /// prefix. Its row sits above all serialized type codes until linking.
+  public boolean validSequenceElement(long type) {
+    if (type == TYPE_SIGNED) {
+      return true;
+    }
+
+    if (type == TYPE_BOOLEAN) {
+      return true;
+    }
+
+    if (type == TYPE_DONE) {
+      return true;
+    }
+
+    if (type < TYPE_SOURCE_METADATA_SCALE) {
+      return false;
+    }
+
+    return type - TYPE_SOURCE_METADATA_SCALE < 4096;
+  }
+
   private long memberType(
     long member,
     borrow mut words source,
@@ -340,8 +362,7 @@ classical class SourceAggregateLayouts {
           // This cell has no counterpart in the source field table.
           assert(field < MAX_MEMBERS);
           long element = source[640 + row];
-          assert(0 < element);
-          assert(element < TYPE_DONE + 1);
+          assert(validSequenceElement(element));
           set(members, field, row);
           set(members, 256 + field, -1);
           set(members, 512 + field, -1);

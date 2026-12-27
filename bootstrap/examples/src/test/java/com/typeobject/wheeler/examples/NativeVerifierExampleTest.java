@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
+import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.core.vm.VmTrap;
 import java.nio.ByteBuffer;
@@ -16,14 +17,50 @@ import org.junit.jupiter.api.Test;
 /** Conformance tests for Wheeler-native canonical bytecode verification. */
 class NativeVerifierExampleTest {
   @Test
-  void wheelerVerifiesACanonicalBinaryArtifactAndRewinds() throws Exception {
+  void checksVariantElementIdsInBothSequenceTables() throws Exception {
+    var verifier = verifierProgram();
+    byte[] artifact = new WheelerCompiler().compileToBytecode("""
+        classical class Sequences {
+          variant Item { case Missing(); case Found(long n); }
+          void accept(Item[1] items, Item[] part) {}
+          entry void main() {}
+        }
+        """);
+    var accepted = VirtualMachine.withBinaryInput(verifier, artifact);
+    accepted.run();
+    assertEquals(1, accepted.global("verification"));
+
+    // No operation reads these arguments. Only the descriptor pass can
+    // catch an unknown element ID or an array with no elements.
+    var data = ByteBuffer.wrap(artifact).order(ByteOrder.LITTLE_ENDIAN);
+    int types = Math.toIntExact(data.getLong(40 + 2 * 32 + 8));
+    int arrayElement = types + 16;
+    int sliceElement = arrayElement + 16;
+    for (int offset : new int[] {arrayElement, sliceElement}) {
+      assertEquals(0x20000000, data.getInt(offset));
+      byte[] damaged = artifact.clone();
+      damaged[offset] = 1;
+      assertThrows(VmTrap.class, VirtualMachine.withBinaryInput(verifier, damaged)::run);
+    }
+
+    assertEquals(1, data.getInt(arrayElement + 4));
+    artifact[arrayElement + 4] = 0;
+    assertThrows(VmTrap.class, VirtualMachine.withBinaryInput(verifier, artifact)::run);
+  }
+
+  private static Program verifierProgram() throws Exception {
     Path root = Path.of("../wheeler-conformance/src/main/wheeler/compiler");
     var modules = new LinkedHashMap<>(
         CompilerSources.moduleClosure("wheeler.compiler.verifier"));
     CoreSources.addBinaryClosure(modules);
     modules.put("NativeVerifier.w", Files.readString(root.resolve("NativeVerifier.w")));
-    var verifier = new WheelerCompiler().compileModuleFiles(
+    return new WheelerCompiler().compileModuleFiles(
         modules, "wheeler.conformance.compiler.native_verifier");
+  }
+
+  @Test
+  void wheelerVerifiesACanonicalBinaryArtifactAndRewinds() throws Exception {
+    var verifier = verifierProgram();
     WheelerCompiler compiler = new WheelerCompiler();
     byte[] artifact = compiler.compileToBytecode(
         "classical class NativeSubject { state long value = 4; "

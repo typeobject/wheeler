@@ -191,8 +191,11 @@ source names. The compiler links record, variant and enum declarations even
 from a module with no functions. Fields can name local types, public types
 from direct imports and fixed scalar arrays. A local name hides bare imports.
 Use `module::Type` to select one of two imports that export the same name.
-Equal arrays share one descriptor across modules. The signature index uses
-the same lookup for parameters and results. A public signature cannot expose
+Arrays and slices can hold local and imported nominal values. Two uses share
+a descriptor when their elements resolve to the same type and their extents
+match. A qualifier selects the element's module even when a local declaration
+has the same name. The signature index uses the same lookup for parameters
+and results. A public signature cannot expose
 a private type. A byte view or slice cannot escape as a result. The locked
 frame admits one leaf library.
 

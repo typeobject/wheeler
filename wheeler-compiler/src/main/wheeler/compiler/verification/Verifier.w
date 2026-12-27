@@ -107,7 +107,13 @@ classical class Verifier {
     return code == TYPE_DONE;
   }
 
-  private boolean element(long code, long records) {
+  // Sequence elements and individual fields use the same nominal IDs.
+  // The caller limits which descriptors a field can see.
+  private boolean element(long code, long records, long variants) {
+    if ((code & TYPE_KIND_MASK) == TYPE_VARIANT) {
+      return typeDescriptor(code) < variants;
+    }
+
     if ((code & TYPE_KIND_MASK) == TYPE_RECORD) {
       return typeDescriptor(code) < records;
     }
@@ -220,15 +226,9 @@ classical class Verifier {
       }
 
       long code = readUnsigned(artifact, cursor + 4, 4);
-      if ((code & TYPE_KIND_MASK) == TYPE_VARIANT) {
-        if (variants < typeDescriptor(code) + 1) {
+      if (element(code, records, variants) == false) {
+        if (scalarArray(artifact, arrayTable, arrays, code) == false) {
           return false;
-        }
-      } else {
-        if (element(code, records) == false) {
-          if (scalarArray(artifact, arrayTable, arrays, code) == false) {
-            return false;
-          }
         }
       }
 
@@ -291,6 +291,7 @@ classical class Verifier {
     long end,
     long count,
     long records,
+    long variants,
     long width
   ) {
     if (MAX_AGGREGATES < count) {
@@ -308,12 +309,19 @@ classical class Verifier {
         return -1;
       }
 
-      if (element(readUnsigned(artifact, cursor + 4, 4), records) == false) {
+      if (
+        element(readUnsigned(artifact, cursor + 4, 4), records, variants) == false
+      ) {
         return -1;
       }
 
       if (width == 12) {
-        if (INTERPRETER_AGGREGATE_FIELDS < readUnsigned(artifact, cursor + 8, 4)) {
+        long extent = readUnsigned(artifact, cursor + 8, 4);
+        if (extent == 0) {
+          return -1;
+        }
+
+        if (INTERPRETER_AGGREGATE_FIELDS < extent) {
           return -1;
         }
       }
@@ -352,7 +360,15 @@ classical class Verifier {
     }
 
     long arrays = readUnsigned(artifact, arrayTable, 4);
-    long sliceTable = sequenceEnd(artifact, arrayTable + 4, end, arrays, records, 12);
+    long sliceTable = sequenceEnd(
+      artifact,
+      arrayTable + 4,
+      end,
+      arrays,
+      records,
+      variants,
+      12
+    );
     if (sliceTable < 0) {
       return invalid;
     }
@@ -377,7 +393,9 @@ classical class Verifier {
     }
 
     long slices = readUnsigned(artifact, sliceTable, 4);
-    if (sequenceEnd(artifact, sliceTable + 4, end, slices, records, 8) != end) {
+    if (
+      sequenceEnd(artifact, sliceTable + 4, end, slices, records, variants, 8) != end
+    ) {
       return invalid;
     }
 

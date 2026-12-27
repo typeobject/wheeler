@@ -115,7 +115,13 @@ classical class LinkedAggregateSections {
 
     long target = type - TYPE_SOURCE_METADATA_SCALE;
     assert(target < row);
-    assert(aggregates[MAX_AGGREGATES + target] != owner);
+    if (aggregates[MAX_AGGREGATES + target] == owner) {
+      // A sequence uses a closure reference even for a local element.
+      // Named fields in this module must use their local type IDs.
+      assert(1 < aggregates[row]);
+      assert(aggregates[row] < 4);
+    }
+
     long id = ids[target];
     assert(-1 < id);
     assert(id < total);
@@ -299,9 +305,9 @@ classical class LinkedAggregateSections {
         if (first == row) {
           assert(ids[row] == count);
           long field = aggregates[6 * MAX_AGGREGATES + row];
-          long type = linkedTypeCode(
+          long type = linkedFieldType(
             members[3 * MAX_MEMBERS + field],
-            aggregates[MAX_AGGREGATES + row],
+            row,
             total,
             aggregates,
             ids
