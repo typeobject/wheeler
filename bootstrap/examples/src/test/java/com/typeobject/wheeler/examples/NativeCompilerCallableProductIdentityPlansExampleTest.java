@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 final class NativeCompilerCallableProductIdentityPlansExampleTest {
   @Test
   void rebasesInstructionIdentitiesWithoutChangingTheirBytes() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(false));
+    VirtualMachine machine = new VirtualMachine(program(""));
 
     CompilerMachineRunner.runWithoutRewindHistory(machine);
 
@@ -29,7 +29,7 @@ final class NativeCompilerCallableProductIdentityPlansExampleTest {
 
   @Test
   void rejectsOwnerForgeryWithoutChangingCallerRows() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(true));
+    VirtualMachine machine = new VirtualMachine(program("set(identityRows, 2, 1);"));
 
     CompilerMachineRunner.runWithoutRewindHistory(machine);
 
@@ -39,7 +39,46 @@ final class NativeCompilerCallableProductIdentityPlansExampleTest {
     assertEquals(93, machine.global("firstIdentityByte"));
   }
 
-  private static Program program(boolean forgedOwner) throws Exception {
+  @Test
+  void rejectsForgedInstructionRunsBeforeCopyingEarlierDigests() throws Exception {
+    for (String change : new String[] {
+        "set(identityRows, 4099, 9223372036854775807);",
+        "set(identityRows, 8195, 9223372036854775807);",
+        "set(compositions, 16385, 9223372036854775807);",
+        "set(identityRows, 4096, 9223372036854775807);",
+        "set(compositions, 16386, -1);",
+        "set(compositions, 16386, 65534);",
+        "set(identityRows, 12289, 2); set(identityRows, 16385, 7);",
+        "set(identityRows, 12289, 2); set(identityRows, 16384, 9223372036854775807);"}) {
+      var machine = new VirtualMachine(program(change));
+
+      CompilerMachineRunner.runWithoutRewindHistory(machine);
+
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(91, machine.global("firstOwner"));
+      assertEquals(92, machine.global("firstInstruction"));
+      assertEquals(93, machine.global("firstIdentityByte"));
+    }
+  }
+
+  @Test
+  void carriesTheLastInstructionAndAllIdentityBytesAndRewinds() throws Exception {
+    var machine = new VirtualMachine(program("""
+        set(compositions, 16386, 65533);
+        set(identityRows, 8196, 1);
+        """));
+    var before = machine.snapshot();
+
+    machine.run();
+
+    assertEquals(1, machine.global("valid"));
+    assertEquals(65534, machine.global("secondCallableInstruction"));
+
+    while (machine.historySize() > 0) machine.rewindOne();
+    assertEquals(before, machine.snapshot());
+  }
+
+  private static Program program(String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_product_identity_plans"));
@@ -79,7 +118,7 @@ final class NativeCompilerCallableProductIdentityPlansExampleTest {
             set(compositions, 20482, 2);
             set(identityRows, 0, 0);
             set(identityRows, 1, 0);
-            set(identityRows, 2, %d);
+            set(identityRows, 2, 0);
             set(identityRows, 3, 0);
             set(identityRows, 4, 1);
             set(identityRows, 4096, -1);
@@ -118,6 +157,10 @@ final class NativeCompilerCallableProductIdentityPlansExampleTest {
             set(outputRows, 0, 91);
             set(outputRows, 4096, 92);
             setByte(outputIdentities, 0, 93);
+            set(outputRows, 5, 94);
+            setByte(outputIdentities, 160, 95);
+            %s
+
             CallableProductIdentityPlan plan = materializeCallableProductIdentityPlans(
               /* compositionCount= */ 3,
               compositions,
@@ -127,7 +170,14 @@ final class NativeCompilerCallableProductIdentityPlansExampleTest {
               outputRows,
               outputIdentities
             );
+            assert(outputRows[5] == 94);
+            assert(outputIdentities[160] == 95);
             if (plan.valid) {
+              long check = 0;
+              while (check < 160) limit 160 {
+                assert(outputIdentities[check] == identities[check]);
+                check += 1;
+              }
               valid = 1;
             }
             identityCount = plan.identityCount;
@@ -148,7 +198,7 @@ final class NativeCompilerCallableProductIdentityPlansExampleTest {
             drop(products);
           }
         }
-        """.formatted(forgedOwner ? 1 : 0));
+        """.formatted(change));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.callable_product_identity_plans");
   }

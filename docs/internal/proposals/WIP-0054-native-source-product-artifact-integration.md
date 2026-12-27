@@ -235,6 +235,10 @@ protects. Expansion needs measured evidence and a separate patch.
 - [x] WIP-0068 sends callable-free sources directly to artifact emission without
   parser projection or structured-product allocation.
 - [x] WIP-0057 carries call relocations and ownership through composed windows.
+- [x] The block planner checks each root and its open ancestors. The instruction
+  planner indexes all lexical ordinals and assigns one window per root statement.
+  It uses 65,536 scratch bytes. The identity planner stages only the rebased
+  instructions in 32,768 bytes. All three preserve unused rows and fit 256 locals.
 - [x] The archive entry, call target join and import selection fit 256 locals
   per function. Local and imported signatures share loan conversion. Tests
   cover duplicate identities across header ranks, a difference in the last

@@ -2,16 +2,143 @@
 
 module wheeler.compiler.closure.callable_block_plans;
 
+import wheeler.compiler.closure.source_statement_products;
+
 classical class CallableBlockPlans {
-  private const long BLOCK_CAPACITY = 1024;
-  private const long BLOCK_ROWS = 6144;
-  private const long CALLABLE_CAPACITY = 64;
-  private const long PLAN_ROWS = 256;
-  private const long STATEMENT_CAPACITY = 4096;
-  private const long STATEMENT_ROWS = 24576;
+  private const long BLOCKS = 1024;
+  private const long CALLABLES = 64;
+  private const long STATEMENTS = 4096;
+  private const long PLAN_ROWS = 4 * CALLABLES;
+  private const long STAGING_BYTES = PLAN_ROWS * 8;
 
   /// Reports one complete callable-to-root-block plan table.
   public record CallableBlockPlan(long callableCount, boolean valid) {}
+
+  // Blocks arrive in opening-brace order. Follow already checked parent
+  // links back to the nearest open ancestor at the requested depth.
+  private long blocksFor(long owner, long first, long count, borrow mut words rows) {
+    if (first == count) {
+      return -1;
+    }
+
+    if (rows[first] != owner) {
+      return -1;
+    }
+
+    if (rows[BLOCKS + first] != -1) {
+      return -1;
+    }
+
+    if (rows[2 * BLOCKS + first] != 0) {
+      return -1;
+    }
+
+    if (rows[5 * BLOCKS + first] != 0) {
+      return -1;
+    }
+
+    long row = first + 1;
+    while (row < count) limit BLOCKS {
+      if (rows[row] != owner) {
+        break;
+      }
+
+      if (rows[5 * BLOCKS + row] != row - first) {
+        return -1;
+      }
+
+      long depth = rows[2 * BLOCKS + row];
+      if (depth < 1) {
+        return -1;
+      }
+
+      if (MAX_BLOCK_DEPTH < depth) {
+        return -1;
+      }
+
+      long parent = row - 1;
+      while (depth < rows[2 * BLOCKS + parent] + 1) limit MAX_BLOCK_DEPTH {
+        parent = rows[BLOCKS + parent];
+      }
+
+      if (rows[2 * BLOCKS + parent] + 1 != depth) {
+        return -1;
+      }
+
+      if (rows[BLOCKS + row] != parent) {
+        return -1;
+      }
+
+      row += 1;
+    }
+
+    return row;
+  }
+
+  // Flat statements use one-based ordinals. Empty bodies consume no rows
+  // and leave the cursor at the first statement of the next callable.
+  private long statementsFor(long owner, long first, long count, borrow mut words rows) {
+    long row = first;
+    while (row < count) limit STATEMENTS {
+      if (rows[row] != owner) {
+        break;
+      }
+
+      if (rows[STATEMENTS + row] != 0) {
+        return -1;
+      }
+
+      if (rows[2 * STATEMENTS + row] != row - first + 1) {
+        return -1;
+      }
+
+      if (rows[3 * STATEMENTS + row] != 0) {
+        return -1;
+      }
+
+      row += 1;
+    }
+
+    return row;
+  }
+
+  private boolean stage(
+    long owners,
+    long blockCount,
+    borrow mut words blocks,
+    long statementCount,
+    borrow mut words statements,
+    borrow mut words plans
+  ) {
+    long block = 0;
+    long statement = 0;
+    long owner = 0;
+    while (owner < owners) limit CALLABLES {
+      long nextBlock = blocksFor(owner, block, blockCount, blocks);
+      if (nextBlock < 0) {
+        return false;
+      }
+
+      long nextStatement = statementsFor(owner, statement, statementCount, statements);
+      if (nextStatement < 0) {
+        return false;
+      }
+
+      set(plans, owner, block);
+      set(plans, CALLABLES + owner, nextBlock - block);
+      set(plans, 2 * CALLABLES + owner, statement);
+      set(plans, 3 * CALLABLES + owner, nextStatement - statement);
+      block = nextBlock;
+      statement = nextStatement;
+      owner += 1;
+    }
+
+    if (block != blockCount) {
+      return false;
+    }
+
+    return statement == statementCount;
+  }
 
   /// Publishes exact root block and direct statement windows for each local callable.
   public CallableBlockPlan materializeCallableBlockPlans(
@@ -23,153 +150,39 @@ classical class CallableBlockPlans {
     borrow mut words planRows
   ) {
     assert(-1 < callableCount);
-    assert(callableCount < CALLABLE_CAPACITY + 1);
+    assert(callableCount < CALLABLES + 1);
     assert(-1 < blockCount);
-    assert(blockCount < BLOCK_CAPACITY + 1);
-    assert(bufferLength(blockRows) == BLOCK_ROWS);
+    assert(blockCount < BLOCKS + 1);
+    assert(bufferLength(blockRows) == 6 * BLOCKS);
     assert(-1 < statementCount);
-    assert(statementCount < STATEMENT_CAPACITY + 1);
-    assert(bufferLength(statementRows) == STATEMENT_ROWS);
+    assert(statementCount < STATEMENTS + 1);
+    assert(bufferLength(statementRows) == 6 * STATEMENTS);
     assert(bufferLength(planRows) == PLAN_ROWS);
 
-    region staging = new region(/* bytes= */ 2048, /* allocations= */ 1);
+    region staging = new region(STAGING_BYTES, 1);
     words staged = allocate(staging, PLAN_ROWS);
-    boolean valid = true;
-    long callable = 0;
-    long expectedFirstBlock = 0;
-    long expectedFirstStatement = 0;
-    while (callable < callableCount) limit CALLABLE_CAPACITY {
-      long firstBlock = blockCount;
-      long localBlockCount = 0;
-      long rootCount = 0;
-      long block = 0;
-      while (block < blockCount) limit BLOCK_CAPACITY {
-        long blockOwner = blockRows[block];
-        if (blockOwner < 0) {
-          valid = false;
-        }
-
-        if (callableCount < blockOwner + 1) {
-          valid = false;
-        }
-
-        if (blockOwner == callable) {
-          if (localBlockCount == 0) {
-            firstBlock = block;
-          }
-
-          if (block != firstBlock + localBlockCount) {
-            valid = false;
-          }
-
-          if (blockRows[5120 + block] != localBlockCount) {
-            valid = false;
-          }
-
-          if (blockRows[2048 + block] == 0) {
-            rootCount += 1;
-            if (blockRows[1024 + block] + 1 != 0) {
-              valid = false;
-            }
-
-            if (blockRows[5120 + block] != 0) {
-              valid = false;
-            }
-          }
-
-          localBlockCount += 1;
-        }
-
-        block += 1;
-      }
-
-      if (rootCount != 1) {
-        valid = false;
-      }
-
-      if (firstBlock != expectedFirstBlock) {
-        valid = false;
-      }
-
-      long firstStatement = statementCount;
-      long localStatementCount = 0;
-      long statement = 0;
-      while (statement < statementCount) limit STATEMENT_CAPACITY {
-        long statementOwner = statementRows[statement];
-        if (statementOwner < 0) {
-          valid = false;
-        }
-
-        if (callableCount < statementOwner + 1) {
-          valid = false;
-        }
-
-        if (statementOwner == callable) {
-          if (localStatementCount == 0) {
-            firstStatement = statement;
-          }
-
-          if (statement != firstStatement + localStatementCount) {
-            valid = false;
-          }
-
-          if (statementRows[4096 + statement] != 0) {
-            valid = false;
-          }
-
-          if (statementRows[8192 + statement] != localStatementCount + 1) {
-            valid = false;
-          }
-
-          if (statementRows[12288 + statement] != 0) {
-            valid = false;
-          }
-
-          localStatementCount += 1;
-        }
-
-        statement += 1;
-      }
-
-      if (localStatementCount == 0) {
-        firstStatement = expectedFirstStatement;
-      }
-
-      if (firstStatement != expectedFirstStatement) {
-        valid = false;
-      }
-
-      set(staged, callable, firstBlock);
-      set(staged, 64 + callable, localBlockCount);
-      set(staged, 128 + callable, firstStatement);
-      set(staged, 192 + callable, localStatementCount);
-      expectedFirstBlock += localBlockCount;
-      expectedFirstStatement += localStatementCount;
-      callable += 1;
+    if (
+      !stage(callableCount, blockCount, blockRows, statementCount, statementRows, staged)
+    ) {
+      drop(staged);
+      drop(staging);
+      return new CallableBlockPlan(0, false);
     }
 
-    if (expectedFirstBlock != blockCount) {
-      valid = false;
-    }
-
-    if (expectedFirstStatement != statementCount) {
-      valid = false;
-    }
-
-    if (valid) {
+    CallableBlockPlan report = new CallableBlockPlan(callableCount, true);
+    long column = 0;
+    while (column < PLAN_ROWS) limit 4 {
       long row = 0;
-      while (row < PLAN_ROWS) limit PLAN_ROWS {
-        set(planRows, row, staged[row]);
+      while (row < callableCount) limit CALLABLES {
+        set(planRows, column + row, staged[column + row]);
         row += 1;
       }
+
+      column += CALLABLES;
     }
 
     drop(staged);
     drop(staging);
-    if (valid == false) {
-      return new CallableBlockPlan(0, false);
-    }
-
-    return new CallableBlockPlan(callableCount, true);
+    return report;
   }
 }

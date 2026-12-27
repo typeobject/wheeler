@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 final class NativeCompilerCallableInstructionPlansExampleTest {
   @Test
   void composesDirectAndLoopWindowsInCallableSourceOrder() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(false));
+    VirtualMachine machine = new VirtualMachine(program(""));
 
     machine.run();
 
@@ -32,7 +32,7 @@ final class NativeCompilerCallableInstructionPlansExampleTest {
 
   @Test
   void rejectsDuplicateWindowsWithoutChangingCallerRows() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(true));
+    VirtualMachine machine = new VirtualMachine(program("set(windows, 3, 4);"));
 
     machine.run();
 
@@ -41,7 +41,55 @@ final class NativeCompilerCallableInstructionPlansExampleTest {
     assertEquals(92, machine.global("firstInstructionBase"));
   }
 
-  private static Program program(boolean duplicateWindow) throws Exception {
+  @Test
+  void requiresExactBlockStatementAndOrdinalWindowsBeforeReadingAnyRow() throws Exception {
+    for (String change : new String[] {
+        "set(callablePlans, 129, 9223372036854775807);",
+        "set(callablePlans, 65, 1023);",
+        "set(callablePlans, 193, 9223372036854775807);",
+        "set(statements, 8197, 2);",
+        "set(statements, 8195, 1);",
+        "set(statements, 4101, 9223372036854775807);",
+        "set(windows, 3, 9223372036854775807);",
+        "set(windows, 3, 2);",
+        "set(windows, 8195, 65528);",
+        "set(windows, 16387, 262097);"}) {
+      var machine = new VirtualMachine(program(change));
+
+      machine.run();
+
+      assertEquals(0, machine.global("valid"), change);
+      assertEquals(91, machine.global("firstStatement"));
+      assertEquals(92, machine.global("firstInstructionBase"));
+    }
+  }
+
+  @Test
+  void usesLexicalOrdinalsWithinEachCallableAtTheLastInstructionAndByte() throws Exception {
+    var machine = new VirtualMachine(program("""
+        set(statements, 8192, 3);
+        set(statements, 8195, 0);
+        set(windows, 8195, 65527);
+        set(windows, 16387, 262096);
+        """));
+    var before = machine.snapshot();
+
+    machine.run();
+
+    assertEquals(1, machine.global("valid"));
+    assertEquals(1, machine.global("firstStatement"));
+    assertEquals(10, machine.global("secondInstructionBase"));
+    assertEquals(65_547, machine.global("instructionCount"));
+    assertEquals(262_144, machine.global("directLength"));
+
+    var after = machine.snapshot();
+    while (machine.historySize() > 0) machine.rewindOne();
+    assertEquals(before, machine.snapshot());
+    machine.run();
+    assertEquals(after, machine.snapshot());
+  }
+
+  private static Program program(String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_instruction_plans"));
@@ -99,7 +147,7 @@ final class NativeCompilerCallableInstructionPlansExampleTest {
             set(windows, 0, 0);
             set(windows, 1, 1);
             set(windows, 2, 4);
-            set(windows, 3, %d);
+            set(windows, 3, 5);
             set(windows, 4096, 0);
             set(windows, 4097, 1);
             set(windows, 4098, 1);
@@ -118,6 +166,10 @@ final class NativeCompilerCallableInstructionPlansExampleTest {
             set(windows, 16387, 24);
             set(composition, 4096, 91);
             set(composition, 16384, 92);
+            set(composition, 4, 93);
+            set(composition, 32898, 94);
+            %s
+
             CallableInstructionPlan plan = materializeCallableInstructionPlans(
               /* callableCount= */ 2,
               callablePlans,
@@ -130,6 +182,8 @@ final class NativeCompilerCallableInstructionPlansExampleTest {
             if (plan.valid) {
               valid = 1;
             }
+            assert(composition[4] == 93);
+            assert(composition[32898] == 94);
             productCount = plan.productCount;
             instructionCount = plan.instructionCount;
             directLength = plan.directLength;
@@ -148,7 +202,7 @@ final class NativeCompilerCallableInstructionPlansExampleTest {
             drop(products);
           }
         }
-        """.formatted(duplicateWindow ? 4 : 5));
+        """.formatted(change));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.callable_instruction_plans");
   }
