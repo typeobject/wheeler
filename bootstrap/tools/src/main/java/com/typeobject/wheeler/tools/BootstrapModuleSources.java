@@ -20,7 +20,12 @@ final class BootstrapModuleSources {
   private BootstrapModuleSources() {}
 
   static BootstrapModuleManifest derive(DecodedPackage sourcePackage) throws IOException {
-    return derive(sourcePackage.manifest().profile(), inspect(sourcePackage));
+    return derive(sourcePackage, compilerTarget(sourcePackage));
+  }
+
+  static BootstrapModuleManifest derive(DecodedPackage sourcePackage, PackageManifest.Target target)
+      throws IOException {
+    return derive(sourcePackage.manifest().profile(), inspect(sourcePackage, target));
   }
 
   private static BootstrapModuleManifest derive(String profile, Inspected inspected) {
@@ -45,7 +50,7 @@ final class BootstrapModuleSources {
 
   static void verify(
       DecodedPackage sourcePackage, BootstrapModuleManifest manifest) throws IOException {
-    Inspected inspected = inspect(sourcePackage);
+    Inspected inspected = inspect(sourcePackage, compilerTarget(sourcePackage));
     if (!inspected.target().module().equals(manifest.root())) {
       throw new IOException("Bootstrap module root does not match the compiler target");
     }
@@ -71,8 +76,8 @@ final class BootstrapModuleSources {
     }
   }
 
-  private static Inspected inspect(DecodedPackage sourcePackage) throws IOException {
-    PackageManifest.Target target = compilerTarget(sourcePackage);
+  private static Inspected inspect(DecodedPackage sourcePackage, PackageManifest.Target target)
+      throws IOException {
     Map<String, byte[]> entries = sourcePackage.entries();
     List<Source> sources = new ArrayList<>();
     Map<String, Source> byName = new HashMap<>();
@@ -96,13 +101,18 @@ final class BootstrapModuleSources {
     if (sources.isEmpty()) {
       throw new IOException("Compiler target selects no Wheeler modules");
     }
+
+    Source root = byName.get(target.module());
+    if (root == null || !root.path().equals(target.root())) {
+      throw new IOException("Bootstrap module root differs from target path: " + target.root());
+    }
     return new Inspected(target, List.copyOf(sources), Map.copyOf(byName));
   }
 
-  private static PackageManifest.Target compilerTarget(DecodedPackage sourcePackage)
+  static PackageManifest.Target compilerTarget(DecodedPackage sourcePackage)
       throws IOException {
     PackageManifest.Target target = sourcePackage.manifest().targets().stream()
-        .filter(candidate -> candidate.kind() == PackageManifest.TargetKind.TOOL)
+        .filter(candidate -> candidate.kind() == PackageManifest.TargetKind.TOOL && !candidate.test())
         .filter(candidate -> candidate.name().equals("compiler"))
         .findFirst()
         .orElseThrow(() -> new IOException("Compiler package has no compiler tool target"));

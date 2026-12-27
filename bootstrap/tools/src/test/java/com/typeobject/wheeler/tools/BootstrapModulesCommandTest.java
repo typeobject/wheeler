@@ -57,6 +57,17 @@ final class BootstrapModulesCommandTest {
   }
 
   @Test
+  void rejectsTheRootModuleInAnotherSelectedFile() throws Exception {
+    Path path = archive(Map.of(
+        "src/Driver.w", source("wheeler.compiler.backend", List.of()),
+        "src/Backend.w", source("wheeler.compiler", List.of("wheeler.compiler.backend")),
+        "src/Library.w", source("wheeler.compiler.library", List.of())));
+    var decoded = new PackageArchive().decode(Files.readAllBytes(path));
+
+    assertThrows(IOException.class, () -> BootstrapModuleSources.derive(decoded));
+  }
+
+  @Test
   void rejectsCyclicCompilerSourcesWithoutPublishing() throws Exception {
     Path archive = archive(Map.of(
         "src/Driver.w", source("wheeler.compiler", List.of("wheeler.compiler.backend")),
