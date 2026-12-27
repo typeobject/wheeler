@@ -18,6 +18,19 @@ import java.util.TreeMap;
 
 /** Compiler for Wheeler's executable source profile. */
 public final class WheelerCompiler {
+  /** Physical register assignment for classical programs. */
+  public enum FrameLayout { SOURCE_ORDER, PACKED }
+
+  private final FrameLayout frameLayout;
+
+  public WheelerCompiler() {
+    this(FrameLayout.SOURCE_ORDER);
+  }
+
+  public WheelerCompiler(FrameLayout frameLayout) {
+    this.frameLayout = java.util.Objects.requireNonNull(frameLayout);
+  }
+
   /** One source-declared test and the verified artifact that enters only that test. */
   public record TestCase(
       String name,
@@ -433,7 +446,21 @@ public final class WheelerCompiler {
             classicalContent.proofs())
         : new QuantumLowerer().lower(parsed, classicalContent);
     try {
+      // Invalid reads and ownership errors must fail before slot sharing
+      // can remove an instruction. Check the final layout independently.
       BytecodeVerifier.verify(program);
+      if (frameLayout == FrameLayout.PACKED) {
+        if (!classical) {
+          throw new CompilerException(1, "packed frames require a classical program");
+        }
+
+        program = Program.classical(
+            program.name(), program.entryFunctionId(), program.globals(), program.recordTypes(),
+            program.variantTypes(), program.arrayTypes(), program.sliceTypes(),
+            program.functions().stream().map(PackedFrame::layout).toList(),
+            program.proofCertificates());
+        BytecodeVerifier.verify(program);
+      }
     } catch (BytecodeException exception) {
       for (SourceModel.ProofDeclaration proof : parsed.proofs()) {
         if (exception.getMessage().startsWith("Proof " + proof.name() + " failed:")) {
