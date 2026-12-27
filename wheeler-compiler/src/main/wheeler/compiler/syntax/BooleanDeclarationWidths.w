@@ -1,265 +1,147 @@
-//! Validates bounded Boolean and signed-comparison local declaration widths.
+//! Measure a Boolean declaration from its name through the final operand.
 
 module wheeler.compiler.boolean_declaration_widths;
 
-import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.statement_kinds;
 import wheeler.compiler.tokens;
 
 classical class BooleanDeclarationWidths {
-  /// Returns the token width of one nonnegated Boolean local declaration.
-  public long booleanDeclarationWidth(
-    borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long statementStart,
-    long statementKind
-  ) {
-    if (tokenKinds[statementStart + 1] == 1) {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, statementStart + 2, PUNCTUATION_ASSIGN)
-      ) {
-        if (statementKind == STATEMENT_LOCAL_LONG_LT_LITERAL_NAMED) {
-          if (tokenKinds[statementStart + 3] == 1) {
-            if (
-              punctuationAt(
-                source,
-                tokenKinds,
-                tokenStarts,
-                statementStart + 4,
-                PUNCTUATION_LESS_THAN
-              )
-            ) {
-              long lessThanWidth = signedNumberWidth(
-                source,
-                tokenKinds,
-                tokenStarts,
-                statementStart + 5
-              );
-              if (0 < lessThanWidth) {
-                if (
-                  signedNumberValid(source, tokenStarts, tokenLengths, statementStart + 5)
-                ) {
-                  if (
-                    punctuationAt(
-                      source,
-                      tokenKinds,
-                      tokenStarts,
-                      statementStart + 5 + lessThanWidth,
-                      PUNCTUATION_SEMICOLON
-                    )
-                  ) {
-                    return 6 + lessThanWidth;
-                  }
-                }
-              }
-            }
-          }
+  private long comparisonOperator(long kind) {
+    if (kind == STATEMENT_LOCAL_LONG_LT_NAMED) {
+      return PUNCTUATION_LESS_THAN;
+    }
 
-          return -1;
-        }
+    if (kind == STATEMENT_LOCAL_LONG_LT_LITERAL_NAMED) {
+      return PUNCTUATION_LESS_THAN;
+    }
 
-        if (statementKind == STATEMENT_LOCAL_LONG_LT_NAMED) {
-          if (tokenKinds[statementStart + 3] == 1) {
-            if (
-              punctuationAt(
-                source,
-                tokenKinds,
-                tokenStarts,
-                statementStart + 4,
-                PUNCTUATION_LESS_THAN
-              )
-            ) {
-              if (tokenKinds[statementStart + 5] == 1) {
-                if (
-                  punctuationAt(
-                    source,
-                    tokenKinds,
-                    tokenStarts,
-                    statementStart + 6,
-                    PUNCTUATION_SEMICOLON
-                  )
-                ) {
-                  return 7;
-                }
-              }
-            }
-          }
+    if (kind == STATEMENT_LOCAL_BOOLEAN_EQ_NAMED) {
+      return PUNCTUATION_ASSIGN;
+    }
 
-          return -1;
-        }
+    if (kind == STATEMENT_LOCAL_LONG_EQ_LITERAL_NAMED) {
+      return PUNCTUATION_ASSIGN;
+    }
 
-        boolean literalEquality = statementKind == STATEMENT_LOCAL_LONG_EQ_LITERAL_NAMED;
-        boolean literalInequality = statementKind == STATEMENT_LOCAL_LONG_NE_LITERAL_NAMED;
-        boolean literalComparison = literalEquality;
-        if (literalInequality) {
-          literalComparison = true;
-        }
+    if (kind == STATEMENT_LOCAL_BOOLEAN_NE_NAMED) {
+      return PUNCTUATION_BANG;
+    }
 
-        if (literalComparison) {
-          long comparisonOperator = PUNCTUATION_ASSIGN;
-          if (literalInequality) {
-            comparisonOperator = PUNCTUATION_BANG;
-          }
-
-          if (tokenKinds[statementStart + 3] == 1) {
-            if (
-              punctuationAt(
-                source,
-                tokenKinds,
-                tokenStarts,
-                statementStart + 4,
-                comparisonOperator
-              )
-            ) {
-              if (
-                punctuationAt(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  statementStart + 5,
-                  PUNCTUATION_ASSIGN
-                )
-              ) {
-                long equalityWidth = signedNumberWidth(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  statementStart + 6
-                );
-                if (0 < equalityWidth) {
-                  if (
-                    signedNumberValid(source, tokenStarts, tokenLengths, statementStart + 6)
-                  ) {
-                    if (
-                      punctuationAt(
-                        source,
-                        tokenKinds,
-                        tokenStarts,
-                        statementStart + 6 + equalityWidth,
-                        PUNCTUATION_SEMICOLON
-                      )
-                    ) {
-                      return 7 + equalityWidth;
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          return -1;
-        }
-
-        boolean localEquality = statementKind == STATEMENT_LOCAL_BOOLEAN_EQ_NAMED;
-        boolean localInequality = statementKind == STATEMENT_LOCAL_BOOLEAN_NE_NAMED;
-        boolean localComparison = localEquality;
-        if (localInequality) {
-          localComparison = true;
-        }
-
-        if (localComparison) {
-          long localComparisonOperator = PUNCTUATION_ASSIGN;
-          if (localInequality) {
-            localComparisonOperator = PUNCTUATION_BANG;
-          }
-
-          if (tokenKinds[statementStart + 3] == 1) {
-            if (
-              punctuationAt(
-                source,
-                tokenKinds,
-                tokenStarts,
-                statementStart + 4,
-                localComparisonOperator
-              )
-            ) {
-              if (
-                punctuationAt(
-                  source,
-                  tokenKinds,
-                  tokenStarts,
-                  statementStart + 5,
-                  PUNCTUATION_ASSIGN
-                )
-              ) {
-                if (tokenKinds[statementStart + 6] == 1) {
-                  if (
-                    punctuationAt(
-                      source,
-                      tokenKinds,
-                      tokenStarts,
-                      statementStart + 7,
-                      PUNCTUATION_SEMICOLON
-                    )
-                  ) {
-                    return 8;
-                  }
-                }
-              }
-            }
-          }
-
-          return -1;
-        }
-
-        if (statementKind == STATEMENT_LOCAL_BOOLEAN_NAMED) {
-          if (tokenKinds[statementStart + 3] == 1) {
-            if (
-              punctuationAt(
-                source,
-                tokenKinds,
-                tokenStarts,
-                statementStart + 4,
-                PUNCTUATION_SEMICOLON
-              )
-            ) {
-              return 5;
-            }
-          }
-
-          return -1;
-        }
-
-        // Boolean literals use the shared exact source-word classifier.
-        long booleanLiteralWordCode = sourceTokenCode(
-          source,
-          tokenStarts,
-          tokenLengths,
-          statementStart + 3
-        );
-        if (booleanLiteralWordCode == TOKEN_TRUE) {
-          if (
-            punctuationAt(
-              source,
-              tokenKinds,
-              tokenStarts,
-              statementStart + 4,
-              PUNCTUATION_SEMICOLON
-            )
-          ) {
-            return 5;
-          }
-        }
-
-        if (booleanLiteralWordCode == TOKEN_FALSE) {
-          if (
-            punctuationAt(
-              source,
-              tokenKinds,
-              tokenStarts,
-              statementStart + 4,
-              PUNCTUATION_SEMICOLON
-            )
-          ) {
-            return 5;
-          }
-        }
-      }
+    if (kind == STATEMENT_LOCAL_LONG_NE_LITERAL_NAMED) {
+      return PUNCTUATION_BANG;
     }
 
     return -1;
+  }
+
+  private boolean namedOperand(long kind) {
+    if (kind == STATEMENT_LOCAL_BOOLEAN_NAMED) {
+      return true;
+    }
+
+    if (kind == STATEMENT_LOCAL_BOOLEAN_NOT_NAMED) {
+      return true;
+    }
+
+    if (kind == STATEMENT_LOCAL_LONG_LT_NAMED) {
+      return true;
+    }
+
+    if (kind == STATEMENT_LOCAL_BOOLEAN_EQ_NAMED) {
+      return true;
+    }
+
+    return kind == STATEMENT_LOCAL_BOOLEAN_NE_NAMED;
+  }
+
+  // The first operand of a comparison must name a local. Only the
+  // right operand may span two tokens when it includes a minus sign.
+  private long lastOperand(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long first,
+    long kind,
+    long operator
+  ) {
+    if (kind == STATEMENT_LOCAL_BOOLEAN) {
+      return first;
+    }
+
+    if (kind == STATEMENT_LOCAL_BOOLEAN_NAMED) {
+      return first;
+    }
+
+    if (operator < 0) {
+      if (kind != STATEMENT_LOCAL_BOOLEAN_NOT) {
+        if (kind != STATEMENT_LOCAL_BOOLEAN_NOT_NAMED) {
+          return -1;
+        }
+      }
+
+      if (punctuationAt(source, kinds, starts, first, PUNCTUATION_BANG)) {
+        return first + 1;
+      }
+
+      return -1;
+    }
+
+    if (kinds[first] != 1) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, first + 1, operator) == false) {
+      return -1;
+    }
+
+    if (operator == PUNCTUATION_LESS_THAN) {
+      return first + 2;
+    }
+
+    if (punctuationAt(source, kinds, starts, first + 2, PUNCTUATION_ASSIGN)) {
+      return first + 3;
+    }
+
+    return -1;
+  }
+
+  /// Non-call initializers end in a name, a Boolean or a signed literal.
+  public long booleanDeclarationWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    long kind
+  ) {
+    if (kinds[head + 1] != 1) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, head + 2, PUNCTUATION_ASSIGN) == false) {
+      return -1;
+    }
+
+    long operator = comparisonOperator(kind);
+    long last = lastOperand(source, kinds, starts, head + 3, kind, operator);
+    if (last < 0) {
+      return -1;
+    }
+
+    long width = scalarOperandWidth(
+      source,
+      kinds,
+      starts,
+      lengths,
+      last,
+      namedOperand(kind),
+      0 < operator
+    );
+    if (width < 1) {
+      return -1;
+    }
+
+    return terminatedWidth(source, kinds, starts, head, last + width);
   }
 }

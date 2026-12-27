@@ -20,7 +20,12 @@ final class NativeCompilerEarlyReturnKindsPhysicalProductExampleTest {
     var expectedProgram = new WheelerCompiler().compileLibraryModuleFiles(
         CompilerSources.moduleClosure(module.name()), module.name());
     byte[] expected = new BytecodeWriter().write(expectedProgram);
-    var localCount = expectedProgram.functions().get(1);
+
+    var classifier = expectedProgram.functions().get(1);
+    assertEquals("wheeler.compiler.early_return_kinds::earlyReturnStatement", classifier.name());
+    assertEquals(Opcode.CALL_VALUE, classifier.forward().get(2).opcode());
+
+    var localCount = expectedProgram.functions().get(2);
     assertEquals("wheeler.compiler.early_return_kinds::sourceEarlyReturnLocalCount",
         localCount.name());
     assertEquals(Opcode.CALL_VALUE, localCount.forward().get(37).opcode());

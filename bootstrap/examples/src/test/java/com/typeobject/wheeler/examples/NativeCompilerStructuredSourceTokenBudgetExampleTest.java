@@ -130,6 +130,19 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void checksStatementOperandsAndTerminatorsInNativeFrames() throws Exception {
+    checkFrames(
+        "compiler/frontend/Statements.w",
+        "compiler/frontend/Structure.w",
+        "compiler/frontend/Tokens.w",
+        "compiler/frontend/statements/EarlyResolution.w",
+        "compiler/syntax/BooleanDeclarationKinds.w",
+        "compiler/syntax/BooleanDeclarationWidths.w",
+        "compiler/syntax/EarlyReturnKinds.w",
+        "compiler/syntax/EarlyReturns.w");
+  }
+
+  @Test
   void checksStatementHeadsAndGuardWidthsInNativeFrames() throws Exception {
     checkFrames(
         "compiler/frontend/Conditionals.w",

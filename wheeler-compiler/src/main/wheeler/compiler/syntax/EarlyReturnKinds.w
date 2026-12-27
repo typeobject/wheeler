@@ -7,20 +7,9 @@ import wheeler.compiler.statement_kinds;
 classical class EarlyReturnKinds {
   private const long EARLY_RETURN_LOCAL_COUNT = 4;
   private const long EARLY_COMPUTED_RETURN_LOCAL_COUNT = 6;
-  /// Checks whether one unresolved statement is a supported scalar guard return.
-  public boolean earlyReturnStatement(long opcode) {
-    if (opcode == STATEMENT_IF_SIGNED_EQ_RETURN_TRUE_NAMED) {
-      return true;
-    }
 
-    if (opcode == STATEMENT_IF_SIGNED_EQ_RETURN_FALSE_NAMED) {
-      return true;
-    }
-
-    if (opcode == STATEMENT_IF_SIGNED_EQ_RETURN_LONG_NAMED) {
-      return true;
-    }
-
+  /// A call in the guard puts its argument two tokens after the helper name.
+  public boolean helperGuard(long opcode) {
     if (opcode == STATEMENT_IF_HELPER_CALL_RETURN_TRUE_NAMED) {
       return true;
     }
@@ -33,7 +22,24 @@ classical class EarlyReturnKinds {
       return true;
     }
 
-    if (opcode == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED) {
+    return opcode == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED;
+  }
+
+  /// Checks whether one unresolved statement is a supported scalar guard return.
+  public boolean earlyReturnStatement(long opcode) {
+    if (helperGuard(opcode)) {
+      return true;
+    }
+
+    if (opcode == STATEMENT_IF_SIGNED_EQ_RETURN_TRUE_NAMED) {
+      return true;
+    }
+
+    if (opcode == STATEMENT_IF_SIGNED_EQ_RETURN_FALSE_NAMED) {
+      return true;
+    }
+
+    if (opcode == STATEMENT_IF_SIGNED_EQ_RETURN_LONG_NAMED) {
       return true;
     }
 

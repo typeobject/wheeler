@@ -379,8 +379,8 @@ final class NativeCompilerSelfSourceExampleTest {
     assertEquals(
         "wheeler.compiler.boolean_declaration_kinds::booleanDeclarationStatement",
         decoded.functions().getFirst().name());
-    assertEquals(32, decoded.functions().getFirst().localCount());
-    assertEquals(53, decoded.functions().getFirst().forward().size());
+    assertEquals(40, decoded.functions().getFirst().localCount());
+    assertEquals(67, decoded.functions().getFirst().forward().size());
     assertEquals("$library", decoded.functions().getLast().name());
   }
 
@@ -672,11 +672,13 @@ final class NativeCompilerSelfSourceExampleTest {
         "wheeler.compiler.early_return_kinds");
     assertArrayEquals(new BytecodeWriter().write(expected), artifact);
     Program decoded = new BytecodeReader().read(artifact);
-    assertEquals(
-        "wheeler.compiler.early_return_kinds::earlyReturnStatement",
+    assertEquals("wheeler.compiler.early_return_kinds::helperGuard",
         decoded.functions().getFirst().name());
-    assertEquals(56, decoded.functions().getFirst().localCount());
-    assertEquals(95, decoded.functions().getFirst().forward().size());
+
+    var classifier = decoded.functions().get(1);
+    assertEquals("wheeler.compiler.early_return_kinds::earlyReturnStatement", classifier.name());
+    assertEquals(44, classifier.localCount());
+    assertEquals(74, classifier.forward().size());
     assertEquals("$library", decoded.functions().getLast().name());
   }
 

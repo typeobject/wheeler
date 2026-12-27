@@ -1,434 +1,212 @@
-//! Validates bounded scalar guards with one literal return.
+//! Measure the guard and the single return inside it in token order.
 
 module wheeler.compiler.early_return_forms;
 
-import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.class_constants;
+import wheeler.compiler.early_return_kinds;
 import wheeler.compiler.early_return_result_kinds;
 import wheeler.compiler.keyword_tokens;
-import wheeler.compiler.loop_forms;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.statement_kinds;
-import wheeler.compiler.statement_opcodes;
 import wheeler.compiler.tokens;
 
 classical class EarlyReturnForms {
-  private const long HELPER_FORWARD_RETURN_WIDTH = 15;
-
-  private long scalarReturnWidth(
+  // A helper guard and a forwarded return both call a named helper
+  // with one local. The caller checks the delimiter after the call.
+  private long callWidth(
     borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long returnToken,
-    boolean signedResult
+    borrow mut words kinds,
+    borrow mut words starts,
+    long first
   ) {
-    if (signedResult) {
-      if (loopOperandNamed(source, tokenStarts, returnToken)) {
-        return 1;
-      }
-
-      long width = signedNumberWidth(source, tokenKinds, tokenStarts, returnToken);
-      if (width < 1) {
-        return -1;
-      }
-
-      if (signedNumberValid(source, tokenStarts, tokenLengths, returnToken)) {
-        return width;
-      }
-
+    if (kinds[first] != 1) {
       return -1;
     }
 
-    long returned = sourceTokenCode(source, tokenStarts, tokenLengths, returnToken);
-    if (booleanTokenCode(returned)) {
-      return 1;
+    if (
+      punctuationAt(source, kinds, starts, first + 1, PUNCTUATION_OPEN_PAREN) == false
+    ) {
+      return -1;
+    }
+
+    if (kinds[first + 2] != 1) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, first + 3, PUNCTUATION_CLOSE_PAREN)) {
+      return 4;
     }
 
     return -1;
   }
 
-  /// Returns the exact width of one helper-call guard and scalar return.
-  public long earlyHelperReturnWidth(
+  private long comparisonWidth(
     borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long statementStart
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first
   ) {
-    if (tokenKinds[statementStart + 2] == 1) {} else {
+    if (kinds[first] != 1) {
       return -1;
     }
 
-    if (tokenKinds[statementStart + 4] == 1) {} else {
-      return -1;
-    }
-
+    long right = first + 2;
     if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 1,
-        PUNCTUATION_OPEN_PAREN
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 3,
-        PUNCTUATION_OPEN_PAREN
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 5,
-        PUNCTUATION_CLOSE_PAREN
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 6,
-        PUNCTUATION_CLOSE_PAREN
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 7,
-        PUNCTUATION_OPEN_BRACE
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, statementStart + 8) == TOKEN_RETURN
-    ) {} else {
-      return -1;
-    }
-
-    long sourceOpcode = statementOpcode(source, tokenStarts, tokenLengths, statementStart);
-    boolean knownForm = sourceOpcode == STATEMENT_IF_HELPER_CALL_RETURN_TRUE_NAMED;
-    if (sourceOpcode == STATEMENT_IF_HELPER_CALL_RETURN_FALSE_NAMED) {
-      knownForm = true;
-    }
-
-    if (helperGuardResultSigned(sourceOpcode)) {
-      knownForm = true;
-    }
-
-    if (sourceOpcode == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED) {
-      if (tokenKinds[statementStart + 9] == 1) {} else {
-        return -1;
-      }
-
-      if (
-        punctuationAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          statementStart + 10,
-          PUNCTUATION_OPEN_PAREN
-        )
-      ) {} else {
-        return -1;
-      }
-
-      if (tokenKinds[statementStart + 11] == 1) {} else {
-        return -1;
-      }
-
-      if (
-        punctuationAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          statementStart + 12,
-          PUNCTUATION_CLOSE_PAREN
-        )
-      ) {} else {
-        return -1;
-      }
-
-      if (
-        punctuationAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          statementStart + 13,
-          PUNCTUATION_SEMICOLON
-        )
-      ) {} else {
-        return -1;
-      }
-
-      if (
-        punctuationAt(
-          source,
-          tokenKinds,
-          tokenStarts,
-          statementStart + 14,
-          PUNCTUATION_CLOSE_BRACE
-        )
-      ) {
-        return HELPER_FORWARD_RETURN_WIDTH;
-      }
-
-      return -1;
-    }
-
-    if (knownForm) {} else {
-      return -1;
-    }
-
-    long returnWidth = scalarReturnWidth(
-      source,
-      tokenKinds,
-      tokenStarts,
-      tokenLengths,
-      statementStart + 9,
-      helperGuardResultSigned(sourceOpcode)
-    );
-    if (returnWidth < 1) {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 9 + returnWidth,
-        PUNCTUATION_SEMICOLON
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 10 + returnWidth,
-        PUNCTUATION_CLOSE_BRACE
-      )
+      punctuationAt(source, kinds, starts, first + 1, PUNCTUATION_LESS_THAN) == false
     ) {
-      return 11 + returnWidth;
+      if (
+        punctuationAt(source, kinds, starts, first + 1, PUNCTUATION_ASSIGN) == false
+      ) {
+        return -1;
+      }
+
+      if (punctuationAt(source, kinds, starts, right, PUNCTUATION_ASSIGN) == false) {
+        return -1;
+      }
+
+      right += 1;
     }
 
-    return -1;
+    // A name on this side resolves to a signed class constant. Return
+    // expressions have a different rule and may read prior locals.
+    if (kinds[right] == 1) {
+      if (classConstantHasType(source, starts, lengths, right, true) == false) {
+        return -1;
+      }
+    }
+
+    long width = namedOrSignedWidth(source, kinds, starts, lengths, right);
+    if (width < 1) {
+      return -1;
+    }
+
+    return right + width - first;
   }
 
-  /// Returns the exact width of one scalar comparison guard and scalar return.
-  public long earlyComparisonReturnWidth(
+  private long computedOperator(long kind) {
+    if (comparisonGuardResultAddition(kind)) {
+      return PUNCTUATION_PLUS;
+    }
+
+    if (comparisonGuardResultRemainder(kind)) {
+      return PUNCTUATION_PERCENT;
+    }
+
+    if (comparisonGuardResultDivision(kind)) {
+      return PUNCTUATION_SLASH;
+    }
+
+    return PUNCTUATION_MINUS;
+  }
+
+  private long resultWidth(
     borrow utf8 source,
-    borrow mut words tokenKinds,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long statementStart
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long guard,
+    long first,
+    long kind
   ) {
-    if (tokenKinds[statementStart + 2] == 1) {} else {
+    if (kind == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED) {
+      return callWidth(source, kinds, starts, first);
+    }
+
+    if (helperGuardResultSigned(kind)) {
+      return namedOrSignedWidth(source, kinds, starts, lengths, first);
+    }
+
+    if (comparisonGuardResultSigned(kind) == false) {
+      return scalarOperandWidth(source, kinds, starts, lengths, first, false, false);
+    }
+
+    if (comparisonGuardResultComputed(kind) == false) {
+      return namedOrSignedWidth(source, kinds, starts, lengths, first);
+    }
+
+    // The opcode carries one local index for both the comparison and
+    // the computation. Verify that both occurrences name that local.
+    if (sameTokenText(source, starts, lengths, guard, first) == false) {
       return -1;
     }
 
     if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        statementStart + 1,
-        PUNCTUATION_OPEN_PAREN
-      )
-    ) {} else {
-      return -1;
-    }
-
-    long comparisonOperator = utf8Scalar(source, tokenStarts[statementStart + 3]);
-    long comparisonOperatorWidth = 0;
-    if (comparisonOperator == PUNCTUATION_LESS_THAN) {
-      comparisonOperatorWidth = 1;
-    }
-
-    if (comparisonOperator == PUNCTUATION_ASSIGN) {
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, statementStart + 4, PUNCTUATION_ASSIGN)
-      ) {
-        comparisonOperatorWidth = 2;
-      }
-    }
-
-    if (0 < comparisonOperatorWidth) {} else {
-      return -1;
-    }
-
-    long comparisonToken = statementStart + 3 + comparisonOperatorWidth;
-    long comparisonWidth = signedNumberWidth(source, tokenKinds, tokenStarts, comparisonToken);
-    if (loopOperandNamed(source, tokenStarts, comparisonToken)) {
-      comparisonWidth = 1;
-      if (
-        classConstantHasType(source, tokenStarts, tokenLengths, comparisonToken, true)
-      ) {} else {
-        return -1;
-      }
-    } else {
-      if (comparisonWidth < 1) {
-        return -1;
-      }
-
-      if (
-        signedNumberValid(source, tokenStarts, tokenLengths, comparisonToken) == false
-      ) {
-        return -1;
-      }
-    }
-
-    long closeCondition = comparisonToken + comparisonWidth;
-    if (
-      punctuationAt(source, tokenKinds, tokenStarts, closeCondition, PUNCTUATION_CLOSE_PAREN)
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        closeCondition + 1,
-        PUNCTUATION_OPEN_BRACE
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      sourceTokenCode(source, tokenStarts, tokenLengths, closeCondition + 2) == TOKEN_RETURN
-    ) {} else {
-      return -1;
-    }
-
-    long sourceOpcode = statementOpcode(source, tokenStarts, tokenLengths, statementStart);
-    boolean knownForm = sourceOpcode == STATEMENT_IF_SIGNED_EQ_RETURN_TRUE_NAMED;
-    if (sourceOpcode == STATEMENT_IF_SIGNED_EQ_RETURN_FALSE_NAMED) {
-      knownForm = true;
-    }
-
-    if (sourceOpcode == STATEMENT_IF_SIGNED_LT_RETURN_TRUE_NAMED) {
-      knownForm = true;
-    }
-
-    if (sourceOpcode == STATEMENT_IF_SIGNED_LT_RETURN_FALSE_NAMED) {
-      knownForm = true;
-    }
-
-    if (comparisonGuardResultSigned(sourceOpcode)) {
-      knownForm = true;
-    }
-
-    if (knownForm) {} else {
-      return -1;
-    }
-
-    long returnedToken = closeCondition + 3;
-    long returnWidth = -1;
-    if (comparisonGuardResultComputed(sourceOpcode)) {
-      if (
-        sameTokenText(source, tokenStarts, tokenLengths, statementStart + 2, returnedToken)
-      ) {} else {
-        return -1;
-      }
-
-      long resultOperator = PUNCTUATION_MINUS;
-      if (comparisonGuardResultAddition(sourceOpcode)) {
-        resultOperator = PUNCTUATION_PLUS;
-      }
-
-      if (comparisonGuardResultRemainder(sourceOpcode)) {
-        resultOperator = PUNCTUATION_PERCENT;
-      }
-
-      if (comparisonGuardResultDivision(sourceOpcode)) {
-        resultOperator = PUNCTUATION_SLASH;
-      }
-
-      if (
-        punctuationAt(source, tokenKinds, tokenStarts, returnedToken + 1, resultOperator)
-      ) {} else {
-        return -1;
-      }
-
-      long rightWidth = scalarReturnWidth(
-        source,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        returnedToken + 2,
-        true
-      );
-      if (0 < rightWidth) {
-        returnWidth = rightWidth + 2;
-      }
-    } else {
-      returnWidth = scalarReturnWidth(
-        source,
-        tokenKinds,
-        tokenStarts,
-        tokenLengths,
-        returnedToken,
-        comparisonGuardResultSigned(sourceOpcode)
-      );
-    }
-
-    if (returnWidth < 1) {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        returnedToken + returnWidth,
-        PUNCTUATION_SEMICOLON
-      )
-    ) {} else {
-      return -1;
-    }
-
-    if (
-      punctuationAt(
-        source,
-        tokenKinds,
-        tokenStarts,
-        returnedToken + returnWidth + 1,
-        PUNCTUATION_CLOSE_BRACE
-      )
+      punctuationAt(source, kinds, starts, first + 1, computedOperator(kind)) == false
     ) {
-      return returnedToken + returnWidth + 2 - statementStart;
+      return -1;
+    }
+
+    long right = namedOrSignedWidth(source, kinds, starts, lengths, first + 2);
+    if (right < 1) {
+      return -1;
+    }
+
+    return 2 + right;
+  }
+
+  /// The classifier selects the guard form. Measure it before locating
+  /// the return so a negative comparison moves the whole body with it.
+  public long earlyReturnWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    long kind
+  ) {
+    if (earlyReturnStatement(kind) == false) {
+      return -1;
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, head + 1, PUNCTUATION_OPEN_PAREN) == false
+    ) {
+      return -1;
+    }
+
+    long guard = head + 2;
+    long width = 0;
+    if (helperGuard(kind)) {
+      width = callWidth(source, kinds, starts, guard);
+    } else {
+      width = comparisonWidth(source, kinds, starts, lengths, guard);
+    }
+
+    if (width < 1) {
+      return -1;
+    }
+
+    long close = guard + width;
+    if (
+      punctuationAt(source, kinds, starts, close, PUNCTUATION_CLOSE_PAREN) == false
+    ) {
+      return -1;
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, close + 1, PUNCTUATION_OPEN_BRACE) == false
+    ) {
+      return -1;
+    }
+
+    if (sourceTokenCode(source, starts, lengths, close + 2) != TOKEN_RETURN) {
+      return -1;
+    }
+
+    long first = close + 3;
+    long result = resultWidth(source, kinds, starts, lengths, guard, first, kind);
+    if (result < 1) {
+      return -1;
+    }
+
+    long end = first + result;
+    if (punctuationAt(source, kinds, starts, end, PUNCTUATION_SEMICOLON) == false) {
+      return -1;
+    }
+
+    if (punctuationAt(source, kinds, starts, end + 1, PUNCTUATION_CLOSE_BRACE)) {
+      return end + 2 - head;
     }
 
     return -1;
