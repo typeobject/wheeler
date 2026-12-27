@@ -305,8 +305,10 @@ remaining checklist below preserves that requirement.
 - [x] `ExecutableCompiler.w` lowers package bodies without source projection,
   imported signature stubs or scalar-loop retries. The raw source and standalone
   product interfaces still have separate migration work.
-- [ ] The complete physical compiler artifact verifies independently and recompiles
-  its source to byte-identical stage 2.
+- [x] The independent verifier accepts the complete packed compiler. Stage 1
+  recompiles the same locked package to byte-identical stage 2. The
+  [cold build](../../../bootstrap/compiler/reproduce.py) also runs stage 2
+  on the compiler and every example target.
 
 Do not replace loops with recursion: that changes frames and tested steps. Do not
 flatten dependency sources: that loses owner, visibility, relocation, and source

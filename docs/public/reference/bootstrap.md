@@ -96,7 +96,7 @@ the host origins before trusting either path. Running stage 3 tests reuse of
 the compiler as a seed on the bootstrap VM. A native recovery release has
 separate [ancestry requirements](#seed-ancestry).
 
-### Compare the classical examples
+### Compare all example targets
 
 `examples/stage0/` holds the reference artifacts for all 52 targets in
 `wheeler.examples`. The host checks the package lock and selects the original
@@ -104,9 +104,8 @@ sources of each target and its reachable library modules. It orders modules
 by name and saves each binary source frame in `examples/inputs/`. The script
 checks every source window against the hashes in `source.json`.
 
-The reference program kind selects 35 classical targets, including four
-under `quantum/`. The diverse compiler and stages 1, 2 and 3 compile those
-frames in source order. Each compiler gets a fresh 4 MiB output buffer and
+The diverse compiler and stages 1, 2 and 3 compile all 52 frames in source
+order. Each compiler gets a fresh 4 MiB output buffer and
 at most 4,000,000,000 transitions without rewind history per target. The
 host compares every output byte with stage 0 before it executes the program.
 Each output directory has its own `wheeler.artifact-set.json`. For example:
@@ -115,14 +114,24 @@ Each output directory has its own `wheeler.artifact-set.json`. For example:
 cmp fixed-point/examples/stage0/variants.wbc fixed-point/examples/stage2/variants.wbc
 ```
 
-The VM enforces each example's limits of 4,000,000 steps and 4,000,000
-history records. It checks host output, rewinds to the start or the last
-commit in `calibrationcompiler`, then replays to the same final snapshot.
+Each artifact declares limits of 4,000,000 steps and 4,000,000 history
+records. The VM runs 35 classical programs, including four under `quantum/`.
+It checks host output, rewinds to the start or the last commit in
+`calibrationcompiler`, then replays to the same final snapshot.
+
+`HybridRun` executes the 14 quantum and three hybrid workflows on the local
+state-vector targets. It restores each waiting job from a saved continuation
+and checks the job ID. Replay repeats the workflow from recorded observations
+without a target. Transaction abort restores classical state and discards
+observations. It cannot reverse a measurement or cross the commit in
+`quantumoptimizer`.
+
 The `examples` record in `fixed-point.json` lists the inputs, program kinds,
-artifact identities, compiler transitions, host bytes and rewind counts.
-Any diagnostic stops the build. The record marks 14 quantum and three hybrid
-targets as `deferred`. Only stage 0 produces artifacts for those targets.
-These example sets do not qualify a recovery seed for promotion.
+artifact identities and compiler transitions. Classical records include host
+bytes and rewind counts. Workflow records include the adapter, steps, submission
+identities, measurements, globals and transaction outcome. Run and job IDs
+stay local to each execution. Any diagnostic stops the build. Seed promotion
+requires a separate review of the bootstrap chain.
 
 ## Present stage-0 work
 

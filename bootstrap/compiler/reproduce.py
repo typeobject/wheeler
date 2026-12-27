@@ -145,6 +145,85 @@ def execution(name, fields):
             "output-hex": output, "output-capacity": len(output) // 2}
 
 
+def example_sections(data, kind):
+    # BytecodeReader checks the program. Read the directory independently so
+    # a wrong program kind or execution count cannot pass by repetition.
+    if len(data) < 40 or data[:8] != b"WHEELBC\0":
+        raise ValueError("missing example header")
+    size, count, stride, offset = struct.unpack_from("<QIIQ", data, 16)
+    same((size, stride, offset), (len(data), 32, 40), "example header")
+    if not 6 <= count <= 64 or offset + count * stride > size:
+        raise ValueError("invalid example directory")
+
+    sections = {}
+    for code, _, start, length, _, _ in struct.iter_unpack("<IIQQII", data[offset:offset + stride * count]):
+        if code in sections or length < 4 or start + length > size:
+            raise ValueError("invalid example section")
+        sections[code] = data[start:start + length]
+    if len(sections.get(1, b"")) != 24:
+        raise ValueError("missing example manifest")
+    same(struct.unpack_from("<IIQ", sections[1], 8),
+         (4_000_000, ("CLASSICAL", "QUANTUM", "HYBRID").index(kind), 4_000_000), "example policy")
+    same({7, 8} & sections.keys(), set() if kind == "CLASSICAL" else {7, 8}, "workflow sections")
+    return sections
+
+
+def workflow(name, fields, sections):
+    # A workflow can discard observations or commit them. It cannot rewind
+    # a physical measurement. Each example resumes the job at every suspension.
+    row = re.fullmatch(r"([1-9][0-9]*) 0 (\S+) (\S+) (\S+) (\S+) (\S+)", fields)
+    if not row:
+        raise ValueError(f"invalid workflow report for {name}")
+    steps, adapter, boundary, samples, state, identities = row.groups()
+    dynamic = name in ("adaptivephaseestimation", "dynamicteleportation")
+    same(adapter, "wheeler-dynamic-state-vector" if dynamic else "wheeler-state-vector",
+         name + " workflow adapter")
+    edges, quantum = sections[7], sections[8]
+    count = struct.unpack_from("<I", edges)[0]
+    registers = struct.unpack_from("<I", quantum)[0]
+    if not 0 < count <= 4_000_000 or len(edges) != 4 + 32 * count or len(quantum) < 8 + 12 * registers:
+        raise ValueError(f"invalid workflow extent for {name}")
+    same(int(steps), count, name + " workflow steps")
+
+    # Each MEASURE resumes exactly one job. The register it reads determines
+    # the range of that observation, even if a later job overwrites its global.
+    widths = []
+    committed = False
+    for opcode, first, _, _ in struct.iter_unpack("<QQQQ", edges[4:]):
+        if opcode == 3:
+            if first >= registers:
+                raise ValueError(f"unknown measured register for {name}")
+            width = struct.unpack_from("<I", quantum, 12 + 12 * first)[0]
+            if not 1 <= width <= 62:
+                raise ValueError(f"invalid measured width for {name}")
+            widths.append(width)
+        elif opcode == 7:
+            committed = True
+    same(boundary, "committed" if committed else "discarded", name + " transaction")
+    jobs = len(widths)
+
+    measurements = samples.split(",")
+    submissions = identities.split(",")
+    if len(measurements) != jobs or len(submissions) != jobs or len(set(submissions)) != jobs:
+        raise ValueError(f"invalid number of submissions for {name}")
+    if not all(re.fullmatch(SHA, item) for item in submissions):
+        raise ValueError(f"invalid submission identity for {name}")
+    if not all(re.fullmatch(r"0|[1-9][0-9]*", value) and int(value) < 1 << width
+               for value, width in zip(measurements, widths)):
+        raise ValueError(f"invalid measurement for {name}")
+
+    values = {}
+    for field in state.split(","):
+        item = re.fullmatch(r"([a-zA-Z_][a-zA-Z_0-9]*)=(0|-?[1-9][0-9]*)", field)
+        if not item or item[1] in values or not -(1 << 63) <= int(item[2]) < 1 << 63:
+            raise ValueError(f"invalid workflow global for {name}")
+        values[item[1]] = int(item[2])
+    same(list(values), sorted(values), name + " workflow global order")
+    return {"steps": int(steps), "rewound": 0, "adapter": adapter, "transaction": boundary,
+            "measurements": list(map(int, measurements)), "globals": values, "submissions": submissions,
+            "replay": "target-free", "output-hex": ""}
+
+
 def example_frame(data, originals):
     # Check the exact byte windows against the export. A digest of the
     # frame alone would also bless a rewritten or flattened source set.
@@ -213,30 +292,25 @@ def validate_examples(output, report, diagnostics, seed, sources):
         if name in targets:
             raise ValueError(f"duplicate example {name}")
 
-        # Check both preimages, even for targets the candidate cannot compile.
-        # Keep those references out of every self-built output directory.
+        # Check each published file against the original reference bytes.
+        # Equal report hashes alone cannot establish a complete output set.
         filename = name + ".wbc"
         reference = physical(output.parent / "stage0" / filename)
         same(hashlib.sha256(reference).hexdigest(), identity, name + " reference")
         source = example_frame(physical(inputs / (name + ".frame")), originals)
         same(source["sha256"], frame, name + " input")
-        target = {"kind": kind, "input": source, "reference": identity}
-        if kind == "CLASSICAL":
-            target["execution"] = execution(name, details)
-            if seed:
-                if not 0 < int(steps) <= 4_000_000_000:
-                    raise ValueError(f"invalid compiler transitions for {name}")
-                transitions[name] = int(steps)
+        same(physical(output / filename), reference, name + " artifact bytes")
+        artifacts.append({"path": filename, "bytes": len(reference), "sha256": identity})
+        if seed:
+            if not 0 < int(steps) <= 4_000_000_000:
+                raise ValueError(f"invalid compiler transitions for {name}")
+            transitions[name] = int(steps)
         else:
-            same(details, "deferred", name + " coverage")
-            target["deferred"] = True
-
-        if not seed or kind != "CLASSICAL":
             same(steps, "0", name + " unexpected compiler transitions")
-        if not seed or kind == "CLASSICAL":
-            same(physical(output / filename), reference, name + " artifact bytes")
-            artifacts.append({"path": filename, "bytes": len(reference), "sha256": identity})
-        targets[name] = target
+
+        sections = example_sections(reference, kind)
+        result = execution(name, details) if kind == "CLASSICAL" else workflow(name, details, sections)
+        targets[name] = {"kind": kind, "input": source, "reference": identity, "execution": result}
 
     same(list(targets), sorted(targets), "example order")
     same(Counter(t["kind"] for t in targets.values()),

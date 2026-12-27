@@ -7,8 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from reproduce import (canonical, check, digest, example_frame, inventory, reproduce,
-                       validate_examples, validate_report)
+from reproduce import (canonical, check, digest, example_frame, example_sections, inventory,
+                       reproduce, validate_examples, validate_report, workflow)
 
 
 class ReproductionTest(unittest.TestCase):
@@ -105,6 +105,26 @@ class ReproductionTest(unittest.TestCase):
 
 
 class ExampleReportTest(unittest.TestCase):
+    @staticmethod
+    def artifact(kind, edges=(0, 3, 8)):
+        # Only the directory and execution facts enter the report check.
+        # The Java tests exercise complete programs through the verifier.
+        code = ("CLASSICAL", "QUANTUM", "HYBRID").index(kind)
+        parts = [struct.pack("<IIIIQ", 0, 0, 4_000_000, code, 4_000_000)] + [bytes(8)] * 5
+        if code:
+            parts.append(struct.pack("<I", len(edges)) + b"".join(
+                struct.pack("<QQQQ", op, 0, 0, 0) for op in edges))
+            parts.append(struct.pack("<IIIII", 1, 0, 0, 1, 0))
+
+        start = 40 + 32 * len(parts)
+        directory = bytearray()
+        payload = bytearray()
+        for index, part in enumerate(parts, 1):
+            directory.extend(struct.pack("<IIQQII", index, 1, start + len(payload), len(part), 8, 0))
+            payload.extend(part + bytes(-len(part) % 8))
+        header = struct.pack("<8sIIQIIQ", b"WHEELBC\0", 1, 0, start + len(payload), len(parts), 32, 40)
+        return header + directory + payload
+
     def setUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -124,21 +144,22 @@ class ExampleReportTest(unittest.TestCase):
             frame = self.root / "inputs" / (name + ".frame")
             frame.write_bytes(struct.pack("<iBBI", -2, 1, 0, 4) + b"text")
             reference = self.root / "stage0" / (name + ".wbc")
-            reference.write_bytes(b"WBC")
             kind = "CLASSICAL" if index < 35 else "QUANTUM" if index < 49 else "HYBRID"
-            details = "0 deferred"
-            if kind == "CLASSICAL":
-                (self.output / reference.name).write_bytes(reference.read_bytes())
-                artifacts.append({"path": reference.name, "sha256": digest(reference), "bytes": 3})
-                details = "100 2 2 none - -"
+            data = self.artifact(kind)
+            reference.write_bytes(data)
+            (self.output / reference.name).write_bytes(data)
+            artifacts.append({"path": reference.name, "sha256": digest(reference), "bytes": len(data)})
+            details = "100 2 2 none - -"
+            if kind != "CLASSICAL":
+                details = f"100 3 0 wheeler-state-vector discarded 1 a=-1,sample=1 {'5' * 64}"
             self.report.append(f"{name} {kind} {digest(frame)} {digest(reference)} {details}")
 
         fields = ["wheeler.artifact-set/1"]
         for item in artifacts:
-            fields.extend((item["path"], item["sha256"], "3"))
+            fields.extend((item["path"], item["sha256"], str(item["bytes"])))
         preimage = b"".join(len(f).to_bytes(4, "little") + f.encode() for f in fields)
         identity = hashlib.sha256(preimage).hexdigest()
-        self.report.append(f"manifested 35 artifacts ({identity})")
+        self.report.append(f"manifested 52 artifacts ({identity})")
         self.manifest = self.output / "wheeler.artifact-set.json"
         self.manifest.write_bytes(canonical({"profile": "wheeler.artifact-set/1",
                                              "identity": identity, "artifacts": artifacts}))
@@ -147,7 +168,12 @@ class ExampleReportTest(unittest.TestCase):
         return validate_examples(self.output, report, diagnostics, self.seed, self.sources)
 
     def test_checks_targets_execution_and_diagnostics_even_when_all_stages_agree(self):
-        self.validate(self.report)
+        common, stage = self.validate(self.report)
+        self.assertEqual(len(stage["transitions"]), 52)
+        workflow = common["targets"]["test35"]["execution"]
+        self.assertEqual(workflow["globals"], {"a": -1, "sample": 1})
+        self.assertEqual(workflow["measurements"], [1])
+        self.assertEqual(workflow["submissions"], ["5" * 64])
         with self.assertRaises(ValueError):
             self.validate(self.report, b"diagnostic")
         with self.assertRaises(ValueError):
@@ -156,12 +182,48 @@ class ExampleReportTest(unittest.TestCase):
                                 (0, "4194304", "4194305"), (1, "test00", "test01"),
                                 (1, "100 2 2", "0 2 2"), (1, "100 2 2", "4000000001 2 2"),
                                 (1, "100 2 2", "100 2 1"), (1, "CLASSICAL", "HYBRID"),
-                                (1, "none - -", "binary - -"), (36, "0 deferred", "1 deferred"),
-                                (-1, "35", "52")]:
+                                (1, "none - -", "binary - -"), (36, "100 3 0", "0 3 0"),
+                                (36, "100 3 0", "100 3 1"), (36, "100 3 0", "100 4000001 0"),
+                                (36, "100 3 0", "100 4 0"), (36, "discarded 1", "discarded 2"),
+                                (36, "wheeler-state-vector", "wheeler-dynamic-state-vector"),
+                                (36, "discarded", "committed"), (36, "discarded 1", "discarded -1"),
+                                (36, "discarded 1", "discarded 1,1"), (36, "a=-1", "a=-0"),
+                                (36, "a=-1", "sample=-1"), (36, "a=-1", "z=-1"),
+                                (36, "a=-1", "a=9223372036854775808"), (36, "5" * 64, "5" * 63),
+                                (36, self.report[36].split(" 100 ")[1], "deferred"), (-1, "52", "35")]:
             changed = self.report.copy()
-            changed[index] = changed[index].replace(old, new)
+            changed[index] = changed[index].replace(old, new, 1)
             with self.subTest(change=new), self.assertRaises(ValueError):
                 self.validate(changed)
+
+    def test_checks_the_second_job_and_transaction_outcome(self):
+        first, second = "a" * 64, "b" * 64
+        details = f"12 0 wheeler-state-vector committed 0,1 accepted=1,bestCost=1,sample=1 {first},{second}"
+        data = self.artifact("HYBRID", (0, 3, 6, 0, 1, 3, 6, 4, 6, 6, 7, 8))
+        sections = example_sections(data, "HYBRID")
+        record = workflow("quantumoptimizer", details, sections)
+        self.assertEqual(record["measurements"], [0, 1])
+        self.assertEqual(record["submissions"], [first, second])
+        for bad in (details.replace(second, first), details.replace("," + second, ""),
+                    details.replace("committed", "discarded"), details.replace("0,1", "0,4611686018427387904")):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                workflow("quantumoptimizer", bad, sections)
+
+    def test_rejects_inconsistent_example_sections(self):
+        data = self.artifact("QUANTUM")
+        with self.assertRaises(ValueError):
+            example_sections(data, "HYBRID")
+        for bad in (data[:32], data[:-1], data[:72] + data[40:72] + data[104:]):
+            with self.assertRaises(ValueError):
+                example_sections(bad, "QUANTUM")
+
+        sections = example_sections(data, "QUANTUM")
+        row = f"3 0 wheeler-state-vector discarded 1 sample=1 {'5' * 64}"
+        for key, offset, value in [(7, 0, 4), (7, 44, 1), (8, 0, 2), (8, 12, 0), (8, 12, 63)]:
+            changed = bytearray(sections[key])
+            struct.pack_into("<I", changed, offset, value)
+            with self.subTest(key=key, offset=offset, value=value), self.assertRaises(ValueError):
+                workflow("example", row, {**sections, key: changed})
 
     def test_checks_the_original_windows_before_accepting_a_matching_frame_hash(self):
         source = b" " * 32768
@@ -175,7 +237,8 @@ class ExampleReportTest(unittest.TestCase):
 
     def test_rehashes_original_frames_references_and_stage_outputs(self):
         for path in (self.root / "inputs/test00.frame", self.root / "stage0/test00.wbc",
-                     self.output / "test00.wbc", self.manifest):
+                     self.output / "test00.wbc", self.output / "test35.wbc",
+                     self.output / "test51.wbc", self.manifest):
             original = path.read_bytes()
             path.write_bytes(original + b"!")
             with self.subTest(path=path), self.assertRaises(ValueError):

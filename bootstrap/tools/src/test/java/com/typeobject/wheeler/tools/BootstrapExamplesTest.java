@@ -110,7 +110,27 @@ final class BootstrapExamplesTest {
   }
 
   @Test
-  void classifiesTheEntirePhysicalManifestAndExecutesClassicalReferences() throws Exception {
+  void executesTheWorkflowOnlyAfterCheckingAllItsBytes() throws Exception {
+    String source = """
+        quantum class Example {
+          state long sample = 0;
+          qreg q = new qreg(1);
+          entry void main() { prepare(q, 1); sample = measure(q); assert(sample == 1); }
+        }
+        """;
+    var compiler = new WheelerCompiler();
+    byte[] good = compiler.compileToBytecode(source);
+    byte[] trap = compiler.compileToBytecode(source.replace("== 1", "== 0"));
+    assertThrows(IOException.class, () -> BootstrapExamples.exercise("example", good, trap));
+    assertThrows(VmTrap.class, () -> BootstrapExamples.exercise("example", trap, trap));
+
+    var first = BootstrapExamples.exercise("example", good, good);
+    assertTrue(first.report().matches("4 0 wheeler-state-vector discarded 1 sample=1 [0-9a-f]{64}"));
+    assertEquals(first.report(), BootstrapExamples.exercise("example", good, good).report());
+  }
+
+  @Test
+  void executesEveryPhysicalManifestTarget() throws Exception {
     Path output = temporary.resolve("references");
     var log = new ByteArrayOutputStream();
     BootstrapExamples.run(Path.of("."), output, null, new PrintStream(log));
@@ -121,6 +141,14 @@ final class BootstrapExamplesTest {
     assertEquals(35, lines.stream().filter(line -> line.contains(" CLASSICAL ")).count());
     assertEquals(14, lines.stream().filter(line -> line.contains(" QUANTUM ")).count());
     assertEquals(3, lines.stream().filter(line -> line.contains(" HYBRID ")).count());
+    assertFalse(lines.stream().anyMatch(line -> line.contains("deferred")));
+    assertEquals(15, lines.stream().filter(line -> line.contains(" wheeler-state-vector ")).count());
+    assertEquals(2, lines.stream().filter(line -> line.contains(" wheeler-dynamic-state-vector ")).count());
+    assertTrue(lines.stream().anyMatch(line -> line.startsWith("adaptivephaseestimation QUANTUM ")
+        && line.contains(" 4 0 wheeler-dynamic-state-vector discarded 0 measured=0 ")));
+    assertTrue(lines.stream().anyMatch(line -> line.startsWith("quantumoptimizer HYBRID ")
+        && line.matches(".* 12 0 wheeler-state-vector committed 0,1 accepted=1,bestCost=1,sample=1 "
+            + "[0-9a-f]{64},[0-9a-f]{64}")));
     assertTrue(lines.stream().anyMatch(line -> line.startsWith("coherentoracle HYBRID ")));
     assertTrue(lines.stream().anyMatch(line -> line.startsWith("delegatedcomputation CLASSICAL ")));
     assertTrue(lines.getLast().startsWith("manifested 52 artifacts"));
