@@ -115,10 +115,9 @@ A bound breach publishes nothing. No buffer capacity implies another count.
   Primitive assignment lowering may place a zero in a temporary and move it into the named destination. Placeholder validation removes that exact pair, derives the true splice ordinal from decoded primitive instructions, and rejects any other bridge. The compiler then publishes the selector-driven composition only after staging and validating both artifacts. `AggregateCompiledCallableBodies.w` owns this transaction. The primitive compiler remains a small independent module and exposes only the exact-source compilation boundary. The complete source-product fixture covers record and variant construction, record fields, and variant payloads through that path.
 
   `AggregateIndexedOwners.w` joins fixed-array field results and directly typed callable values to exact structural descriptors before indexed projection. Duplicate structural descriptors fail before owner or value-row publication. Slice constructor destinations bind exact callable structural descriptors, and indexed slices select `SLICE_GET` through the same projection path. Missing or wrong-kind descriptors publish nothing. Caller-supplied carrier, local-coordinate, constructor-target, owner, projection-target, and resolved-operand fixtures no longer participate.
-- [x] `LocalNominalReferences.w` indexes callable signature, parameter, local, and constructor uses of source-local record and variant names while excluding declaration bodies.
-- [x] `LocalNominalCarriers.w` rewrites sorted local nominal ranges to compact signed carriers and publishes exact old-to-new coordinates without partial source mutation.
-- [x] `LocalNominalCarrierProjections.w` classifies source-local carriers as value, constructor, or signature uses and binds value carriers to exact function-local coordinates atomically.
-- [x] `CountedLocalNominalCarriers.w` converts value projections to closure coordinates, and `LinkedLocalTypes.w` rewrites the exact signed local slots to final descriptors.
+- [x] `LocalNominalReferences.w` checks declaration names against complete tokens and skips each declaration body once. `LocalNominalCarrierProjections.w` uses the same token check and binds the next name across whitespace and comments. Constructors and result types have no frame slot.
+- [x] `LocalNominalCarriers.w` checks every range before measuring a replacement. It stages the new offsets and source in 36,864 bytes. Only the projected offset changes in each active projection row.
+- [x] `CountedLocalNominalCarriers.w` checks the module window before adding the aggregate base. One slot map detects collisions with earlier and incoming rows. Tests append function 63, slot 255 at closure row 16,383 and rewind the transaction. `LinkedLocalTypes.w` restores the final descriptor in that frame.
 - [x] Carrier classification now precedes rewriting, and constructor names inside projected aggregate expressions remain untouched.
 - [x] `AggregateExpressionProjection.w` replaces each outer aggregate expression with one offset-stable scalar placeholder while suppressing nested expressions as one primitive statement.
 - [x] `PrimitivePlaceholderProjection.w` removes one validated zero-local placeholder per aggregate statement, adjusts later splice ordinals and function lengths, and handles nested operations as one placeholder.
@@ -138,7 +137,7 @@ A bound breach publishes nothing. No buffer capacity implies another count.
 - [x] WIP-0183 stages and publishes aggregate owners, indexed owners, slice descriptors, and structural values through exact operation and value counts.
 - [x] WIP-0184 publishes ownership projections and aggregate operand relocations through exact event and relocation counts.
 - [x] WIP-0185 publishes source-planned and instruction-decoded ownership coordinates through exact event counts.
-- [x] WIP-0186 stages and publishes local nominal carrier and projection rows through exact reference counts.
+- [x] WIP-0186 publishes local nominal carrier and projection rows through exact reference counts.
 - [x] WIP-0187 publishes local nominal references and imported nominal stub projections through exact counts.
 - [x] WIP-0189 limits aggregate target, owner, and slice sentinel staging to active operations.
 - [x] WIP-0193 makes aggregate-operation failure terminal instead of exhausting the token loop.
