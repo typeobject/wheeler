@@ -71,7 +71,8 @@ final class NativeConstantExpressionRangesExampleTest {
     assertEquals(expected, machine.global("value"));
     assertEquals(signed ? 1 : 0, machine.global("signed"));
     assertEquals(machine.global("end"), machine.global("next"));
-    assertEquals(prepared.buffers(), machine.snapshot().buffers().subList(0, prepared.buffers().size()));
+    assertEquals(prepared.buffers(), machine.snapshot().buffers());
+    assertEquals(prepared.regions(), machine.snapshot().regions());
     finishAndReplay(machine, initial);
   }
 
@@ -91,7 +92,8 @@ final class NativeConstantExpressionRangesExampleTest {
     MachineSnapshot prepared = prepare(machine);
     publish(machine);
     assertEquals(0, machine.global("valid"));
-    assertEquals(prepared.buffers(), machine.snapshot().buffers().subList(0, prepared.buffers().size()));
+    assertEquals(prepared.buffers(), machine.snapshot().buffers());
+    assertEquals(prepared.regions(), machine.snapshot().regions());
     finishAndReplay(machine, initial);
   }
 
@@ -127,7 +129,15 @@ final class NativeConstantExpressionRangesExampleTest {
     MachineSnapshot prepared = prepare(machine);
     assertThrows(VmTrap.class, machine::run);
     assertEquals(0, machine.global("published"));
-    assertEquals(prepared.buffers(), machine.snapshot().buffers().subList(0, prepared.buffers().size()));
+
+    // Overflow interrupts the evaluator before it clears the work counter.
+    // Every token and product buffer precedes that one scratch word.
+    var trapped = machine.snapshot();
+    int inputs = prepared.buffers().size() - 1;
+    assertEquals(prepared.buffers().size(), trapped.buffers().size());
+    assertEquals(prepared.buffers().subList(0, inputs), trapped.buffers().subList(0, inputs));
+    assertEquals(prepared.regions(), trapped.regions());
+
     MachineSnapshot rejected = machine.snapshot();
     rewind(machine, initial);
     assertThrows(VmTrap.class, machine::run);
@@ -213,8 +223,8 @@ final class NativeConstantExpressionRangesExampleTest {
           private const long TOKEN_COLUMNS = 3;
           private const long WORD_BYTES = 8;
           private const long ARENA_BYTES = NAME_BYTES
-            + (TOKEN_COLUMNS * MAX_COMPILER_TOKENS + CONSTANT_PRODUCT_ROWS) * WORD_BYTES;
-          private const long ARENA_ALLOCATIONS = TOKEN_COLUMNS + 2;
+            + (TOKEN_COLUMNS * MAX_COMPILER_TOKENS + CONSTANT_PRODUCT_ROWS + 1) * WORD_BYTES;
+          private const long ARENA_ALLOCATIONS = TOKEN_COLUMNS + 3;
           private const long BASE_NAME_BYTES = 4;
           private const long FLAG_NAME_BYTES = 4;
           private const long MODULE_NAME_START = BASE_NAME_BYTES + FLAG_NAME_BYTES;
@@ -244,6 +254,7 @@ final class NativeConstantExpressionRangesExampleTest {
             words lengths = allocate(arena, MAX_COMPILER_TOKENS);
             words rows = allocate(arena, CONSTANT_PRODUCT_ROWS);
             bytes names = allocateBytes(arena, NAME_BYTES);
+            words steps = allocate(arena, 1);
             %s
             set(rows, 0, 2);
             set(rows, FIRST_CONSTANT + NAME_LENGTH_FIELD, BASE_NAME_BYTES);
@@ -271,13 +282,14 @@ final class NativeConstantExpressionRangesExampleTest {
             prepared = 1;
             ExpressionValue result = evaluateScalarExpressionWithProducts(
               source, starts, lengths, firstDeclaration, memberStart,
-              expressionStart, expressionEnd, names, rows
+              expressionStart, expressionEnd, names, rows, steps
             );
             value = result.value;
             next = result.next;
             if (result.signed) { signed = 1; }
             if (result.valid) { valid = 1; }
             published = 1;
+            drop(steps);
             drop(names);
             drop(rows);
             drop(lengths);

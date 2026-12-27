@@ -6,8 +6,12 @@ import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.opcodes;
 
 classical class SourceGlobalSchema {
-  /// Bounds source globals by the native interpreter's independent global window.
+  /// A source-local artifact must fit the native interpreter.
   public const long MAX_SOURCE_GLOBALS = INTERPRETER_GLOBAL_COUNT;
+  /// Keep the name limit here so the schema depends only on constant tables.
+  public const long MAX_SOURCE_MODULE_STRINGS = 256;
+  /// Linked state shares a source name directory with the class and methods.
+  public const long LINKED_STATE_ROWS = MAX_SOURCE_MODULE_STRINGS;
   /// Counts copied name start, name length, signed value, and source declaration start.
   public const long SOURCE_GLOBAL_COLUMNS = 4;
   /// Sizes the complete source-global declaration window.

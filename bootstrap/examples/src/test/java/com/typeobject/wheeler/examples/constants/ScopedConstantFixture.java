@@ -145,7 +145,7 @@ final class ScopedConstantFixture {
             if (bufferLength(source) != 0) {
               long count = scanSemanticTokens(source, kinds, starts, lengths);
               ExpressionValue expression = evaluateScalarExpressionWithProducts(
-                source, starts, lengths, 0, 0, 0, count, names, products
+                source, starts, lengths, 0, 0, 0, count, names, products, kinds
               );
               if (expression.valid) { valid = 1; }
               if (expression.signed) { signed = 1; }

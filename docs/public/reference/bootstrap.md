@@ -135,6 +135,12 @@ keep their bare names. With multiple files, each file must name a distinct
 module. The compiler reads imports from the files, rejects cycles and unused
 modules, and emits dependencies before their callers.
 
+Only the root may declare mutable state. Its class, methods and signed state
+share 256 name rows before the compiler merges equal spellings. A class with
+just `main` can declare 254 globals. The compiler numbers them in declaration
+order and sorts their names separately. The source-local interpreter still
+accepts eight globals.
+
 Use `0xffffffff` for a tool with one exact normal dependency on a library
 that has no dependencies. The caller reads the expected identities from the
 selected package lock. The header contains these fields in order:

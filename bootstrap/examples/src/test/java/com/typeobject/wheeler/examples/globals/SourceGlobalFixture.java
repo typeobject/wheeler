@@ -238,7 +238,7 @@ final class SourceGlobalFixture {
             prepared = 1;
             SourceGlobalPlan plan = materializeSourceGlobalProducts(
               source, constantNames, constants, kinds, starts, lengths, moduleRange,
-              PREFIX, names, PREFIX, products);
+              MAX_SOURCE_GLOBALS, PREFIX, names, PREFIX, products);
             count = plan.globalCount;
             nameBytes = plan.nameBytes;
             if (plan.valid) { accepted = 1; }

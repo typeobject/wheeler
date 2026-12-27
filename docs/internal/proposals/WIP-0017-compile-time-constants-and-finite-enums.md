@@ -497,9 +497,10 @@ normalization after parsing.
 stage-0 declarations. Cases cover every precedence level, left associativity,
 qualified products, signed endpoints, invalid suffixes and types, and arithmetic
 traps. Every source, token, name, and product cell survives evaluation unchanged.
-Accepted, rejected, and trapped executions rewind and replay. Invalid coordinate
-windows reject before evaluation storage is allocated. The existing 4,096-step
-and 64-dependency-depth limits are unchanged.
+Accepted, rejected, and trapped executions rewind and replay. The caller lends
+one scratch word for the step counter. The evaluator checks all coordinates
+before touching it and clears it on return. An arithmetic trap may leave a
+partial count. Each expression still gets 4,096 steps and 64 dependency levels.
 
 WIP-0045 now detaches both scalar names and module qualifiers into one counted
 view. WIP-0049 carries that complete packet through source proof binding and

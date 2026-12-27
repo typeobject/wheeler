@@ -52,21 +52,21 @@ comments do not change their byte coordinates. Global names remain unqualified
 in a source-local artifact. Callable names occupy their existing separate
 namespace. A method may share a global's spelling.
 
-The native source window has eight globals, independent of the retained closure's
-4,096-global table. Its four columns need `8 * 4` words. Copied names need at
-most `8 * 256` bytes. Private value staging therefore needs
-`8 * 4 * 8 + 8 * 256 = 2,304` bytes in two buffers.
+The source-local interpreter accepts eight globals. Its four columns need
+`8 * 4` words and the names need at most `8 * 256` bytes. A typed root shares
+256 name rows across its class, methods and globals. With just `main` it can
+publish 254 globals. The linked descriptor table still has 4,096 rows.
 
-The caller supplies three 4,096-token scratch columns. Another private window
-holds the two module coordinates and two eight-row front columns, for
-`2 + 8 * 2` words. The binder clears those selected scratch cells on return and
-preserves their tails. A state-free module uses no additional owned buffer or
-region. Constructing its result record is not a claim of zero allocation of
-any kind.
+The caller lends three 4,096-token columns, two module coordinates and two
+front columns. The archive adapter lends an empty type column for the 18
+front and module words. The typed driver lends its delimiter map for 514
+words. The binder saves name tokens and expression ends, then replaces each
+end with the signed value once it resolves the initializer. The evaluator
+reuses the first module coordinate as its step counter. The binder clears
+the selected scratch cells on return and preserves their tails.
 
-The binder validates all fronts before allocating value staging. It resolves
-all initializers and checks duplicate names and capacities before copying a
-caller byte or product cell. Result-record allocation also precedes publication.
+The binder checks all fronts, initializers, duplicate names and capacities
+before copying a caller byte or product cell. Result-record allocation also precedes publication.
 Caller prefixes and inactive tails survive success. Rejected later declarations
 cannot publish earlier states. Checked arithmetic traps preserve publication,
 but need not clear private scratch when the call cannot return.
@@ -78,10 +78,10 @@ not reduce mutable state to constant rows. `SourceModuleNameProducts.w` joins
 class, callable, and global names. Its canonical mapping updates manifest,
 callable, and global name IDs, including shared spellings.
 
-`SourceGlobalSchema.w` owns the declaration columns and a fourth column of
+`SourceGlobalSchema.w` owns the declaration columns and a fifth column of
 canonical name IDs. `SourceGlobalSection.w` emits complete descriptors before
 container verification. Each descriptor has a name ID, signed type, and both
-initial-value words. Declaration order supplies the ordinal. The emitter does
+initial-value words. Declaration order fixes the ordinal. The emitter does
 not patch globals into an already verified zero-global artifact.
 
 Source lowering must bind global reads and assignments from the same declared
@@ -103,8 +103,8 @@ original metadata arena, giving `1,029,888 + 64 = 1,029,952` bytes.
 
 Callable-free compilation needs a source copy, three scanner columns, and name
 products which its old empty facade did not read. Its calculated arena holds
-`278,785 + 64 = 278,849` bytes and 14 buffers. State-bearing binding temporarily
-adds 2,304 bytes in two buffers. State-free binding itself still adds no owned storage. These
+`278,785 + 64 = 278,849` bytes and 14 buffers. Neither state-bearing nor
+state-free binding needs another owned buffer or region. These
 per-call budgets do not establish full-closure lifetime headroom.
 
 [WIP-0499](../WIP-0499-native-global-call-assignments.md) covers the bounded scalar
@@ -125,8 +125,7 @@ They cover declaration order, signed endpoints, local and imported constants,
 method/state name sharing, Unicode offsets, interleaved nominal fronts, malformed
 later members, duplicate names, state reads in initializers, and arithmetic traps.
 The terminal eight maximum-width names and first-excess cases run history-free.
-A separate snapshot check proves that absence consumes no new owned buffers or
-regions.
+Snapshot checks cover owned buffer and region counts with and without state.
 
 `SourceModuleStrings.w` now orders raw name directories and returns old-to-new
 IDs. Its tests cover shared spellings, UTF-8 byte order, prefixes, full directory

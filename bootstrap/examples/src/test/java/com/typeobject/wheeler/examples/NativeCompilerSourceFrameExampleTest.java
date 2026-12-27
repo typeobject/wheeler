@@ -74,6 +74,50 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void linksStateBeyondTheInterpreterWindow() throws Exception {
+    var compiler = serializedCompiler();
+    String delegated = Files.readString(
+        Path.of("src/main/wheeler/quantum/algorithms/DelegatedComputation.w"));
+    var input = BootstrapCompilerInput.sources(List.of(delegated.getBytes(UTF_8)), 0);
+    var program = compare(compiler, new WheelerCompiler().compile(delegated), input);
+    var transcript = new VirtualMachine(program);
+    transcript.run();
+    assertEquals(1, transcript.global("verified"));
+    assertEquals(0, transcript.global("generalPrivacyClaim"));
+
+    // The class and main take two of the 256 source name rows. Reverse
+    // lexical order so the last state's name ID differs from its ordinal.
+    var declarations = new StringBuilder("classical class Globals {");
+    for (int index = 253; index >= 0; index--) {
+      declarations.append("state long value").append(index).append(" = ").append(index).append(';');
+    }
+
+    String entry = "entry void main() { value0 = value253 - 211; assert(value0 == 42); } }";
+    String source = declarations + entry;
+    var reference = new WheelerCompiler().compile(source);
+    var frame = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+    var machine = new VirtualMachine(compare(compiler, reference, frame));
+    var initial = machine.snapshot();
+    machine.run();
+    assertEquals(42, machine.global("value0"));
+    assertEquals(253, machine.global("value253"));
+    var complete = machine.snapshot();
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(initial, machine.snapshot());
+    machine.run();
+    assertEquals(complete, machine.snapshot());
+
+    for (String bad : List.of(declarations + "state long extra = 0;" + entry,
+        source.replace("state long value0", "state long value253"),
+        source.replace("value0 = 0;", "value0 = unknown;"))) {
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 32_768);
+    }
+  }
+
+  @Test
   void resolvesEightModulesWithTheRootLastAndDependenciesInReverseOrder() throws Exception {
     var modules = new LinkedHashMap<String, String>();
     for (int i = 6; i >= 0; i--) {

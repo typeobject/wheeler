@@ -5,6 +5,7 @@ module wheeler.compiler.closure.body_frame;
 import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.closure.body_catalog;
 import wheeler.compiler.closure.callable_type_products;
+import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_nominal_names;
 import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
@@ -36,9 +37,9 @@ classical class BodyFrame {
   /// First source byte of each state name in the archive.
   public const long STATE_START = 8;
   /// Byte width of each state name.
-  public const long STATE_SIZE = STATE_START + INTERPRETER_GLOBAL_COUNT;
+  public const long STATE_SIZE = STATE_START + LINKED_STATE_ROWS;
   /// Physical local types, including unnamed evaluation results.
-  public const long LOCAL_TYPE = STATE_SIZE + INTERPRETER_GLOBAL_COUNT;
+  public const long LOCAL_TYPE = STATE_SIZE + LINKED_STATE_ROWS;
   private const long LOCAL_NAME = LOCAL_TYPE + INTERPRETER_LOCAL_WIDTH;
   /// A copied handle still refers to the loan held by the original local.
   public const long READ_ORIGIN = LOCAL_NAME + INTERPRETER_LOCAL_WIDTH;
@@ -350,7 +351,7 @@ classical class BodyFrame {
     long start = frame[POSITION + token];
     long size = frame[TOKEN_SIZE + token];
     long row = 0;
-    while (row < frame[STATE_COUNT]) limit INTERPRETER_GLOBAL_COUNT {
+    while (row < frame[STATE_COUNT]) limit LINKED_STATE_ROWS {
       if (frame[STATE_SIZE + row] == size) {
         long other = frame[STATE_START + row];
         if (
