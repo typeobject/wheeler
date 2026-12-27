@@ -95,6 +95,25 @@ final class NativeCompilerPackedFrameExampleTest {
   }
 
   @Test
+  void sharesNominalSequencesAcrossQualifiedConstructorsAndBareParameters() throws Exception {
+    check(executableCalls("""
+        public variant Choice { case Empty(); case Value(long n); }
+        public Choice first(Choice[] items) { return items[0]; }
+        public Choice[2] identity(Choice[2] items) { return items; }
+        """, """
+        entry void main() {
+          Choice[2] items = identity(new calls.leaf::Choice[2](new Choice.Value(42), new Choice.Empty()));
+          calls.leaf::Choice[] part = slice(items, 0, 1);
+          Choice selected = first(part);
+          match (selected) {
+            case Choice.Value(long n) { outcome = n; }
+            case Choice.Empty() { outcome = -1; }
+          }
+        }
+        """));
+  }
+
+  @Test
   void packsHistoryStatementsWithoutConsumingLocalOperands() throws Exception {
     check(executableRoot("", """
         entry void main() {

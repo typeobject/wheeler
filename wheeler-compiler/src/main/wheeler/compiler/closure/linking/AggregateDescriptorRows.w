@@ -71,6 +71,12 @@ classical class AggregateDescriptorRows {
         return previous;
       }
 
+      // A closure reference already identifies its declaring module.
+      // Raw local IDs still need the owner comparison below.
+      if (TYPE_SOURCE_METADATA_SCALE - 1 < type) {
+        return previous;
+      }
+
       if (aggregates[4096 + previous] == aggregates[4096 + row]) {
         return previous;
       }

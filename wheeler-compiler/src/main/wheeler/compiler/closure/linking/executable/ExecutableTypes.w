@@ -124,9 +124,10 @@ classical class ExecutableTypes {
     }
   }
 
-  // A type spelling ends before the declared name or the constructor's
-  // opening parenthesis. An index such as values[1] creates no descriptor.
-  private boolean sequenceSite(
+  /// Probe at the identifier next to the bracket. Only a declaration or
+  /// a constructor can introduce a sequence. An index such as values[1]
+  /// has neither a declared name nor a preceding `new`.
+  public long sequenceStart(
     borrow utf8 source,
     borrow mut words kinds,
     borrow mut words starts,
@@ -135,17 +136,17 @@ classical class ExecutableTypes {
     long count
   ) {
     if (kinds[token] != 1) {
-      return false;
+      return -1;
     }
 
     if (count < token + 4) {
-      return false;
+      return -1;
     }
 
     if (
       punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_SQUARE) == false
     ) {
-      return false;
+      return -1;
     }
 
     long close = token + 2;
@@ -154,29 +155,49 @@ classical class ExecutableTypes {
     }
 
     if (count < close + 2) {
-      return false;
+      return -1;
     }
 
     if (
       punctuationAt(source, kinds, starts, close, PUNCTUATION_CLOSE_SQUARE) == false
     ) {
-      return false;
+      return -1;
+    }
+
+    // Recover the full qualifier before asking the shared type parser to
+    // check both colons and every intervening identifier.
+    long first = token;
+    if (2 < first) {
+      if (punctuationAt(source, kinds, starts, first - 1, PUNCTUATION_COLON)) {
+        first -= 3;
+        while (1 < first) limit MAX_QUALIFIED_NAME_TOKENS {
+          if (
+            punctuationAt(source, kinds, starts, first - 1, PUNCTUATION_DOT) == false
+          ) {
+            break;
+          }
+
+          first -= 2;
+        }
+      }
     }
 
     if (kinds[close + 1] == 1) {
-      return true;
+      return first;
     }
 
-    if (0 < token) {
-      return sourceTokenCode(source, starts, lengths, token - 1) == TOKEN_NEW;
+    if (0 < first) {
+      if (sourceTokenCode(source, starts, lengths, first - 1) == TOKEN_NEW) {
+        return first;
+      }
     }
 
-    return false;
+    return -1;
   }
 
-  // The token walk has numbered every shape, including arrays used only
-  // inside a method. Field binding must find a row in that frozen prefix.
-  private void bindArrays(
+  /// The token walk has numbered every shape, including arrays used only
+  /// inside a method. Field binding must find a row in that frozen prefix.
+  public void bindArrayFields(
     SourceAggregateProductPlan named,
     long count,
     borrow mut words aggregates,
@@ -196,9 +217,12 @@ classical class ExecutableTypes {
     }
   }
 
-  private long sequence(
+  /// The bracket follows the last name token even for a dotted qualifier.
+  /// A nominal element uses its closure row until final IDs are available.
+  public long stageSequence(
     borrow utf8 source,
     SourceTypeFront type,
+    long element,
     SourceAggregateProductPlan named,
     long count,
     borrow mut words starts,
@@ -206,103 +230,25 @@ classical class ExecutableTypes {
     borrow mut words aggregates
   ) {
     long token = type.nameStartToken;
-    assert(type.nameEndToken == token + 1);
+    long open = type.nameEndToken;
     long extent = 0;
-    if (type.nextToken == token + 4) {
-      extent = parsedSignedNumber(source, starts, lengths, token + 2);
+    if (type.nextToken == open + 3) {
+      extent = parsedSignedNumber(source, starts, lengths, open + 1);
       assert(0 < extent);
     } else {
-      assert(type.nextToken == token + 3);
+      assert(type.nextToken == open + 2);
     }
 
     long last = type.nextToken - 1;
     return sourceSequenceRow(
       named,
       count,
-      type.baseType,
+      element,
       extent,
       starts[token],
       starts[last] + lengths[last] - starts[token],
       aggregates
     );
-  }
-
-  /// Walk forward through the original tokens once. Keep qualified names
-  /// as token ranges for the same import lookup that binds record fields.
-  public long stageSignatureShapes(
-    borrow utf8 source,
-    long base,
-    long owner,
-    long firstRow,
-    SourceAggregateProductPlan named,
-    long tokenCount,
-    borrow mut words kinds,
-    borrow mut words starts,
-    borrow mut words lengths,
-    borrow mut words aggregates,
-    borrow mut words members,
-    borrow mut words uses
-  ) {
-    long count = named.aggregateCount;
-    long token = 0;
-    long row = uses[owner];
-    long lastRow = uses[TYPE_USE_END + owner];
-    while (token < tokenCount) limit MAX_COMPILER_TOKENS {
-      boolean signature = false;
-      if (row < lastRow) {
-        signature = starts[token] == uses[TYPE_USE_START + row] - base;
-      }
-
-      if (signature == false) {
-        if (
-          sequenceSite(source, kinds, starts, lengths, token, tokenCount) == false
-        ) {
-          token += 1;
-          continue;
-        }
-      }
-
-      SourceTypeFront type = sourceTypeFront(
-        source,
-        kinds,
-        starts,
-        lengths,
-        tokenCount,
-        token,
-        false
-      );
-      assert(type.valid);
-      assert(type.nameStartToken == token);
-      long local = -1;
-      if (type.compound) {
-        local = sequence(source, type, named, count, starts, lengths, aggregates);
-        assert(-1 < local);
-        if (local == count) {
-          count += 1;
-        }
-      }
-
-      if (signature) {
-        long last = type.nextToken - 1;
-        assert(starts[last] + lengths[last] == uses[TYPE_USE_LIMIT + row] - base);
-        if (type.compound) {
-          set(uses, TYPE_USE_START + row, firstRow + local);
-          set(uses, TYPE_USE_LIMIT + row, -1);
-        } else {
-          assert(type.baseType < 0);
-          set(uses, TYPE_USE_START + row, token);
-          set(uses, TYPE_USE_LIMIT + row, type.nameEndToken);
-        }
-
-        row += 1;
-      }
-
-      token = type.nextToken;
-    }
-
-    assert(row == lastRow);
-    bindArrays(named, count, aggregates, members);
-    return count;
   }
 
   /// Both results and arguments use closure IDs. Local ordinal zero can

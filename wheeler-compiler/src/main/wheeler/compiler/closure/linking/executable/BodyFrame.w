@@ -292,36 +292,34 @@ classical class BodyFrame {
     borrow byteview archive,
     borrow byteview strings
   ) {
-    long next = afterBodyType(frame, token);
+    long type = -1;
     if (frame[QUALIFIER + token] < 0) {
-      long type = sourcePrimitiveType(
-        archive,
-        frame[POSITION + token],
-        frame[TOKEN_SIZE + token]
-      );
-      if (-1 < type) {
-        assert(0 < type);
-        assert(type != TYPE_BYTE_VIEW);
-        if (next == token + 1) {
-          return type;
-        }
-
-        long extent = 0;
-        if (next != token + 3) {
-          assert(next == token + 4);
-          assert(frame[SYMBOL + token + 2] == NUMBER_TOKEN);
-          extent = 0 - frame[MAGNITUDE + token + 2];
-          assert(0 < extent);
-        }
-
-        return bodySequence(table, type, extent);
-      }
+      type = sourcePrimitiveType(archive, frame[POSITION + token], frame[TOKEN_SIZE + token]);
     }
 
-    assert(next == frame[REFERENCE + token] + 1);
-    long row = bodyLookup(frame, table, BODY_NOMINAL, token, archive, strings);
-    assert(-1 < row);
-    return table[BODY_TYPE + row];
+    if (type < 0) {
+      long row = bodyLookup(frame, table, BODY_NOMINAL, token, archive, strings);
+      assert(-1 < row);
+      type = table[BODY_TYPE + row];
+    }
+
+    assert(0 < type);
+    assert(type != TYPE_BYTE_VIEW);
+    long next = afterBodyType(frame, token);
+    long open = frame[REFERENCE + token] + 1;
+    if (next == open) {
+      return type;
+    }
+
+    long extent = 0;
+    if (next != open + 2) {
+      assert(next == open + 3);
+      assert(frame[SYMBOL + open + 1] == NUMBER_TOKEN);
+      extent = 0 - frame[MAGNITUDE + open + 1];
+      assert(0 < extent);
+    }
+
+    return bodySequence(table, type, extent);
   }
 
   /// The assembler gives each declared name a distinct slot. Temporaries

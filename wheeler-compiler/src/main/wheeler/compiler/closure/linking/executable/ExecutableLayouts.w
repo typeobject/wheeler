@@ -13,6 +13,7 @@ import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.module_linker;
 import wheeler.compiler.source_scalars;
+import wheeler.compiler.source_type_syntax;
 import wheeler.compiler.type_codes;
 
 classical class ExecutableLayouts {
@@ -119,8 +120,7 @@ classical class ExecutableLayouts {
         assert(aggregates[row] == 3);
       }
 
-      assert(0 < aggregates[640 + row]);
-      assert(aggregates[640 + row] < TYPE_DONE + 1);
+      assert(validSequenceElement(aggregates[640 + row]));
       row += 1;
     }
   }
@@ -193,9 +193,8 @@ classical class ExecutableLayouts {
     return target.aggregateRow;
   }
 
-  // The two sets of uses share one scope. A field keeps a local row or
-  // an import marker. A signature always takes a closure row.
-  private void bindNames(
+  // Field rows keep their local IDs or point back into the import prefix.
+  private void bindFields(
     Scope scope,
     borrow utf8 source,
     borrow byteview archive,
@@ -212,8 +211,7 @@ classical class ExecutableLayouts {
     borrow byteview names,
     borrow mut words local,
     long count,
-    borrow mut words members,
-    borrow mut words uses
+    borrow mut words members
   ) {
     long field = 0;
     while (field < count) limit LOCAL_MEMBERS {
@@ -249,15 +247,69 @@ classical class ExecutableLayouts {
 
       field += 1;
     }
+  }
 
+  // Resolve each element before interning the sequence. Two imports can
+  // both declare record zero. Only the closure row identifies the same
+  // declaration through a bare name, a self qualifier and an import.
+  private long stageSignatureShapes(
+    Scope scope,
+    borrow utf8 source,
+    SourceAggregateProductPlan named,
+    long tokenCount,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words local,
+    borrow mut words uses,
+    borrow byteview archive,
+    borrow mut words targets,
+    borrow mut words moduleStarts,
+    borrow mut words moduleLengths,
+    borrow mut words candidates,
+    borrow mut words aggregates,
+    borrow mut words bases,
+    borrow mut words nameStarts,
+    borrow mut words nameLengths,
+    borrow byteview names
+  ) {
+    long count = named.aggregateCount;
+    long token = 0;
     long row = uses[scope.owner];
-    while (row < uses[TYPE_USE_END + scope.owner]) limit MAX_COMPILER_TOKENS {
-      long end = uses[TYPE_USE_LIMIT + row];
-      if (-1 < end) {
-        long selected = bindName(
+    long lastRow = uses[TYPE_USE_END + scope.owner];
+    while (token < tokenCount) limit MAX_COMPILER_TOKENS {
+      boolean signature = false;
+      if (row < lastRow) {
+        signature = starts[token] == uses[TYPE_USE_START + row] - scope.sourceStart;
+      }
+
+      long first = token;
+      if (signature == false) {
+        first = sequenceStart(source, kinds, starts, lengths, token, tokenCount);
+        if (first < 0) {
+          token += 1;
+          continue;
+        }
+      }
+
+      SourceTypeFront type = sourceTypeFront(
+        source,
+        kinds,
+        starts,
+        lengths,
+        tokenCount,
+        first,
+        false
+      );
+      assert(type.valid);
+      assert(type.nameStartToken == first);
+      long element = type.baseType;
+      long selected = -1;
+      if (element < 0) {
+        selected = bindName(
           scope,
-          uses[TYPE_USE_START + row],
-          end,
+          first,
+          type.nameEndToken,
           source,
           archive,
           starts,
@@ -273,18 +325,50 @@ classical class ExecutableLayouts {
           names,
           local
         );
-        if (scope.firstRow - 1 < selected) {
-          if (uses[TYPE_USE_PUBLIC + row] == 1) {
-            assert(local[448 + selected - scope.firstRow] == 1);
+        if (signature) {
+          if (scope.firstRow - 1 < selected) {
+            if (uses[TYPE_USE_PUBLIC + row] == 1) {
+              assert(local[448 + selected - scope.firstRow] == 1);
+            }
           }
         }
 
-        set(uses, TYPE_USE_START + row, selected);
-        set(uses, TYPE_USE_LIMIT + row, -1);
+        element = TYPE_SOURCE_METADATA_SCALE + selected;
       }
 
-      row += 1;
+      if (type.compound) {
+        long shape = stageSequence(
+          source,
+          type,
+          element,
+          named,
+          count,
+          starts,
+          lengths,
+          local
+        );
+        assert(-1 < shape);
+        if (shape == count) {
+          count += 1;
+        }
+
+        selected = scope.firstRow + shape;
+      }
+
+      if (signature) {
+        long last = type.nextToken - 1;
+        assert(starts[last] + lengths[last] == uses[TYPE_USE_LIMIT + row] - scope.sourceStart);
+        assert(-1 < selected);
+        set(uses, TYPE_USE_START + row, selected);
+        set(uses, TYPE_USE_LIMIT + row, -1);
+        row += 1;
+      }
+
+      token = type.nextToken;
     }
+
+    assert(row == lastRow);
+    return count;
   }
 
   private ProjectedSourceAggregatePlan projectModule(
@@ -329,20 +413,28 @@ classical class ExecutableLayouts {
     assert(named.valid);
     assert(named.aggregateCount == scope.named);
     long count = stageSignatureShapes(
+      scope,
       source,
-      scope.sourceStart,
-      scope.owner,
-      scope.firstRow,
       named,
       tokens,
       kinds,
       tokenStarts,
       tokenLengths,
       aggregates,
-      members,
-      uses
+      uses,
+      archive,
+      targets,
+      moduleStarts,
+      moduleLengths,
+      candidates,
+      closure,
+      bases,
+      nameStarts,
+      nameLengths,
+      names
     );
     drop(kinds);
+    bindArrayFields(named, count, aggregates, members);
     assert(count < MAX_AGGREGATES - scope.firstRow + 1);
     SourceAggregateProductPlan plan = new SourceAggregateProductPlan(
       count,
@@ -350,7 +442,7 @@ classical class ExecutableLayouts {
       named.memberCount,
       true
     );
-    bindNames(
+    bindFields(
       scope,
       source,
       archive,
@@ -367,8 +459,7 @@ classical class ExecutableLayouts {
       names,
       aggregates,
       plan.memberCount,
-      members,
-      uses
+      members
     );
     drop(tokenLengths);
     drop(tokenStarts);

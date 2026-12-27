@@ -272,6 +272,42 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void linksQualifiedArrayAndSliceElementsToTheirDeclaringModule() throws Exception {
+    var modules = new LinkedHashMap<String, String>();
+    Path path = Path.of("src/main/wheeler/modules");
+    for (String name : List.of("ModuleMain.w", "Results.w", "Collections.w", "Arithmetic.w")) {
+      modules.put(name, Files.readString(path.resolve(name)));
+    }
+
+    var reference = new WheelerCompiler().compileModuleFiles(modules, "examples.main");
+    var files = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+    var frame = BootstrapCompilerInput.sources(files, 0);
+    var compiler = serializedCompiler();
+    var machine = new VirtualMachine(compare(compiler, reference, frame));
+    var before = machine.snapshot();
+    machine.run();
+    assertEquals(8, machine.global("nominalArrayValue"));
+    assertEquals(26, machine.global("nominalSliceValue"));
+    assertEquals(1, machine.global("qualifiedVariant"));
+    var after = machine.snapshot();
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(before, machine.snapshot());
+    machine.run();
+    assertEquals(after, machine.snapshot());
+
+    String original = modules.get("ModuleMain.w");
+    for (String replacement : List.of("examples.results::Pair[2]", "examples.arithmetic::Pair[1]",
+        "examples.arithmetic::Pair[]", "examples.arithmetic::Missing[2]")) {
+      modules.put("ModuleMain.w", original.replace("new examples.arithmetic::Pair[2]", "new " + replacement));
+      var bad = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+      assertRejected(compiler, BootstrapCompilerInput.sources(bad, 0), 8192);
+    }
+  }
+
+  @Test
   void resolvesEightModulesWithTheRootLastAndDependenciesInReverseOrder() throws Exception {
     var modules = new LinkedHashMap<String, String>();
     for (int i = 6; i >= 0; i--) {

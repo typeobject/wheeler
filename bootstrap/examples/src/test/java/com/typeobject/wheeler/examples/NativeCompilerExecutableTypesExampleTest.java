@@ -59,6 +59,21 @@ final class NativeCompilerExecutableTypesExampleTest {
   }
 
   @Test
+  void sharesSequencesOnlyWhenTheirElementsResolveToTheSameDeclaration() throws Exception {
+    compare(executableCalls("""
+        public record Pair(long n) {}
+        public Pair[64] copy(Pair[64] input) { return input; }
+        public long read(Pair[] input) { return input[0].n; }
+        """, """
+        record Pair(long n) {}
+        private Pair[64] local(Pair[64] input) { return input; }
+        private calls.leaf::Pair[64] other(calls /* owner */ . leaf :: Pair[64] input) { return input; }
+        private long readBoth(Pair[] local, calls.leaf::Pair[] other) { return local[0].n + other[0].n; }
+        entry void main() {}
+        """));
+  }
+
+  @Test
   void rejectsAnUnresolvedFinalTypeBeforeMakingTheFirstCallableAvailable() throws Exception {
     var index = program();
     var compiler = serializedCompiler();
@@ -70,6 +85,13 @@ final class NativeCompilerExecutableTypesExampleTest {
         "private void bad(fields.root::Item value) {}",
         "record Private(long n) {} public Private bad(Private value) { return value; }",
         "record Private(long n) {} public void bad(Private value) {}",
+        "record Private(long n) {} public void bad(Private[2] input) {}",
+        "record Private(long n) {} public void bad(Private[] input) {}",
+        "private void bad(Choice[2] input) {}",
+        "private void bad(fields.left::Hidden[] input) {}",
+        "private void bad(fields.base::Seed[2] input) {}",
+        "private void bad(fields.none::Item[] input) {}",
+        "private void bad(Item[65] input) {}",
         "private void bad(long[65] input) {}",
         "private long[] bad(long[] input) { return input; }",
         "private byteview bad(borrow byteview input) { return input; }")) {

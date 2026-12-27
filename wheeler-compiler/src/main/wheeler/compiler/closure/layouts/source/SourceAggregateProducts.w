@@ -412,12 +412,8 @@ classical class SourceAggregateProducts {
     long length,
     borrow mut words aggregates
   ) {
-    if (element != TYPE_SIGNED) {
-      if (element != TYPE_BOOLEAN) {
-        if (element != TYPE_DONE) {
-          return -1;
-        }
-      }
+    if (validSequenceElement(element) == false) {
+      return -1;
     }
 
     if (extent < 0) {
