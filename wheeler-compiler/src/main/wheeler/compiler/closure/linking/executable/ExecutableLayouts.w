@@ -431,6 +431,11 @@ classical class ExecutableLayouts {
         }
 
         long owner = aggregates[MAX_AGGREGATES + row];
+        if (moduleLengths[owner] == 0) {
+          row += 1;
+          continue;
+        }
+
         long local = aggregates[3 * MAX_AGGREGATES + row];
         long target = bases[owner] + local;
         assert(-1 < local);

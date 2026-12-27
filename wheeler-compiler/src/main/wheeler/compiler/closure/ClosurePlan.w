@@ -54,9 +54,15 @@ classical class ClosurePlans {
     long count = scanSemanticTokens(source, kinds, positions, widths);
     assert(0 < count);
     long body = moduleBodyStart(source, kinds, positions, widths, module, count);
-    assert(0 < body);
+    assert(-1 < body);
     set(names, owner, start + module[0]);
     set(sizes, owner, module[1]);
+
+    if (body == 0) {
+      drop(source);
+      drop(arena);
+      return first;
+    }
 
     long cursor = qualifiedNameEnd(source, kinds, positions, widths, 1, body) + 1;
     assert(0 < cursor);
@@ -150,7 +156,16 @@ classical class ClosurePlans {
         tokenWidths,
         module
       );
-      assert(lookupModule(archive, names, sizes, owner, names[owner], sizes[owner]) == -1);
+
+      // A single file may declare a class without a module header. No
+      // other module can import it or provide a name for its declarations.
+      if (1 < count) {
+        assert(0 < sizes[owner]);
+        assert(
+          lookupModule(archive, names, sizes, owner, names[owner], sizes[owner]) == -1
+        );
+      }
+
       set(directCounts, owner, edges - firstImports[owner]);
       owner += 1;
     }

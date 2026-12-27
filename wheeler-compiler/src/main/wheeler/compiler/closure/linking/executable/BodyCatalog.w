@@ -457,7 +457,11 @@ classical class BodyCatalog {
       if (named) {
         assert(table[slot] == 0);
         long name = base + aggregates[3 * MAX_AGGREGATES + row];
-        long prefix = moduleLengths[owner] + 2;
+        long prefix = moduleLengths[owner];
+        if (0 < prefix) {
+          prefix += 2;
+        }
+
         insert(
           table,
           BODY_NOMINAL + row,

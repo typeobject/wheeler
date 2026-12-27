@@ -37,11 +37,13 @@ All paths below are relative to `src/main/wheeler`.
 provides the library API. `MinimalCompiler.w` takes one binary input and a
 caller-owned output buffer. It publishes the verified artifact length.
 
-The first four bytes give an unsigned little-endian archive length. Zero
-selects one strict UTF-8 source of up to 32,768 bytes after the length word.
-A length from 1 through 16,777,216 selects the package archive followed by
-its rooted module manifest. `0xffffffff` selects a tool and one locked leaf
-library. See the [binary input layout](../docs/public/reference/bootstrap.md).
+The first four bytes give an unsigned little-endian selector. Zero selects
+one strict UTF-8 source in the scalar profile. `0xfffffffe` selects one to
+eight typed sources. A lone class can omit the module header and keep bare
+names for its functions and nominal types. Both forms accept up to 32,768
+bytes per source. A length from 1 through 16,777,216 selects the package
+archive followed by its rooted module manifest. `0xffffffff` selects a tool
+and one locked leaf library. See the [binary input layout](../docs/public/reference/bootstrap.md).
 
 Bit 31 of the tool archive length selects packed classical frames. Clear that
 bit before measuring the archive. The selector occupies byte 3 in an ordinary
