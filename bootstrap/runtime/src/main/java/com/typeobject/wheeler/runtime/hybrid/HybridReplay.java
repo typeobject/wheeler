@@ -39,11 +39,7 @@ final class HybridReplay {
           int register = Math.toIntExact(step.first());
           prepared.put(register, new QuantumSubmissionBuilder(program, register, step.second()));
         }
-        case APPLY, UNAPPLY -> {
-          int circuit = Math.toIntExact(step.first());
-          int register = program.quantumCircuit(circuit).registerId();
-          require(register).apply(circuit, step.opcode() == WorkflowOpcode.UNAPPLY);
-        }
+        case APPLY, UNAPPLY -> HybridRun.applyCircuit(program, prepared, step);
         case MEASURE -> applyObservation(index, step);
         case CLASSICAL_CALL, CLASSICAL_UNCALL -> machine.invoke(
             Math.toIntExact(step.first()), step.opcode() == WorkflowOpcode.CLASSICAL_UNCALL);

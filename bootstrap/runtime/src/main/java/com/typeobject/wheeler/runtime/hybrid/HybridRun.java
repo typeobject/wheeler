@@ -115,20 +115,7 @@ public final class HybridRun {
           workflowIndex++;
         }
         case APPLY, UNAPPLY -> {
-          int circuitId = Math.toIntExact(step.first());
-          QuantumCircuit circuit = program.quantumCircuit(circuitId);
-          int register = circuit.registerId();
-          QuantumSubmissionBuilder builder = prepared.get(register);
-          if (builder == null
-              && !circuit.operations().isEmpty()
-              && circuit.operations().getFirst() instanceof PrepareOperation) {
-            builder = new QuantumSubmissionBuilder(program, register, 0);
-            prepared.put(register, builder);
-          }
-          if (builder == null) {
-            builder = requirePrepared(register);
-          }
-          builder.apply(circuitId, step.opcode() == WorkflowOpcode.UNAPPLY);
+          applyCircuit(program, prepared, step);
           workflowIndex++;
         }
         case MEASURE -> {
@@ -558,11 +545,7 @@ public final class HybridRun {
         int register = Math.toIntExact(step.first());
         prepared.put(register, new QuantumSubmissionBuilder(program, register, step.second()));
       }
-      case APPLY, UNAPPLY -> {
-        int circuit = Math.toIntExact(step.first());
-        int register = program.quantumCircuit(circuit).registerId();
-        requirePrepared(register).apply(circuit, step.opcode() == WorkflowOpcode.UNAPPLY);
-      }
+      case APPLY, UNAPPLY -> applyCircuit(program, prepared, step);
       case CLASSICAL_CALL, CLASSICAL_UNCALL -> machine.invoke(
           Math.toIntExact(step.first()), step.opcode() == WorkflowOpcode.CLASSICAL_UNCALL);
       case EXPECT -> machine.expectGlobal(Math.toIntExact(step.first()), step.second());
@@ -582,6 +565,27 @@ public final class HybridRun {
     prepared.remove(register);
     measurements.add(observation.value());
     jobs.add(observation.jobId());
+  }
+
+  // A dynamic circuit prepares its own register. Live execution, recovery
+  // and replay must all start the same plan without submitting any work here.
+  static void applyCircuit(Program program, Map<Integer, QuantumSubmissionBuilder> prepared,
+      WorkflowStep step) {
+    int id = Math.toIntExact(step.first());
+    QuantumCircuit circuit = program.quantumCircuit(id);
+    int register = circuit.registerId();
+    QuantumSubmissionBuilder builder = prepared.get(register);
+    if (builder == null) {
+      if (circuit.operations().isEmpty()
+          || !(circuit.operations().getFirst() instanceof PrepareOperation)) {
+        throw new HybridRunException("Quantum register is not prepared: " + register);
+      }
+
+      builder = new QuantumSubmissionBuilder(program, register, 0);
+      prepared.put(register, builder);
+    }
+
+    builder.apply(id, step.opcode() == WorkflowOpcode.UNAPPLY);
   }
 
   private QuantumSubmissionBuilder requirePrepared(int register) {
