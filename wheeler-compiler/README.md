@@ -40,8 +40,10 @@ caller-owned output buffer. It publishes the verified artifact length.
 The first four bytes give an unsigned little-endian selector. Zero selects
 one strict UTF-8 source in the scalar profile. `0xfffffffe` selects one to
 eight typed sources. A lone class can omit the module header and keep bare
-names for its functions and nominal types. Both forms accept up to 32,768
-bytes per source. A length from 1 through 16,777,216 selects the package
+names for its functions and nominal types. `0xfffffffd` links one to eight
+named modules as a library. The linker rejects any declared entry and adds
+one inert `$library` after all declared functions. Each source can occupy
+up to 32,768 bytes. A length from 1 through 16,777,216 selects the package
 archive followed by its rooted module manifest. `0xffffffff` selects a tool
 and one locked leaf library. See the [binary input layout](../docs/public/reference/bootstrap.md).
 

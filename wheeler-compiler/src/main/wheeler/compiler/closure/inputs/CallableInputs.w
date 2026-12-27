@@ -142,8 +142,9 @@ classical class CallableInputs {
     drop(edges);
     drop(imports);
 
+    // A library may have no callables at all. Entry binding checks
+    // the root contract after every module has its final type IDs.
     long count = index.callableCount;
-    assert(0 < count);
     stageExecutableTypes(
       archive,
       count,

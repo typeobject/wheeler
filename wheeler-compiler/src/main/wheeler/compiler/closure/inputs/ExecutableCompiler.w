@@ -101,6 +101,7 @@ classical class ExecutableCompiler {
   }
 
   private void selectEntries(
+    boolean library,
     CountedClosurePlan plan,
     borrow mut words first,
     borrow mut words counts,
@@ -119,7 +120,9 @@ classical class ExecutableCompiler {
     while (owner < plan.moduleCount) limit MODULES {
       long kind = PACKAGE_TARGET_LIBRARY;
       if (owner == plan.rootModule) {
-        kind = PACKAGE_TARGET_TOOL;
+        if (library == false) {
+          kind = PACKAGE_TARGET_TOOL;
+        }
       }
 
       SourceEntryPlan entry = bindSourceEntry(
@@ -192,8 +195,13 @@ classical class ExecutableCompiler {
       long owner = order[rank];
       rank += 1;
       assert(first[owner] == window.functions);
-      if (counts[owner] == 0) {
-        continue;
+
+      // Even a type-only root owns the manifest and class name.
+      boolean root = owner == plan.rootModule;
+      if (root == false) {
+        if (counts[owner] == 0) {
+          continue;
+        }
       }
 
       enterBodyScope(table, owner, firstImports[owner], directCounts[owner], targets);
@@ -230,6 +238,7 @@ classical class ExecutableCompiler {
         first[owner],
         counts[owner],
         entries[owner],
+        root,
         packed
       );
       window = appendTypedModule(
@@ -263,6 +272,7 @@ classical class ExecutableCompiler {
   }
 
   private ExecutableWindow linkModules(
+    boolean library,
     borrow byteview archive,
     CountedClosurePlan plan,
     borrow mut words targets,
@@ -321,6 +331,7 @@ classical class ExecutableCompiler {
     words entries = allocate(catalog, MODULES);
     words constants = allocate(catalog, CONSTANT_PRODUCT_ROWS);
     selectEntries(
+      library,
       plan,
       first,
       counts,
@@ -427,6 +438,7 @@ classical class ExecutableCompiler {
   }
 
   private ExecutableWindow compileBodies(
+    boolean library,
     borrow byteview archive,
     borrow byteview packages,
     long localModules,
@@ -533,6 +545,7 @@ classical class ExecutableCompiler {
     drop(available);
 
     ExecutableWindow window = linkModules(
+      library,
       archive,
       plan,
       targets,
@@ -610,6 +623,7 @@ classical class ExecutableCompiler {
 
   /// Compiles all leaf-first bodies and publishes only a verified executable.
   public long compileExecutableArchive(
+    boolean library,
     borrow byteview archive,
     borrow byteview packages,
     long localModules,
@@ -670,6 +684,7 @@ classical class ExecutableCompiler {
     words slots = allocate(work, /* length= */ 8192);
     words functions = allocate(work, /* length= */ 8192);
     ExecutableWindow window = compileBodies(
+      library,
       archive,
       packages,
       localModules,
@@ -720,6 +735,10 @@ classical class ExecutableCompiler {
     drop(identities);
     drop(names);
     drop(work);
+
+    if (library) {
+      window = appendLibraryEntry(window, plan.rootModule, counts, descriptors, code);
+    }
 
     long length = publishExecutableProducts(
       window,

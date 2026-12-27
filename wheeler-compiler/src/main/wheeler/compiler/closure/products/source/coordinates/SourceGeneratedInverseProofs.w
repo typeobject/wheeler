@@ -32,8 +32,10 @@ classical class SourceGeneratedInverseProofs {
     long callableCount,
     borrow mut words effects
   ) {
+    // An empty library has no effects. The ordinal checks below still
+    // require the missing-entry marker for its empty callable range.
     assert(-1 < firstCallable);
-    assert(0 < callableCount);
+    assert(-1 < callableCount);
     assert(callableCount < MAX_CALLABLES + 1);
     assert(-2 < entryCallable);
     assert(entryCallable < callableCount);

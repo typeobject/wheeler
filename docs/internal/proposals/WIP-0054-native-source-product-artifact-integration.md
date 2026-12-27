@@ -296,6 +296,9 @@ remaining checklist below preserves that requirement.
 - [ ] Complete nominal source artifacts preserve results, frames, instructions,
   globals, entry, proofs, strings, and relocations together.
 - [x] The intact mixed-member native runner executes its original selected body.
+- [x] The typed library linker charges its inert entry to the root and the
+  closure. Tests compare 64 functions and 4,096 instructions with stage 0
+  and reject one extra function or instruction before publication.
 - [ ] Combined resource checks cover synthesized entries as well as source callables.
 - [ ] Every physical compiler module publishes one product-built artifact matching
   stage 0, with complete negative, boundary, publication, and execution checks.

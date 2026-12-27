@@ -56,6 +56,7 @@ classical class ExecutableBodies {
     long first,
     long count,
     long entry,
+    boolean root,
     boolean packed
   ) {}
 
@@ -70,7 +71,7 @@ classical class ExecutableBodies {
     borrow mut words frame,
     borrow mut bytes scratch
   ) {
-    if (input.entry < 0) {
+    if (input.root == false) {
       assert(count == 0);
     }
 
@@ -169,7 +170,7 @@ classical class ExecutableBodies {
       }
 
       cursor += width;
-      if (input.entry < 0) {
+      if (input.root == false) {
         cursor = qualifyExecutableName(
           archive,
           input.moduleStart,
@@ -266,6 +267,16 @@ classical class ExecutableBodies {
       ids,
       products
     );
+
+    // The library name occupies source row zero before sorting. Save its
+    // final ID while the permutation is live. It has no source callable.
+    if (input.root) {
+      if (input.entry < 0) {
+        assert(input.count < FUNCTIONS);
+        assert(input.first + input.count < MAX_CLOSURE_FUNCTIONS);
+        set(functionNames, input.first + input.count, before.strings + products[0]);
+      }
+    }
 
     bytes proofNames = allocateBytes(scratch, SOURCE_PROOF_NAMES);
     words claims = allocate(scratch, SOURCE_PROOF_ROWS);
@@ -492,8 +503,8 @@ classical class ExecutableBodies {
     return token;
   }
 
-  // The entry selects the manifest. Dependency modules only advance
-  // the shared section cursors and preserve the previous selection.
+  // The graph selects the manifest owner. A library root has no entry
+  // until all declared functions have their final instruction ranges.
   private ExecutableWindow finishModule(
     BodySource input,
     ExecutableWindow before,
@@ -504,7 +515,12 @@ classical class ExecutableBodies {
   ) {
     assert(instructions < MAX_CLOSURE_INSTRUCTIONS - before.instructions + 1);
     ModuleManifestProduct root = before.root;
-    if (-1 < input.entry) {
+    if (input.root) {
+      // Charge the final library halt to this module as well as the link.
+      if (input.entry < 0) {
+        assert(instructions < MAX_INSTRUCTIONS_PER_MODULE);
+      }
+
       root = new ModuleManifestProduct(published.classId, input.entry, 4000000, 0, 4000000, 0);
     }
 

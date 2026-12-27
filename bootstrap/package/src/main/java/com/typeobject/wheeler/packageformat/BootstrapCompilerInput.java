@@ -15,6 +15,15 @@ public final class BootstrapCompilerInput {
 
   /** Keep source bytes separate. The compiler reads the headers and resolves every import. */
   public static byte[] sources(List<byte[]> files, int root) {
+    return sourceFrame(-2, files, root);
+  }
+
+  /** Library roots must name a module and cannot declare an entry. */
+  public static byte[] library(List<byte[]> files, int root) {
+    return sourceFrame(-3, files, root);
+  }
+
+  private static byte[] sourceFrame(int selector, List<byte[]> files, int root) {
     if (files.isEmpty() || files.size() > 8 || root < 0 || root >= files.size()) {
       throw new IllegalArgumentException("Invalid source count or root");
     }
@@ -28,7 +37,7 @@ public final class BootstrapCompilerInput {
     }
 
     var frame = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
-    frame.putInt(-2).put((byte) files.size()).put((byte) root);
+    frame.putInt(selector).put((byte) files.size()).put((byte) root);
     files.forEach(file -> frame.putInt(file.length));
     files.forEach(frame::put);
     return frame.array();

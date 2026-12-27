@@ -425,6 +425,125 @@ final class NativeCompilerSourceFrameExampleTest {
   }
 
   @Test
+  void linksLibraryBodiesBeforeTheInertEntry() throws Exception {
+    var compiler = serializedCompiler();
+    String dependency = """
+        module p.values;
+        classical class Values {
+          public record Pair(long value) {}
+          public long read(Pair item) { return item.value; }
+          theorem Cost proves steps(read, 8);
+        }
+        """;
+    String root = """
+        module p.root;
+        import p.values;
+        classical class Library {
+          state long value = 42;
+          public long get() { return read(new Pair(value)); }
+          rev void tick() { value += 1; }
+          theorem Rewind proves inverse(tick);
+          theorem Cost proves steps(tick, 2);
+        }
+        """;
+    var modules = new LinkedHashMap<String, String>();
+    modules.put("Values.w", dependency);
+    modules.put("Library.w", root);
+    var reference = new WheelerCompiler().compileLibraryModuleFiles(modules, "p.root");
+    var files = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+    var program = compare(compiler, reference, BootstrapCompilerInput.library(files, 1));
+    assertEquals(3, program.entryFunctionId());
+    assertEquals("$library", program.function(3).name());
+
+    var machine = new VirtualMachine(program);
+    var initial = machine.snapshot();
+    machine.run();
+    assertEquals(MachineStatus.HALTED, machine.status());
+    assertEquals(42, machine.global("value"));
+    assertEquals(1, machine.historySize());
+    machine.rewindOne();
+    assertEquals(initial, machine.snapshot());
+    machine.run();
+    assertEquals(MachineStatus.HALTED, machine.status());
+
+    assertRejected(compiler, BootstrapCompilerInput.sources(files, 1), 4096);
+    for (String bad : List.of(root.replace("2);", "1);"),
+        root.replace("public long get()", "entry void main() {} public long get()"),
+        root.replace("read(new Pair(value))", "read(value)"))) {
+      var invalid = List.of(files.getFirst(), bad.getBytes(UTF_8));
+      assertRejected(compiler, BootstrapCompilerInput.library(invalid, 1), 4096);
+    }
+  }
+
+  @Test
+  void linksABodyFreeLibraryRootAfterThePhysicalBinaryReaders() throws Exception {
+    var modules = new LinkedHashMap<String, String>();
+    modules.put("Library.w", """
+        module p.lib;
+        import wheeler.core.encoding.binary;
+        classical class Library {}
+        """);
+    CoreSources.addBinaryClosure(modules);
+    var reference = new WheelerCompiler().compileLibraryModuleFiles(modules, "p.lib");
+    var files = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+    var program = compare(serializedCompiler(), reference, BootstrapCompilerInput.library(files, 0));
+    assertEquals("$library", program.function(program.entryFunctionId()).name());
+  }
+
+  @Test
+  void acceptsEmptyAndFullLibraryCallableWindows() throws Exception {
+    var compiler = serializedCompiler();
+    var methods = new StringBuilder();
+    for (int i = 0; i < 63; i++) {
+      methods.append("long f").append(i).append("() { return ").append(i).append("; }");
+    }
+
+    String header = "module p.lib; classical class Library { ";
+    for (String members : List.of("", "public record Pair(long a, long b) {}",
+        "state long x = -1;", methods.toString())) {
+      String source = header + members + " }";
+      var reference = new WheelerCompiler().compileLibraryModuleFiles(
+          java.util.Map.of("Library.w", source), "p.lib");
+      var frame = BootstrapCompilerInput.library(List.of(source.getBytes(UTF_8)), 0);
+      var program = compare(compiler, reference, frame);
+      assertEquals("$library", program.function(program.entryFunctionId()).name());
+    }
+
+    for (String bad : List.of("classical class Bare {}", header + "entry void main() {} }",
+        header + "theorem Cost proves steps(main, 1); }",
+        header + methods + "long extra() { return 0; } }")) {
+      assertRejected(compiler, BootstrapCompilerInput.library(List.of(bad.getBytes(UTF_8)), 0), 8192);
+    }
+  }
+
+  @Test
+  void chargesTheLibraryHaltToTheRootInstructionLimit() throws Exception {
+    var compiler = serializedCompiler();
+    var source = new StringBuilder("module p.lib; classical class Library {");
+
+    // Each writer uses four instructions per byte plus one for its frame.
+    // Leave the last instruction for the entry.
+    for (int i = 0; i < 16; i++) {
+      source.append("void fill").append(i).append("(borrow mut bytes output) {")
+          .append("writeAscii(output, 0, \"").append("x".repeat(i == 15 ? 59 : 64)).append("\");");
+      if (i == 15) {
+        source.append("checkpoint();".repeat(3));
+      }
+      source.append('}');
+    }
+
+    String full = source + "}";
+    var reference = new WheelerCompiler().compileLibraryModuleFiles(
+        java.util.Map.of("Library.w", full), "p.lib");
+    assertEquals(4096, reference.functions().stream().mapToInt(f -> f.forward().size()).sum());
+    compare(compiler, reference, BootstrapCompilerInput.library(List.of(full.getBytes(UTF_8)), 0));
+
+    String excess = full.replaceFirst("checkpoint", "checkpoint();checkpoint");
+    var frame = BootstrapCompilerInput.library(List.of(excess.getBytes(UTF_8)), 0);
+    assertRejected(compiler, frame, 131_072);
+  }
+
+  @Test
   void rejectsBadHeadersInvalidUtf8AndExtraBytesBeforePublication() throws Exception {
     var compiler = serializedCompiler();
     byte[] input = BootstrapCompilerInput.sources(List.of(MAIN.getBytes(UTF_8)), 0);
