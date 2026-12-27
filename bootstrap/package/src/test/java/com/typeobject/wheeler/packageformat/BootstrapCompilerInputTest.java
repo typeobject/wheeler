@@ -39,6 +39,20 @@ final class BootstrapCompilerInputTest {
   }
 
   @Test
+  void prefixesEachHeaderWindowWithAnUnsignedShort() {
+    assertArrayEquals(new byte[] {-4, -1, -1, -1, 2, 0, 1, 0, 1, 2, 0, 2, 3},
+        BootstrapCompilerInput.headers(List.of(ONE, new byte[] {2, 3})));
+    var frame = BootstrapCompilerInput.headers(java.util.Collections.nCopies(512, new byte[32_768]));
+    assertEquals(6 + 512 * 32_770, frame.length);
+    assertEquals((byte) 128, frame[7]);
+
+    for (var bad : List.of(List.<byte[]>of(), java.util.Collections.nCopies(513, ONE),
+        List.of(new byte[0]), List.of(ONE, new byte[32_769]))) {
+      assertThrows(IllegalArgumentException.class, () -> BootstrapCompilerInput.headers(bad));
+    }
+  }
+
+  @Test
   void encodesBothPairsInOrderAndChangesOnlyTheToolSelector() {
     byte[] ordinary = BootstrapCompilerInput.locked(LOCK, ONE, new byte[] {2},
         new byte[] {3}, new byte[] {4}, false);

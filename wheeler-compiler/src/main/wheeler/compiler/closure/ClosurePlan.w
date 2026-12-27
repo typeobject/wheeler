@@ -9,6 +9,7 @@ import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.graphs.executable_owner_kinds;
 import wheeler.compiler.module_headers;
 import wheeler.compiler.module_linker;
+import wheeler.core.encoding.binary;
 
 classical class ClosurePlans {
   private const long MAX_LOCAL_MODULES = 512;
@@ -18,6 +19,10 @@ classical class ClosurePlans {
     2 * MAX_LOCAL_MODULES + 3 * MAX_IMPORTS + 2 + 3 * MAX_COMPILER_TOKENS
   ) * 8;
   private const long MAX_SOURCE_BYTES = 32768;
+  private const long HEADER_REPORT = 5 * MAX_LOCAL_MODULES + 4 * MAX_IMPORTS;
+  private const long QUERY_BYTES = HEADER_REPORT + 8 * (
+    4 + 3 * MAX_MODULE_IMPORTS + 3 * MAX_COMPILER_TOKENS
+  );
   private const long CLASSIFICATION_ARENA_BYTES = MAX_LOCAL_MODULES * 8
     + EXECUTABLE_KIND_ARENA_BYTES;
 
@@ -81,6 +86,103 @@ classical class ClosurePlans {
     drop(source);
     drop(arena);
     return edge;
+  }
+
+  // A source fits in 32768 bytes. Two little-endian shorts therefore
+  // identify any nonempty name, including one after a large comment.
+  private void writeNameRange(borrow mut bytes rows, long at, long start, long size) {
+    assert(0 < size);
+    assert(size < MAX_QUALIFIED_NAME_BYTES + 1);
+    setByte(rows, at, start % 256);
+    setByte(rows, at + 1, start / 256);
+    setByte(rows, at + 2, size % 256);
+    setByte(rows, at + 3, size / 256);
+  }
+
+  /// Read the module and imports of each original source for the recovery
+  /// launcher. Return byte ranges so the launcher never parses source text.
+  ///
+  /// - Effects: Writes the complete report after all headers pass.
+  public long inspectSourceHeaders(borrow byteview input, borrow mut bytes output) {
+    long count = readUnsigned(input, 4, 2);
+    assert(0 < count);
+    assert(count < MAX_LOCAL_MODULES + 1);
+    region arena = new region(/* bytes= */ QUERY_BYTES, /* allocations= */ 10);
+    bytes rows = allocateBytes(arena, HEADER_REPORT);
+    words names = allocate(arena, 1);
+    words sizes = allocate(arena, 1);
+    words owners = allocate(arena, MAX_MODULE_IMPORTS);
+    words positions = allocate(arena, MAX_MODULE_IMPORTS);
+    words widths = allocate(arena, MAX_MODULE_IMPORTS);
+    words kinds = allocate(arena, MAX_COMPILER_TOKENS);
+    words tokens = allocate(arena, MAX_COMPILER_TOKENS);
+    words tokenWidths = allocate(arena, MAX_COMPILER_TOKENS);
+    words module = allocate(arena, 2);
+
+    // Reuse one header window. A module may import a later file or an
+    // external module. The package graph checks those edges after this pass.
+    long cursor = 6;
+    long index = 0;
+    long used = 0;
+    long edges = 0;
+    while (index < count) limit MAX_LOCAL_MODULES {
+      long length = readUnsigned(input, cursor, 2);
+      cursor += 2;
+      assert(0 < length);
+      assert(length < MAX_SOURCE_BYTES + 1);
+      long imports = stageHeader(
+        input,
+        cursor,
+        length,
+        /* owner= */ 0,
+        /* first= */ 0,
+        names,
+        sizes,
+        owners,
+        positions,
+        widths,
+        kinds,
+        tokens,
+        tokenWidths,
+        module
+      );
+
+      edges += imports;
+      assert(edges < MAX_IMPORTS + 1);
+      setByte(rows, used, imports);
+      writeNameRange(rows, used + 1, names[0] - cursor, sizes[0]);
+      used += 5;
+      long edge = 0;
+      while (edge < imports) limit MAX_MODULE_IMPORTS {
+        writeNameRange(rows, used, positions[edge] - cursor, widths[edge]);
+        used += 4;
+        edge += 1;
+      }
+
+      cursor += length;
+      index += 1;
+    }
+
+    assert(cursor == bufferLength(input));
+    assert(used < bufferLength(output) + 1);
+    long offset = 0;
+    while (offset < used) limit HEADER_REPORT {
+      setByte(output, offset, rows[offset]);
+      offset += 1;
+    }
+
+    drop(module);
+    drop(tokenWidths);
+    drop(tokens);
+    drop(kinds);
+    drop(widths);
+    drop(positions);
+    drop(owners);
+    drop(sizes);
+    drop(names);
+    drop(rows);
+    drop(arena);
+    return used;
   }
 
   // Source paths and module names need not sort alike. Reject duplicate

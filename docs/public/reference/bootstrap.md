@@ -167,6 +167,19 @@ followed by a UTF-8 source selects the scalar profile. A length from 1 through
 16,777,216 gives the package archive size in bytes. Append that archive and
 its canonical bootstrap module manifest in that order.
 
+Use `0xfffffffc` to inspect headers before building a package graph. Write
+an unsigned 16-bit file count, then one unsigned 16-bit length and the
+original bytes for each file. All integers use little-endian order. Each
+of the 1 to 512 files must name a module and occupy 1 to 32,768 bytes.
+
+The compiler reports one row per file. A row starts with the import count
+in one byte, then the module name range and each import range in order.
+Each range holds two unsigned 16-bit values: the byte offset from the start
+of that file and the length in bytes. The compiler checks up to 64 imports
+per file and 3,072 across the query. Graph construction checks duplicate
+modules and binds the edges. A header report leaves `verification` and
+`codeStart` at zero. A failed query writes no rows.
+
 Use `0xfffffffe` to compile a closed set of sources in source order.
 Append the file count and the zero-based root index as one byte each. Write
 one unsigned 32-bit little-endian byte length per file, then the original file
