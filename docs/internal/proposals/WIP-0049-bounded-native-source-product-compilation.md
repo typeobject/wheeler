@@ -238,6 +238,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   libraries and once for calls and groups. Each selection compiles its own ranges and
   publishes a separate archive and relocation table. The reader checks ranks,
   byte counts and footers before sharing the batch. The full link runs separately.
+- [x] The package driver reads original bodies into typed frames. The catalog
+  shares final declaration IDs across calls, aggregate construction, projections
+  and exhaustive matches. The package tests compare source-order and packed
+  artifacts with stage 0 and reject a short output before any caller write.
 - [ ] Every physical compiler module publishes one source-local product artifact.
   The selected set uses direct structured products for callable bodies and canonical
   empty products for callable-free owners. Imported calls resolve from copied names,
@@ -258,7 +262,7 @@ rather than clearing or copying full capacities. The
 
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces token hashes with exact
 word codes across compiler and native test-source consumers. The shared
-vocabulary has 73 spellings. Sentinel-prefixed ASCII lanes keep length and
+vocabulary has 82 spellings. Sentinel-prefixed ASCII lanes keep length and
 order without collisions. Unknown words return zero. The 15-byte word limit
 does not shorten identifiers or source leases.
 

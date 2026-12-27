@@ -8,6 +8,8 @@ import wheeler.compiler.closure.source_aggregate_layouts;
 import wheeler.compiler.closure.source_aggregate_products;
 import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.compiler_token_limits;
+import wheeler.compiler.keyword_tokens;
+import wheeler.compiler.source_scalars;
 import wheeler.compiler.source_type_syntax;
 import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
@@ -122,40 +124,76 @@ classical class ExecutableTypes {
     }
   }
 
-  // The field and signature walks see the same structural types. Merge
-  // them by source position so a signature before a record gets the first
-  // array ID even though we collected all the named declarations first.
-  private record Sequences(long field, long count) {}
+  // A type spelling ends before the declared name or the constructor's
+  // opening parenthesis. An index such as values[1] creates no descriptor.
+  private boolean sequenceSite(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token,
+    long count
+  ) {
+    if (kinds[token] != 1) {
+      return false;
+    }
 
-  private Sequences fieldsBefore(
+    if (count < token + 4) {
+      return false;
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, token + 1, PUNCTUATION_OPEN_SQUARE) == false
+    ) {
+      return false;
+    }
+
+    long close = token + 2;
+    if (kinds[close] == 2) {
+      close += 1;
+    }
+
+    if (count < close + 2) {
+      return false;
+    }
+
+    if (
+      punctuationAt(source, kinds, starts, close, PUNCTUATION_CLOSE_SQUARE) == false
+    ) {
+      return false;
+    }
+
+    if (kinds[close + 1] == 1) {
+      return true;
+    }
+
+    if (0 < token) {
+      return sourceTokenCode(source, starts, lengths, token - 1) == TOKEN_NEW;
+    }
+
+    return false;
+  }
+
+  // The token walk has numbered every shape, including arrays used only
+  // inside a method. Field binding must find a row in that frozen prefix.
+  private void bindArrays(
     SourceAggregateProductPlan named,
-    Sequences before,
-    long limitByte,
+    long count,
     borrow mut words aggregates,
     borrow mut words members
   ) {
-    long count = before.count;
-    long field = before.field;
+    long field = 0;
     while (field < named.memberCount) limit MEMBERS {
-      if (limitByte < members[1024 + field]) {
-        break;
-      }
-
       if (members[1536 + field] < 0) {
         long row = sourceArrayFieldRow(named, count, field, aggregates, members);
         assert(-1 < row);
-        if (row == count) {
-          count += 1;
-        }
-
+        assert(row < count);
         set(members, 1536 + field, 1);
         set(members, 1792 + field, row);
       }
 
       field += 1;
     }
-
-    return new Sequences(field, count);
   }
 
   private long sequence(
@@ -205,21 +243,25 @@ classical class ExecutableTypes {
     borrow mut words members,
     borrow mut words uses
   ) {
-    Sequences arrays = new Sequences(0, named.aggregateCount);
+    long count = named.aggregateCount;
     long token = 0;
     long row = uses[owner];
-    while (row < uses[TYPE_USE_END + owner]) limit MAX_COMPILER_TOKENS {
-      long start = uses[TYPE_USE_START + row] - base;
-      while (token < tokenCount) limit MAX_COMPILER_TOKENS {
-        if (start < starts[token] + 1) {
-          break;
-        }
-
-        token += 1;
+    long lastRow = uses[TYPE_USE_END + owner];
+    while (token < tokenCount) limit MAX_COMPILER_TOKENS {
+      boolean signature = false;
+      if (row < lastRow) {
+        signature = starts[token] == uses[TYPE_USE_START + row] - base;
       }
 
-      assert(token < tokenCount);
-      assert(starts[token] == start);
+      if (signature == false) {
+        if (
+          sequenceSite(source, kinds, starts, lengths, token, tokenCount) == false
+        ) {
+          token += 1;
+          continue;
+        }
+      }
+
       SourceTypeFront type = sourceTypeFront(
         source,
         kinds,
@@ -231,36 +273,36 @@ classical class ExecutableTypes {
       );
       assert(type.valid);
       assert(type.nameStartToken == token);
-      long last = type.nextToken - 1;
-      assert(starts[last] + lengths[last] == uses[TYPE_USE_LIMIT + row] - base);
+      long local = -1;
       if (type.compound) {
-        arrays = fieldsBefore(named, arrays, start, aggregates, members);
-        long local = sequence(source, type, named, arrays.count, starts, lengths, aggregates);
+        local = sequence(source, type, named, count, starts, lengths, aggregates);
         assert(-1 < local);
-        if (local == arrays.count) {
-          arrays = new Sequences(arrays.field, arrays.count + 1);
+        if (local == count) {
+          count += 1;
+        }
+      }
+
+      if (signature) {
+        long last = type.nextToken - 1;
+        assert(starts[last] + lengths[last] == uses[TYPE_USE_LIMIT + row] - base);
+        if (type.compound) {
+          set(uses, TYPE_USE_START + row, firstRow + local);
+          set(uses, TYPE_USE_LIMIT + row, -1);
+        } else {
+          assert(type.baseType < 0);
+          set(uses, TYPE_USE_START + row, token);
+          set(uses, TYPE_USE_LIMIT + row, type.nameEndToken);
         }
 
-        set(uses, TYPE_USE_START + row, firstRow + local);
-        set(uses, TYPE_USE_LIMIT + row, -1);
-      } else {
-        assert(type.baseType < 0);
-        set(uses, TYPE_USE_START + row, token);
-        set(uses, TYPE_USE_LIMIT + row, type.nameEndToken);
+        row += 1;
       }
 
       token = type.nextToken;
-      row += 1;
     }
 
-    Sequences complete = fieldsBefore(
-      named,
-      arrays,
-      bufferLength(source),
-      aggregates,
-      members
-    );
-    return complete.count;
+    assert(row == lastRow);
+    bindArrays(named, count, aggregates, members);
+    return count;
   }
 
   /// Both results and arguments use closure IDs. Local ordinal zero can

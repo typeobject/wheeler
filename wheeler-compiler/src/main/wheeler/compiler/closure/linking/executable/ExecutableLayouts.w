@@ -12,6 +12,7 @@ import wheeler.compiler.closure.source_aggregate_strings;
 import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.module_linker;
+import wheeler.compiler.source_scalars;
 import wheeler.compiler.type_codes;
 
 classical class ExecutableLayouts {
@@ -453,6 +454,38 @@ classical class ExecutableLayouts {
     return cursor;
   }
 
+  // A scalar signature can hide a local array declaration. An opening
+  // bracket warrants a token scan. Only the parser can decide whether
+  // the bracket belongs to a type, an index or a comment.
+  private boolean needsLayout(
+    borrow byteview archive,
+    long owner,
+    long named,
+    borrow mut words uses,
+    borrow mut words starts,
+    borrow mut words lengths
+  ) {
+    if (0 < named) {
+      return true;
+    }
+
+    if (uses[owner] < uses[TYPE_USE_END + owner]) {
+      return true;
+    }
+
+    long cursor = starts[owner];
+    long end = cursor + lengths[owner];
+    while (cursor < end) limit MAX_SOURCE_STRING_BYTES {
+      if (archive[cursor] == PUNCTUATION_OPEN_SQUARE) {
+        return true;
+      }
+
+      cursor += 1;
+    }
+
+    return false;
+  }
+
   private record Layouts(CountedAggregateLayoutPlan rows, SourceAggregateStringPlan strings) {}
 
   // Each module sees only the completed dependency prefix. Reuse the
@@ -494,12 +527,7 @@ classical class ExecutableLayouts {
     while (rank < moduleCount) limit MODULES {
       long owner = order[rank];
       long named = nominals[owner];
-      boolean needed = 0 < named;
-      if (uses[owner] < uses[TYPE_USE_END + owner]) {
-        needed = true;
-      }
-
-      if (needed) {
+      if (needsLayout(archive, owner, named, uses, sourceStarts, sourceLengths)) {
         region input = new region(/* bytes= */ MAX_SOURCE_STRING_BYTES, /* allocations= */ 1);
         bytes raw = allocateBytes(input, sourceLengths[owner]);
         copyArchiveSource(archive, sourceStarts[owner], raw);
@@ -662,6 +690,19 @@ classical class ExecutableLayouts {
     drop(projected);
     drop(ranks);
     drop(candidates);
+
+    // The last column holds an extent on arrays. Named types need the
+    // visibility bit here so body references see the same public frontier
+    // as fields and signatures after the candidate table goes away.
+    long row = 0;
+    while (row < result.rows.aggregateCount) limit MAX_AGGREGATES {
+      if (exported[row] == 1) {
+        set(aggregates, 8 * MAX_AGGREGATES + row, 1);
+      }
+
+      row += 1;
+    }
+
     drop(exported);
     drop(first);
 

@@ -162,6 +162,21 @@ classical class GeneratedInverseProducts {
     }
   }
 
+  /// The executable writer owns both adjacent ranges in one private code
+  /// buffer. Check the entire forward stream before filling the second half.
+  public long appendGeneratedInverse(borrow mut bytes code, long start, long end, long count) {
+    assert(-1 < start);
+    assert(start < end);
+    assert(end < bufferLength(code) + 1);
+    assert(end - start < bufferLength(code) - end + 1);
+    assert(0 < count);
+    assert(count < MAX_INSTRUCTIONS + 1);
+    long last = terminal(code, start, end, count);
+    assert(-1 < last);
+    reverseBody(code, start, last, code, end);
+    return end + end - start;
+  }
+
   // Validate the whole forward partition before publishing a single byte.
   // Only reversible bodies contribute to the packed inverse stream.
   private GeneratedInversePlan measure(

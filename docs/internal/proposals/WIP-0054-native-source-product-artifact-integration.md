@@ -26,6 +26,13 @@ and same-commit acceptance evidence.
 
 ## Current implementation
 
+The package entry uses `ExecutableBodies.w` for every callable owner. It
+consumes the owner's source range, closed signatures, constants, layouts and
+import scope. It writes one function window at a time into the shared product
+tables. This lets a caller use a nominal value from a dependency without
+compiling that dependency again. The final writer consumes those tables
+directly. Standalone source-local artifact tests exercise a separate boundary.
+
 `StructuredSourceModuleCompiler.w` joins admitted scalar bodies, closed symbols,
 signatures, calls, direct statements, loops, types, strings, and proofs. Its
 archive adapter freezes only the selected source range and consumes packed
@@ -38,7 +45,7 @@ callable stubs, and invokes `compileMinimalCore`. That path remains until those
 owners have complete direct lowering. Extending its scalar-helper parser for each
 missing product would create a second frontend rather than finish this one.
 
-The nominal path is also incomplete. `AggregateCompiledCallableBodies.w` returns
+The standalone `AggregateCompiledCallableBodies.w` adapter returns
 a primitive artifact plus supplemental instruction products. Its dedicated test
 explicitly expects no record or variant descriptors in that primitive artifact.
 Calling that helper from the test runner does not assemble a nominal executable.
@@ -281,16 +288,19 @@ remaining checklist below preserves that requirement.
 ## Remaining migration and acceptance
 
 - [ ] Every physical multi-statement-loop module compiles without dependency source.
-- [ ] Aggregate and call-heavy modules use the same direct composition interface.
+- [x] The package entry uses `appendTypedModule` for aggregate and call-heavy
+  modules. `NativeCompilerExecutableBodiesExampleTest` compares whole programs,
+  including imported nominal results, nested calls, matches and reverse blocks.
+  It checks rejection before publication, execution, rewind and replay.
 - [ ] Complete nominal source artifacts preserve results, frames, instructions,
   globals, entry, proofs, strings, and relocations together.
 - [ ] The intact mixed-member native runner executes its original selected body.
 - [ ] Combined resource checks cover synthesized entries as well as source callables.
 - [ ] Every physical compiler module publishes one product-built artifact matching
   stage 0, with complete negative, boundary, publication, and execution checks.
-- [ ] Product-to-source projection, imported signature-stub source, and scalar-loop
-  retry leave the production closure path. Retain a recovery parser only while an
-  accepted recovery seed names it.
+- [x] `ExecutableCompiler.w` lowers package bodies without source projection,
+  imported signature stubs or scalar-loop retries. The raw source and standalone
+  product interfaces still have separate migration work.
 - [ ] The complete physical compiler artifact verifies independently and recompiles
   its source to byte-identical stage 2.
 

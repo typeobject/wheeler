@@ -358,12 +358,25 @@ final class NativeCompilerBinaryInputExampleTest {
   }
 
   @Test
+  void joinsBothArmsAfterAComputedGuard() throws Exception {
+    assertCompiles(NativeCompilerProductFixtures.executableRoot("", """
+        private boolean enabled(long value) { return value == 0; }
+        private long choose(long value) {
+          if (enabled(value) == false) { return 2; }
+          if (value == 0) { return 40; } else { return 1; }
+          return 0;
+        }
+        entry void main() { outcome = choose(0) + choose(1); }
+        """), 42);
+  }
+
+  @Test
   void rejectsInvalidGuardsBeforePublishingTheEntry() throws Exception {
     var compiler = serializedCompiler();
     for (String guard : List.of("if (id(value)) { return 1; }",
-        "if (enabled(value) == false) { return 1; }",
+        "if (enabled(value) == 0) { return 1; }",
         "if (enabled(value)) { return false; }",
-        "if (value == 0) { return 1; } else { return 2; }",
+        "if (value == 0) { return 1; } else { return true; }",
         "if (value < 2) { return value == 0; }")) {
       var fixture = NativeCompilerProductFixtures.executableRoot("", """
           private long id(long value) { return value; }

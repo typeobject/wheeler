@@ -131,7 +131,21 @@ classical class ProofVerifier {
     return 1;
   }
 
-  private long straightLineInstructionCount(borrow byteview artifact, long start, long length) {
+  /// Check the same step rule on the original body and its final layout.
+  /// The caller passes the code window for one direction of one function.
+  public long straightLineInstructionCount(borrow byteview artifact, long start, long length) {
+    if (start < 0) {
+      return -1;
+    }
+
+    if (length < 0) {
+      return -1;
+    }
+
+    if (bufferLength(artifact) - start < length) {
+      return -1;
+    }
+
     long cursor = start;
     long end = start + length;
     long count = 0;

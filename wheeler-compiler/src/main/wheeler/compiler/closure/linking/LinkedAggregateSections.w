@@ -97,10 +97,10 @@ classical class LinkedAggregateSections {
     return cursor;
   }
 
-  // A public import already names a closure row. Only local fields need
-  // the declaring module's type map. Neither form enters the byte stream
-  // until the target has a final descriptor of the right kind.
-  private long fieldType(
+  /// Resolve fields for both the instruction writer and the type section.
+  /// A public import names a closure row. Local references use the
+  /// declaring module's type map even when the reader lives elsewhere.
+  public long linkedFieldType(
     long type,
     long row,
     long total,
@@ -155,7 +155,7 @@ classical class LinkedAggregateSections {
       assert(members[field] == row);
       assert(members[MAX_MEMBERS + field] == arm);
       long name = stringId(base, members[2 * MAX_MEMBERS + field], tables.strings, strings);
-      long type = fieldType(
+      long type = linkedFieldType(
         members[3 * MAX_MEMBERS + field],
         row,
         tables.aggregates,
@@ -209,7 +209,7 @@ classical class LinkedAggregateSections {
     while (field < first + count) limit MAX_MEMBERS {
       assert(members[field] == row);
       long type = members[3 * MAX_MEMBERS + field];
-      assert(0 < fieldType(type, row, total, aggregates, ids));
+      assert(0 < linkedFieldType(type, row, total, aggregates, ids));
       field += 1;
     }
   }

@@ -4,6 +4,7 @@ module wheeler.compiler.closure.imported_source_call_targets;
 
 import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.closure.source_call_target_table;
+import wheeler.compiler.compiler_program_limits;
 import wheeler.compiler.source_parameter_modes;
 import wheeler.compiler.type_codes;
 
@@ -34,6 +35,18 @@ classical class ImportedSourceCallTargets {
     if (mode == 0) {
       if (type == TYPE_DONE) {
         return type;
+      }
+
+      // A closed signature can carry any of the four descriptor kinds.
+      // The body index checks the ID against the actual layout rows.
+      if (TYPE_RECORD - 1 < type) {
+        if (type < TYPE_SLICE + MAX_AGGREGATES) {
+          if ((type & TYPE_DESCRIPTOR_MASK) < MAX_AGGREGATES) {
+            return type;
+          }
+        }
+
+        return -1;
       }
 
       if (type < TYPE_SIGNED) {

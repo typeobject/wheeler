@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
+import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
 import com.typeobject.wheeler.packageformat.BootstrapModuleManifest;
 import com.typeobject.wheeler.packageformat.PackageArchive;
 import com.typeobject.wheeler.packageformat.PackageLock;
@@ -123,9 +124,9 @@ final class NativeCompilerLockedPackagesExampleTest {
     var selected = new PackageLock.Entry(provided.name(), provided.version(), "11".repeat(32),
         "22".repeat(32), codec.identity(archive), provided.identity(), List.of());
     var lock = new PackageLock(PackageLock.SCHEMA_VERSION, root.identity(), List.of(selected));
-    return CompilerMachineRunner.lockedFrame(lock, codec.encode(root, files),
+    return BootstrapCompilerInput.locked(lock, codec.encode(root, files),
         graph.canonicalBytes(), archive,
-        CompilerSources.moduleManifest(FACADE, entries).canonicalBytes());
+        CompilerSources.moduleManifest(FACADE, entries).canonicalBytes(), /* packed= */ false);
   }
 
   @Test
@@ -151,6 +152,27 @@ final class NativeCompilerLockedPackagesExampleTest {
     assertEquals(before, machine.snapshot());
     machine.run();
     assertEquals(42, machine.global("outcome"));
+  }
+
+  @Test
+  void selectsPackedFramesOnlyFromTheToolLength() throws Exception {
+    var files = new LinkedHashMap<>(tool("lib.math"));
+    files.put("lib/Math.w", LIBRARY.get("src/Math.w"));
+    files.put("lib/Value.w", LIBRARY.get("src/Value.w"));
+    var reference = new WheelerCompiler(WheelerCompiler.FrameLayout.PACKED);
+    byte[] expected = new BytecodeWriter().write(reference.compileModuleFiles(files, ROOT));
+
+    byte[] frame = input("lib.math", "1.0.0", "src");
+    frame[7] |= (byte) 0x80;
+    var machine = new VirtualMachine(compile(expected, frame, ROOT));
+    machine.run();
+    assertEquals(42, machine.global("outcome"));
+
+    for (int index : new int[] {11, 15, 19}) {
+      byte[] changed = frame.clone();
+      changed[index] |= (byte) 0x80;
+      assertRejected(serializedCompiler(), changed, expected.length);
+    }
   }
 
   @Test

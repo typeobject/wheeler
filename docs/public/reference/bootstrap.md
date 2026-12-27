@@ -60,7 +60,14 @@ selected package lock. The header contains these fields in order:
 | 84 | 32-byte library package manifest digest |
 
 Append the tool archive, tool module manifest, library archive and library
-module manifest starting at byte 116. Each archive may use up to 16 MiB.
+module manifest starting at byte 116. Bit 31 of the tool archive length selects
+packed classical frames. In an ordinary package frame this is the high bit of
+byte 3. In a locked frame it is the high bit of byte 7. Leave the marker and
+all other lengths unchanged. Strip the selector before counting archive bytes.
+A packed frame requires a nonempty tool archive. The selector does not enter
+any package digest.
+
+Each archive may use up to 16 MiB.
 Each module manifest may use up to 262,144 bytes. All digests are raw SHA-256
 bytes. The tool names the library and its exact version. Each graph must
 match the package profile, target root, selected files and source imports.
@@ -70,11 +77,11 @@ scratch share the VM's 32 MiB live storage limit.
 
 The compiler checks the `compiler` tool target, source identities and graph
 before it emits a qualified root executable. All package roots use the same
-structured compiler, including roots with no imports. It accepts scalar
-constants and calls to dependencies with primitive signatures and supported
-structured bodies.
-A one-arm `if` can return a scalar value after a call or loop. Both exits skip
-the complete guarded return. A local constant hides a bare import.
+typed body compiler, including roots with no imports. It resolves calls,
+constructors, projections and exhaustive matches through the same declaration
+tables. Expressions can use nested calls, arrays, slices and computed Boolean
+guards. Both exits of a branch use function-local instruction coordinates.
+A local constant hides a bare import.
 `module::name` still selects the import.
 The root owns the entry and globals. A dependency can declare ordinary functions,
 reversible helpers and claims together. The linker qualifies each dependency
@@ -85,9 +92,14 @@ from direct imports and fixed scalar arrays. A local name hides bare imports.
 Use `module::Type` to select one of two imports that export the same name.
 Equal arrays share one descriptor across modules. The signature index uses
 the same lookup for parameters and results. A public signature cannot expose
-a private type. A byte view or slice cannot escape as a result. Compiling
-bodies with nominal signatures and using locks with multiple dependencies
-remain open.
+a private type. A byte view or slice cannot escape as a result. The locked
+frame admits one leaf library.
+
+Packing pools typed literals before the first branch target and shares
+reads only while their source stays unchanged. A proof must hold for the
+original instructions and the packed body. Reversible functions keep both
+directions unchanged. The compiler verifies the linked container in private
+storage before it copies any byte to the caller.
 
 For admitted successful classical executions, the test report's
 `workflow_steps` field carries completed transitions of the tested artifact.
@@ -95,7 +107,7 @@ It includes calls, callee bodies, executed inverse bodies, and termination.
 It excludes work performed by the outer native interpreter. It is not elapsed time
 or a proof bound. Native execution and report identities bind this retained count.
 
-Ordinary root and loop calls admit 64 ordered arguments. Arguments can name
+The separate source-local product API for root and loop calls admits 64 ordered arguments. Arguments can name
 prior values, read state, or use signed and Boolean literals or constants.
 A qualified name such as `product.values::VALUE` selects the imported constant
 even when a local constant hides `VALUE`. Each state read uses the value at the
