@@ -5,8 +5,16 @@ module wheeler.compiler.boolean_declaration_kinds;
 import wheeler.compiler.statement_kinds;
 
 classical class BooleanDeclarationKinds {
-  /// Reports whether one parser opcode declares a nonnegated Boolean local.
+  /// Select Boolean declarations whose initializer has no helper call.
   public boolean booleanDeclarationStatement(long statementKind) {
+    if (statementKind == STATEMENT_LOCAL_BOOLEAN_NOT) {
+      return true;
+    }
+
+    if (statementKind == STATEMENT_LOCAL_BOOLEAN_NOT_NAMED) {
+      return true;
+    }
+
     if (statementKind == STATEMENT_LOCAL_BOOLEAN) {
       return true;
     }

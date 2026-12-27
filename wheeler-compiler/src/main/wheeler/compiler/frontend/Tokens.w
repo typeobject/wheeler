@@ -2,6 +2,7 @@
 
 module wheeler.compiler.tokens;
 
+import wheeler.compiler.boolean_tokens;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.source_scalars;
@@ -60,6 +61,37 @@ classical class Tokens {
     }
 
     return false;
+  }
+
+  /// Measure from the statement head through the semicolon. The operand
+  /// parser leaves the cursor on the first token it did not consume.
+  public long terminatedWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long head,
+    long end
+  ) {
+    if (punctuationAt(source, kinds, starts, end, PUNCTUATION_SEMICOLON)) {
+      return end + 1 - head;
+    }
+
+    return -1;
+  }
+
+  /// Calls and assertions need the closing parenthesis before the terminator.
+  public long closedStatementWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    long head,
+    long end
+  ) {
+    if (punctuationAt(source, kinds, starts, end, PUNCTUATION_CLOSE_PAREN)) {
+      return terminatedWidth(source, kinds, starts, head, end + 1);
+    }
+
+    return -1;
   }
 
   private long groupEnd(long scalar) {
@@ -281,6 +313,36 @@ classical class Tokens {
 
     if (signedNumberValid(source, starts, lengths, token)) {
       return width;
+    }
+
+    return -1;
+  }
+
+  /// Follow the kind chosen by the syntax pass. A missing name must not
+  /// turn a local operand into a literal or move the next delimiter.
+  public long scalarOperandWidth(
+    borrow utf8 source,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token,
+    boolean named,
+    boolean signed
+  ) {
+    if (named) {
+      if (kinds[token] == 1) {
+        return 1;
+      }
+
+      return -1;
+    }
+
+    if (signed) {
+      return checkedSignedWidth(source, kinds, starts, lengths, token);
+    }
+
+    if (booleanTokenCode(sourceTokenCode(source, starts, lengths, token))) {
+      return 1;
     }
 
     return -1;

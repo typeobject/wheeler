@@ -107,9 +107,9 @@ classical class StatementOpcodes {
     return STATEMENT_RETURN_HELPER_CALL_NAMED;
   }
 
-  // Declarations and returns accept the same signed binary operators.
-  // The destination determines which family the operand pass will resolve.
-  private long arithmetic(long operator, boolean named, boolean returned) {
+  /// Declarations and returns accept the same signed binary operators.
+  /// The destination determines which family the operand pass will resolve.
+  public long arithmeticStatement(long operator, boolean named, boolean returned) {
     if (operator == PUNCTUATION_PLUS) {
       if (returned) {
         return choose(
@@ -267,7 +267,7 @@ classical class StatementOpcodes {
       );
     }
 
-    return arithmetic(operator, named, true);
+    return arithmeticStatement(operator, named, true);
   }
 
   private long guardedReturn(
@@ -675,7 +675,7 @@ classical class StatementOpcodes {
         return signedCall(source, starts, start, word);
       }
 
-      return arithmetic(
+      return arithmeticStatement(
         operator,
         identifierStart(utf8Scalar(source, starts[first + 2])),
         false

@@ -199,6 +199,11 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   checks each physical owner. The full table test calls the last of 23 helpers
   from the first and the second from the last. It compares the whole artifact
   with stage 0 and rejects a missing target or a duplicate final name.
+- [x] `Statements.w` measures scalar operands before checking the following
+  delimiter. Calls and assertions share the closing parenthesis check. A guard
+  consumes its comparison before the return. Tests cover signed operands in
+  both argument positions, unknown declaration kinds, a missing negation and
+  the 256-local limit in each source width parser.
 - [x] The scalar statement widths, instruction writers and type writers fit
   256 locals per function. The writers check the opcode form, index signs and
   output space before writing the header. Tests cover a full output window,

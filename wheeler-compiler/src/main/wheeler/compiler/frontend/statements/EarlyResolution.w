@@ -3,6 +3,7 @@
 module wheeler.compiler.early_statement_resolution;
 
 import wheeler.compiler.class_constants;
+import wheeler.compiler.early_return_kinds;
 import wheeler.compiler.local_resolution;
 import wheeler.compiler.loop_forms;
 import wheeler.compiler.resolved_statements;
@@ -10,22 +11,6 @@ import wheeler.compiler.source_scalars;
 import wheeler.compiler.statement_kinds;
 
 classical class EarlyStatementResolution {
-  private boolean helperGuard(long opcode) {
-    if (opcode == STATEMENT_IF_HELPER_CALL_RETURN_TRUE_NAMED) {
-      return true;
-    }
-
-    if (opcode == STATEMENT_IF_HELPER_CALL_RETURN_FALSE_NAMED) {
-      return true;
-    }
-
-    if (opcode == STATEMENT_IF_HELPER_CALL_RETURN_LONG_NAMED) {
-      return true;
-    }
-
-    return opcode == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED;
-  }
-
   private boolean lessThanGuard(long opcode) {
     if (opcode == STATEMENT_IF_SIGNED_LT_RETURN_TRUE_NAMED) {
       return true;
