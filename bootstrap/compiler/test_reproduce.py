@@ -1,11 +1,14 @@
 """Exercise failure ordering without running a multi-billion-step compiler per case."""
 
+import hashlib
 import json
+import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from reproduce import check, digest, inventory, reproduce, validate_report
+from reproduce import (canonical, check, digest, example_frame, inventory, reproduce,
+                       validate_examples, validate_report)
 
 
 class ReproductionTest(unittest.TestCase):
@@ -19,10 +22,16 @@ class ReproductionTest(unittest.TestCase):
                 result[field] += b"!"
             return tuple(result)
 
-        reproduce(run)
+        self.accepted = False
+
+        def examples():
+            self.accepted = True
+
+        reproduce(run, examples)
 
     def test_rebuilds_with_each_successive_seed(self):
         self.run_stages()
+        self.assertTrue(self.accepted)
         self.assertEqual(self.calls, [
             ("ecj", "trusted", None),
             ("javac", "stage1", None),
@@ -37,14 +46,17 @@ class ReproductionTest(unittest.TestCase):
                 with self.subTest(stage=stage, field=field), self.assertRaises(ValueError):
                     self.run_stages(stage, field)
                 self.assertNotIn("stage1", [seed for _, _, seed in self.calls])
+                self.assertFalse(self.accepted)
 
     def test_rejects_an_ordinary_mismatch_before_recovery(self):
         with self.assertRaises(ValueError):
             self.run_stages("stage2")
         self.assertEqual(self.calls[-1][1], "stage2")
+        self.assertFalse(self.accepted)
 
         with self.assertRaises(ValueError):
             self.run_stages("stage3")
+        self.assertFalse(self.accepted)
 
     def test_inventories_use_logical_names_and_do_not_depend_on_file_order(self):
         with TemporaryDirectory() as directory:
@@ -90,6 +102,89 @@ class ReproductionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 check(root / "output", jar, root, root)
             self.assertFalse((root / "output").exists())
+
+
+class ExampleReportTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.output = self.root / "stage2"
+        self.output.mkdir()
+        (self.root / "stage0").mkdir()
+        (self.root / "inputs").mkdir()
+        self.seed = "1" * 64
+        self.sources = {"test.w": hashlib.sha256(b"text").hexdigest(),
+                        "wheeler-examples/wheeler.package.lock.yaml": "2" * 64,
+                        "wheeler-examples/wheeler.package.yaml": "3" * 64}
+        self.report = [f"examples {'4' * 64} {'2' * 64} {'3' * 64} 52 {self.seed} 4000000000 4194304"]
+        artifacts = []
+        for index in range(52):
+            name = f"test{index:02}"
+            frame = self.root / "inputs" / (name + ".frame")
+            frame.write_bytes(struct.pack("<iBBI", -2, 1, 0, 4) + b"text")
+            reference = self.root / "stage0" / (name + ".wbc")
+            reference.write_bytes(b"WBC")
+            kind = "CLASSICAL" if index < 35 else "QUANTUM" if index < 49 else "HYBRID"
+            details = "0 deferred"
+            if kind == "CLASSICAL":
+                (self.output / reference.name).write_bytes(reference.read_bytes())
+                artifacts.append({"path": reference.name, "sha256": digest(reference), "bytes": 3})
+                details = "100 2 2 none - -"
+            self.report.append(f"{name} {kind} {digest(frame)} {digest(reference)} {details}")
+
+        fields = ["wheeler.artifact-set/1"]
+        for item in artifacts:
+            fields.extend((item["path"], item["sha256"], "3"))
+        preimage = b"".join(len(f).to_bytes(4, "little") + f.encode() for f in fields)
+        identity = hashlib.sha256(preimage).hexdigest()
+        self.report.append(f"manifested 35 artifacts ({identity})")
+        self.manifest = self.output / "wheeler.artifact-set.json"
+        self.manifest.write_bytes(canonical({"profile": "wheeler.artifact-set/1",
+                                             "identity": identity, "artifacts": artifacts}))
+
+    def validate(self, report, diagnostics=b""):
+        return validate_examples(self.output, report, diagnostics, self.seed, self.sources)
+
+    def test_checks_targets_execution_and_diagnostics_even_when_all_stages_agree(self):
+        self.validate(self.report)
+        with self.assertRaises(ValueError):
+            self.validate(self.report, b"diagnostic")
+        with self.assertRaises(ValueError):
+            self.validate(self.report[:-2] + self.report[-1:])
+        for index, old, new in [(0, self.seed, "6" * 64), (0, " 52 ", " 51 "),
+                                (0, "4194304", "4194305"), (1, "test00", "test01"),
+                                (1, "100 2 2", "0 2 2"), (1, "100 2 2", "4000000001 2 2"),
+                                (1, "100 2 2", "100 2 1"), (1, "CLASSICAL", "HYBRID"),
+                                (1, "none - -", "binary - -"), (36, "0 deferred", "1 deferred"),
+                                (-1, "35", "52")]:
+            changed = self.report.copy()
+            changed[index] = changed[index].replace(old, new)
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                self.validate(changed)
+
+    def test_checks_the_original_windows_before_accepting_a_matching_frame_hash(self):
+        source = b" " * 32768
+        frame = struct.pack("<iBB8I", -2, 8, 7, *([len(source)] * 8)) + source * 8
+        originals = {hashlib.sha256(source).hexdigest()}
+        self.assertEqual(example_frame(frame, originals)["root"], 7)
+        for invalid in [b"", frame[:8], frame[1:], frame + b"!", frame[:-1], frame[:-1] + b"!",
+                        frame[:5] + b"\x08" + frame[6:], frame[:6] + b"\x01" + frame[7:]]:
+            with self.assertRaises(ValueError):
+                example_frame(invalid, originals)
+
+    def test_rehashes_original_frames_references_and_stage_outputs(self):
+        for path in (self.root / "inputs/test00.frame", self.root / "stage0/test00.wbc",
+                     self.output / "test00.wbc", self.manifest):
+            original = path.read_bytes()
+            path.write_bytes(original + b"!")
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.validate(self.report)
+            path.write_bytes(original)
+
+        (self.output / "unexpected.wbc").write_bytes(b"WBC")
+        with self.assertRaises(ValueError):
+            self.validate(self.report)
 
 
 if __name__ == "__main__":

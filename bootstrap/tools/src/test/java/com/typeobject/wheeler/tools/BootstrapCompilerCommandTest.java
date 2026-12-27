@@ -187,15 +187,18 @@ final class BootstrapCompilerCommandTest {
     byte[] input = {42};
     long count = seed.function(seed.entryFunctionId()).forward().size();
     var exact = new HostExecution(1, count);
-    assertArrayEquals(input, BootstrapCompilerCommand.rebuild(seed, input, exact, messages));
+    var compiled = BootstrapCompilerCommand.rebuild(seed, input, exact);
+    assertArrayEquals(input, compiled.artifact());
+    assertEquals(count, compiled.transitions());
+
     var shortRun = new HostExecution(1, count - 1);
     assertThrows(IOException.class,
-        () -> BootstrapCompilerCommand.rebuild(seed, input, shortRun, messages));
+        () -> BootstrapCompilerCommand.rebuild(seed, input, shortRun));
 
     Thread.currentThread().interrupt();
     try {
       IOException stopped = assertThrows(IOException.class,
-          () -> BootstrapCompilerCommand.rebuild(seed, input, exact, messages));
+          () -> BootstrapCompilerCommand.rebuild(seed, input, exact));
       assertTrue(stopped.getMessage().contains("after 0 committed transitions"));
     } finally {
       Thread.interrupted();

@@ -2,12 +2,14 @@
 """Rebuild the locked Wheeler compiler from HEAD without Gradle or a prior WBC."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -17,6 +19,8 @@ ECJ = "3f3b20eb897228435ed74d7f15de7a2ca637af3156a46e1000a61230bde70562"
 ENVIRONMENT = {"LC_ALL": "C", "TZ": "UTC"}
 JAVA = ["-XX:ActiveProcessorCount=2", "-Xmx1450m"]
 MAIN = "com.typeobject.wheeler.tools.Wheeler"
+EXAMPLES = "com.typeobject.wheeler.tools.BootstrapExamples"
+SHA = "[0-9a-f]{64}"
 MODULES = ("core", "package", "runtime", "stage0", "tools")
 
 
@@ -78,7 +82,7 @@ def build(work, revision, home, ecj, evidence):
     recipe = ["$ECJ" if arg == ecj else str(arg).replace(str(home), "$JDK") for arg in argv]
     host = jdk(home, evidence)
     sources = inventory(source, files, evidence / "java-source.json")
-    packages = (path for name in ("wheeler-compiler", "wheeler-core", "bootstrap/compiler")
+    packages = (path for name in ("wheeler-compiler", "wheeler-core", "wheeler-examples", "bootstrap/compiler")
                 for path in (source / name).rglob("*") if path.is_file())
     inputs = inventory(source, packages, evidence / "source.json")
     subprocess.run(argv, cwd=source, env=ENVIRONMENT, check=True)
@@ -101,12 +105,11 @@ def same(left, right, description):
 
 def validate_report(report, seed, artifact, length):
     # A repeated malformed report must fail even when all stages agree.
-    sha = "[0-9a-f]{64}"
     if len(report) != (4 if seed else 2):
         raise ValueError("wrong compiler report length")
-    if not re.fullmatch(f"input {sha} layout=packed options={sha} limits={sha}", report[-2]):
+    if not re.fullmatch(f"input {SHA} layout=packed options={SHA} limits={SHA}", report[-2]):
         raise ValueError("invalid compiler input report")
-    expected = f"compiler {artifact} bytes={length} functions=[1-9][0-9]* archive={sha} lock={sha}"
+    expected = f"compiler {artifact} bytes={length} functions=[1-9][0-9]* archive={SHA} lock={SHA}"
     if not re.fullmatch(expected, report[-1]):
         raise ValueError("invalid compiler output report")
     if seed:
@@ -117,7 +120,173 @@ def validate_report(report, seed, artifact, length):
         same(report[1], f"seed {seed} comparison=identical", "seed report")
 
 
-def reproduce(run):
+def physical(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"expected a physical file: {path}")
+    return path.read_bytes()
+
+
+def execution(name, fields):
+    match = re.fullmatch(r"([1-9][0-9]*) ([1-9][0-9]*) (none|binary|utf8) (\S+) (\S+)", fields)
+    if not match:
+        raise ValueError(f"invalid execution report for {name}")
+    steps, rewound = int(match[1]), int(match[2])
+    if steps > 4_000_000 or (name == "calibrationcompiler" and steps == 1):
+        raise ValueError(f"invalid step count for {name}")
+    same(rewound, 1 if name == "calibrationcompiler" else steps, name + " rewind boundary")
+
+    mode, source, output = match.groups()[2:]
+    if mode == "none":
+        same((source, output), ("-", "-"), name + " absent host effects")
+        source = output = ""
+    elif not all(re.fullmatch("(?:[0-9a-f]{2})+", data) for data in (source, output)):
+        raise ValueError(f"invalid host bytes for {name}")
+    return {"steps": steps, "rewound": rewound, "mode": mode, "input-hex": source,
+            "output-hex": output, "output-capacity": len(output) // 2}
+
+
+def example_frame(data, originals):
+    # Check the exact byte windows against the export. A digest of the
+    # frame alone would also bless a rewritten or flattened source set.
+    if len(data) < 6:
+        raise ValueError("missing source frame")
+    selector, count, root = struct.unpack_from("<iBB", data)
+    cursor = 6 + count * 4
+    if selector != -2 or not 1 <= count <= 8 or root >= count or cursor > len(data):
+        raise ValueError("invalid source frame header")
+    files = []
+    for length in struct.unpack_from(f"<{count}I", data, 6):
+        if not 1 <= length <= 32_768 or length > len(data) - cursor:
+            raise ValueError("invalid source extent")
+        identity = hashlib.sha256(data[cursor:cursor + length]).hexdigest()
+        if identity not in originals:
+            raise ValueError("source absent from the export")
+        files.append(identity)
+        cursor += length
+    same(cursor, len(data), "source frame length")
+    return {"root": root, "sources": files, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def verify_example_set(output, artifacts, summary):
+    index = output / "wheeler.artifact-set.json"
+    same(set(output.iterdir()), {index} | {output / a["path"] for a in artifacts}, "example files")
+    artifacts.sort(key=lambda a: a["path"])
+    profile = "wheeler.artifact-set/1"
+    fields = [profile]
+    for item in artifacts:
+        fields.extend((item["path"], item["sha256"], str(item["bytes"])))
+    identity = hashlib.sha256()
+    for field in fields:
+        data = field.encode()
+        identity.update(struct.pack("<I", len(data)))
+        identity.update(data)
+    value = identity.hexdigest()
+    same(summary, f"manifested {len(artifacts)} artifacts ({value})", "example set identity")
+    same(physical(index), canonical({"profile": profile, "identity": value, "artifacts": artifacts}),
+         "example artifact manifest")
+    return {"identity": value, "manifest": digest(index)}
+
+
+def validate_examples(output, report, diagnostics, seed, sources):
+    same(diagnostics, b"", "example diagnostics")
+    if len(report) < 3:
+        raise ValueError("missing example report")
+    header = re.fullmatch(f"examples ({SHA}) ({SHA}) ({SHA}) ([1-9][0-9]*) ({SHA}|-) 4000000000 4194304",
+                          report[0])
+    if not header:
+        raise ValueError("invalid example header")
+    archive, lock, manifest, count, compiler = header.groups()
+    same(compiler, seed or "-", "example compiler")
+    same(lock, sources["wheeler-examples/wheeler.package.lock.yaml"], "example lock")
+    same(manifest, sources["wheeler-examples/wheeler.package.yaml"], "example manifest")
+    same(len(report) - 2, int(count), "example target count")
+
+    targets, transitions, artifacts = {}, {}, []
+    inputs = output.parent / "inputs"
+    originals = {sha for path, sha in sources.items() if path.endswith(".w")}
+    for line in report[1:-1]:
+        row = re.fullmatch(f"([a-z][a-z0-9.-]*) (CLASSICAL|QUANTUM|HYBRID) ({SHA}) ({SHA}) "
+                           r"(0|[1-9][0-9]*) (.+)", line)
+        if not row:
+            raise ValueError("invalid example target record")
+        name, kind, frame, identity, steps, details = row.groups()
+        if name in targets:
+            raise ValueError(f"duplicate example {name}")
+
+        # Check both preimages, even for targets the candidate cannot compile.
+        # Keep those references out of every self-built output directory.
+        filename = name + ".wbc"
+        reference = physical(output.parent / "stage0" / filename)
+        same(hashlib.sha256(reference).hexdigest(), identity, name + " reference")
+        source = example_frame(physical(inputs / (name + ".frame")), originals)
+        same(source["sha256"], frame, name + " input")
+        target = {"kind": kind, "input": source, "reference": identity}
+        if kind == "CLASSICAL":
+            target["execution"] = execution(name, details)
+            if seed:
+                if not 0 < int(steps) <= 4_000_000_000:
+                    raise ValueError(f"invalid compiler transitions for {name}")
+                transitions[name] = int(steps)
+        else:
+            same(details, "deferred", name + " coverage")
+            target["deferred"] = True
+
+        if not seed or kind != "CLASSICAL":
+            same(steps, "0", name + " unexpected compiler transitions")
+        if not seed or kind == "CLASSICAL":
+            same(physical(output / filename), reference, name + " artifact bytes")
+            artifacts.append({"path": filename, "bytes": len(reference), "sha256": identity})
+        targets[name] = target
+
+    same(list(targets), sorted(targets), "example order")
+    same(Counter(t["kind"] for t in targets.values()),
+         {"CLASSICAL": 35, "QUANTUM": 14, "HYBRID": 3}, "example coverage")
+    same(set(inputs.iterdir()), {inputs / (n + ".frame") for n in targets}, "example input files")
+    common = {"archive": archive, "lock": lock, "manifest": manifest, "targets": targets}
+    return common, {"transitions": transitions, **verify_example_set(output, artifacts, report[-1])}
+
+
+def examples(work, homes, runs):
+    results = work / "results"
+    directory = results / "examples"
+    directory.mkdir()
+    seeds = {stage["name"]: stage["sha256"] for stage in runs}
+    records = []
+    for name in ("stage0", "diverse", "stage1", "stage2", "stage3"):
+        builder = "ecj" if name == "diverse" else "javac"
+        source = work / builder / "source"
+        arguments = [*JAVA, "-cp", "../classes", EXAMPLES, "../../results/examples/" + name]
+        seed = None
+        if name != "stage0":
+            seed = seeds[name]
+            arguments.extend([f"../../results/{name}.wbc", seed])
+
+        print(f"{builder}: {name} examples", flush=True)
+        result = subprocess.run([homes[builder] / "bin/java", *arguments], cwd=source,
+                                env=ENVIRONMENT, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode:
+            raise ValueError(result.stderr.decode(errors="replace"))
+        sources = json.loads((results / builder / "source.json").read_bytes())
+        report = result.stdout.decode().splitlines()
+        common, evidence = validate_examples(directory / name, report, result.stderr, seed, sources)
+        if name == "stage0":
+            reference = common
+        else:
+            same(common, reference, name + " example sources, artifacts or execution")
+            if name == "diverse":
+                diverse = evidence
+            else:
+                same(evidence, diverse, name + " example compiler execution")
+
+        records.append({"name": name, "builder": builder, "seed": seed, "diagnostics": "",
+                        "command": ["$JDK/bin/java", *arguments], "cwd": builder + "/source", **evidence})
+        print(report[-1], flush=True)
+
+    return {**reference, "runs": records, "layout": "source-order", "steps": 4_000_000,
+            "history": 4_000_000, "output-capacity": 4_194_304, "transition-limit": 4_000_000_000}
+
+
+def reproduce(run, accept):
     # Only the separately built seed may run before the diverse comparison.
     # Its output must match even when the ordinary stage would reproduce a bug.
     trusted = run("ecj", "trusted")
@@ -130,6 +299,7 @@ def reproduce(run):
     same(stage2, diverse, "ordinary and diverse rebuilds")
     stage3 = run("javac", "stage3", "stage2")
     same(stage3, stage2, "recovery rebuild")
+    return accept()
 
 
 def check(output, ecj, ordinary, alternate):
@@ -176,7 +346,8 @@ def check(output, ecj, ordinary, alternate):
             # Both host compilers must report the same input frame, lock and
             # policy. Compare the original files independently of those reports.
             report = result.stdout.decode().splitlines()
-            data = artifact.read_bytes()
+            same(result.stderr, b"", name + " compiler diagnostics")
+            data = physical(artifact)
             identity = hashlib.sha256(data).hexdigest()
             validate_report(report, parent, identity, len(data))
             if seed and name != "diverse":
@@ -192,12 +363,12 @@ def check(output, ecj, ordinary, alternate):
             # final two lines identify the common inputs and output for all five.
             return data, report[-2:], result.stderr
 
-        reproduce(run)
+        acceptance = reproduce(run, lambda: examples(work, homes, runs))
         for stage in runs:
             same(digest(results / (stage["name"] + ".wbc")), stage["sha256"], "published compiler")
 
         record = {"schema": 1, "revision": revision, "builder": builders, "environment": ENVIRONMENT,
-                  "script": digest(Path(__file__)), "runs": runs,
+                  "script": digest(Path(__file__)), "runs": runs, "examples": acceptance,
                   "ecj": {"opaque": True, "sha256": ECJ, "bytes": ecj.stat().st_size,
                           "origin": "org.eclipse.jdt:ecj:3.47.0"}}
         path = results / "fixed-point.json"

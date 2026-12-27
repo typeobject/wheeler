@@ -8,8 +8,12 @@ starts from two clean exports, compiles the locked compiler and core packages
 and checks a separate ECJ derivation before running the candidate. Stage 1
 builds stage 2 and stage 2 builds stage 3. All five artifacts must agree.
 
-Ordinary builds still use Java stage 0. Full example and diagnostic parity,
-review of the opaque host inputs and the native recovery release remain open.
+The cold build checks all 35 classical examples through the diverse compiler
+and stages 1, 2 and 3. Each artifact must match stage 0 byte for byte and
+pass execution, rewind and replay. Only stage 0 builds the other 17 examples.
+
+Ordinary builds still use Java stage 0. Quantum and hybrid lowering, diagnostic
+parity, review of the opaque host inputs and native recovery remain open.
 See the [reproduction procedure](../../public/reference/bootstrap.md#reproduce-the-compiler-from-source).
 
 This page owns the cross-proposal progress summary. Individual WIPs own contracts

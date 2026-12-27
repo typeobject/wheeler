@@ -62,7 +62,12 @@ final class BootstrapCompilerCommand {
 
       // The VM sees neither the expected artifact nor its length. Compare
       // the complete host output before opening a publication path.
-      artifact = rebuild(seed, frame, policy.limits().host(), out);
+      HostExecution host = policy.limits().host();
+      Compilation compiled = rebuild(seed, frame, host);
+      artifact = compiled.artifact();
+      out.println("transitions=" + compiled.transitions() + " limit=" + host.committedTransitions()
+          + " output-capacity=" + host.outputBytes());
+
       compare(expected, artifact);
       out.println("seed " + PackageProject.sha256(bytes) + " comparison=identical");
     }
@@ -102,8 +107,9 @@ final class BootstrapCompilerCommand {
     return program;
   }
 
-  static byte[] rebuild(Program seed, byte[] input, HostExecution host, PrintStream out)
-      throws IOException {
+  record Compilation(byte[] artifact, long transitions) {}
+
+  static Compilation rebuild(Program seed, byte[] input, HostExecution host) throws IOException {
     VirtualMachine machine = VirtualMachine.withBinaryInput(seed, input, host.outputBytes());
     long transitions = 0;
     while (machine.status() != MachineStatus.HALTED) {
@@ -115,9 +121,7 @@ final class BootstrapCompilerCommand {
       transitions++;
     }
 
-    out.println("transitions=" + transitions + " limit=" + host.committedTransitions()
-        + " output-capacity=" + host.outputBytes());
-    return machine.hostOutput();
+    return new Compilation(machine.hostOutput(), transitions);
   }
 
   // Only the already verified reference can tell us where a difference

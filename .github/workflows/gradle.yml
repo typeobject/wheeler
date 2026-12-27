@@ -47,7 +47,7 @@ jobs:
       with:
         java-version: '26'
         distribution: temurin
-    - name: Rebuild the compiler from two clean exports and compare each stage
+    - name: Rebuild the compiler and compare classical examples across stages
       run: |
         python3 bootstrap/compiler/reproduce.py --ecj "$RUNNER_TEMP/ecj.jar" \
           --alternate-jdk "$ALTERNATE_JDK" --output "$RUNNER_TEMP/fixed-point"
