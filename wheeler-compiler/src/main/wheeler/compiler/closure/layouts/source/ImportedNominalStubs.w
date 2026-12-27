@@ -2,6 +2,8 @@
 
 module wheeler.compiler.closure.imported_nominal_stubs;
 
+import wheeler.compiler.closure.imported_callable_stubs;
+
 classical class ImportedNominalStubs {
   private const long AGGREGATE_ROWS = 36864;
   private const long MAX_AGGREGATES = 4096;
@@ -111,21 +113,7 @@ classical class ImportedNominalStubs {
   }
 
   private long nameLength(long target) {
-    assert(-1 < target);
-    assert(target < MAX_AGGREGATES);
-    if (target < 10) {
-      return 15;
-    }
-
-    if (target < 100) {
-      return 16;
-    }
-
-    if (target < 1000) {
-      return 17;
-    }
-
-    return 18;
+    return 14 + importedTargetDigits(target);
   }
 
   private void requireByteWindow(borrow mut bytes output, long start, long length) {
@@ -140,24 +128,7 @@ classical class ImportedNominalStubs {
   public long writeImportedNominalName(long target, borrow mut bytes output, long cursor) {
     requireByteWindow(output, cursor, nameLength(target));
     writeAscii(output, cursor, "WheelerNominal");
-    cursor += 14;
-    long divisor = 1;
-    while (divisor < target / 10 + 1) limit 3 {
-      divisor = divisor * 10;
-    }
-
-    boolean writing = true;
-    while (writing) limit 4 {
-      setByte(output, cursor, target / divisor % 10 + 48);
-      cursor += 1;
-      if (divisor == 1) {
-        writing = false;
-      } else {
-        divisor = divisor / 10;
-      }
-    }
-
-    return cursor;
+    return writeImportedTarget(target, output, cursor + 14);
   }
 
   private void requireTypeWindow(long first, long count) {
@@ -166,23 +137,14 @@ classical class ImportedNominalStubs {
     assert(count < TYPE_ID_LIMIT - first + 1);
   }
 
-  /// Publishes sorted declarations and projections only after the entire selection validates.
-  /// Selection bits, record and variant ID windows, and output extents are independent.
-  public ImportedNominalDeclarationFragment writeImportedNominalDeclarations(
-    long moduleOwner,
+  // Check each kind's ID window separately. A variant does not advance
+  // the record counter, even when its target sorts between two records.
+  private long measure(
     long firstRecordTypeId,
     long firstVariantTypeId,
     borrow mut words selectedTargets,
-    borrow mut words aggregateRows,
-    borrow mut words projectionRows,
-    borrow mut bytes output,
-    long outputStart
+    borrow mut words aggregateRows
   ) {
-    assert(-1 < moduleOwner);
-    assert(moduleOwner < 512);
-    assert(bufferLength(selectedTargets) == MAX_AGGREGATES);
-    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
-    assert(bufferLength(projectionRows) == PROJECTION_ROWS);
     long recordCount = 0;
     long variantCount = 0;
     long byteCount = 0;
@@ -210,31 +172,64 @@ classical class ImportedNominalStubs {
 
     requireTypeWindow(firstRecordTypeId, recordCount);
     requireTypeWindow(firstVariantTypeId, variantCount);
+    return byteCount;
+  }
+
+  private long declaration(long kind, long target, borrow mut bytes output, long cursor) {
+    writeAscii(output, cursor, " private ");
+    cursor += 9;
+    if (kind == 1) {
+      writeAscii(output, cursor, "record ");
+      cursor = writeImportedNominalName(target, output, cursor + 7);
+      writeAscii(output, cursor, "(long value) {}");
+      return cursor + 15;
+    }
+
+    writeAscii(output, cursor, "variant ");
+    cursor = writeImportedNominalName(target, output, cursor + 8);
+    writeAscii(output, cursor, " { case Value(long value); }");
+    return cursor + 28;
+  }
+
+  /// Publishes sorted declarations and projections after checking the whole fragment.
+  public ImportedNominalDeclarationFragment writeImportedNominalDeclarations(
+    long moduleOwner,
+    long firstRecordTypeId,
+    long firstVariantTypeId,
+    borrow mut words selectedTargets,
+    borrow mut words aggregateRows,
+    borrow mut words projectionRows,
+    borrow mut bytes output,
+    long outputStart
+  ) {
+    assert(-1 < moduleOwner);
+    assert(moduleOwner < 512);
+    assert(bufferLength(selectedTargets) == MAX_AGGREGATES);
+    assert(bufferLength(aggregateRows) == AGGREGATE_ROWS);
+    assert(bufferLength(projectionRows) == PROJECTION_ROWS);
+
+    long byteCount = measure(
+      firstRecordTypeId,
+      firstVariantTypeId,
+      selectedTargets,
+      aggregateRows
+    );
     requireByteWindow(output, outputStart, byteCount);
 
     long cursor = outputStart;
     long recordId = firstRecordTypeId;
     long variantId = firstVariantTypeId;
     long projection = 0;
-    target = 0;
+    long target = 0;
     while (target < MAX_AGGREGATES) limit MAX_AGGREGATES {
       if (selectedTargets[target] == 1) {
-        long emittedKind = aggregateRows[target];
+        long kind = aggregateRows[target];
+        cursor = declaration(kind, target, output, cursor);
         long sourceCode = 0;
-        if (emittedKind == 1) {
-          writeAscii(output, cursor, " private record ");
-          cursor += 16;
-          cursor = writeImportedNominalName(target, output, cursor);
-          writeAscii(output, cursor, "(long value) {}");
-          cursor += 15;
+        if (kind == 1) {
           sourceCode = 268435456 + recordId;
           recordId += 1;
         } else {
-          writeAscii(output, cursor, " private variant ");
-          cursor += 17;
-          cursor = writeImportedNominalName(target, output, cursor);
-          writeAscii(output, cursor, " { case Value(long value); }");
-          cursor += 28;
           sourceCode = 536870912 + variantId;
           variantId += 1;
         }
@@ -252,25 +247,28 @@ classical class ImportedNominalStubs {
     return new ImportedNominalDeclarationFragment(byteCount, projection);
   }
 
-  private long writeRange(
-    borrow byteview source,
-    long start,
-    long length,
-    borrow mut bytes output,
-    long cursor
+  /// Copies only the three active column prefixes from a checked fragment.
+  public void publishImportedProjections(
+    long count,
+    borrow mut words staged,
+    borrow mut words output
   ) {
-    assert(-1 < start);
-    assert(-1 < length);
-    assert(start < bufferLength(source) + 1);
-    assert(length < bufferLength(source) - start + 1);
-    requireByteWindow(output, cursor, length);
-    long offset = 0;
-    while (offset < length) limit MAX_SOURCE_BYTES {
-      setByte(output, cursor + offset, source[start + offset]);
-      offset += 1;
-    }
+    assert(-1 < count);
+    assert(count < MAX_STUBS + 1);
+    assert(bufferLength(staged) == PROJECTION_ROWS);
+    assert(bufferLength(output) == PROJECTION_ROWS);
 
-    return cursor + length;
+    long column = 0;
+    while (column < 3) limit 3 {
+      long row = 0;
+      while (row < count) limit MAX_STUBS {
+        long index = column * PROJECTION_COLUMN_ROWS + row;
+        set(output, index, staged[index]);
+        row += 1;
+      }
+
+      column += 1;
+    }
   }
 
   /// Appends sorted record and variant scaffolding before one class close.
@@ -311,7 +309,7 @@ classical class ImportedNominalStubs {
       targetOffset += 1;
     }
 
-    long cursor = writeRange(source, sourceStart, sourceLength, stagedSource, 0);
+    long cursor = copyImportedSource(source, sourceStart, sourceLength, stagedSource, 0);
     long closing = cursor;
     while (0 < closing) limit MAX_SOURCE_BYTES {
       closing -= 1;
@@ -336,26 +334,8 @@ classical class ImportedNominalStubs {
     writeAscii(stagedSource, cursor, " }");
     cursor += 2;
     assert(fragment.projectionCount == targetCount);
-    long outputByte = 0;
-    while (outputByte < cursor) limit MAX_SOURCE_BYTES {
-      setByte(output, outputByte, stagedSource[outputByte]);
-      outputByte += 1;
-    }
-
-    long column = 0;
-    while (column < 3) limit 3 {
-      long row = 0;
-      while (row < fragment.projectionCount) limit MAX_STUBS {
-        set(
-          projectionRows,
-          column * PROJECTION_COLUMN_ROWS + row,
-          stagedProjections[column * PROJECTION_COLUMN_ROWS + row]
-        );
-        row += 1;
-      }
-
-      column += 1;
-    }
+    cursor = copyImportedSource(stagedSource, 0, cursor, output, 0);
+    publishImportedProjections(fragment.projectionCount, stagedProjections, projectionRows);
 
     drop(stagedProjections);
     drop(selectedTargets);
