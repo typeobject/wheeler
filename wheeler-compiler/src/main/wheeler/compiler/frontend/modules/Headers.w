@@ -70,6 +70,18 @@ classical class ModuleHeaders {
     return -1;
   }
 
+  /// qualifiedNameEnd returns the semicolon token. Comments and spaces
+  /// before it belong to the header, outside the final name component.
+  public long qualifiedNameLength(
+    borrow mut words starts,
+    borrow mut words lengths,
+    long first,
+    long end
+  ) {
+    assert(first < end);
+    return starts[end - 1] + lengths[end - 1] - starts[first];
+  }
+
   private long compareSourceRanges(
     borrow utf8 source,
     long leftStart,
@@ -213,7 +225,7 @@ classical class ModuleHeaders {
     }
 
     set(moduleRange, 0, tokenStarts[1]);
-    set(moduleRange, 1, tokenStarts[nameEnd] - tokenStarts[1]);
+    set(moduleRange, 1, qualifiedNameLength(tokenStarts, tokenLengths, 1, nameEnd));
     long cursor = nameEnd + 1;
     long previousStart = 0;
     long previousLength = 0;
@@ -240,7 +252,7 @@ classical class ModuleHeaders {
       }
 
       long importStart = tokenStarts[cursor + 1];
-      long importLength = tokenStarts[importEnd] - importStart;
+      long importLength = qualifiedNameLength(tokenStarts, tokenLengths, cursor + 1, importEnd);
       if (0 < importCount) {
         if (
           compareSourceRanges(source, previousStart, previousLength, importStart, importLength) < 0
@@ -350,7 +362,7 @@ classical class ModuleHeaders {
       }
 
       long start = dependentStarts[cursor + 1];
-      long length = dependentStarts[end] - start;
+      long length = qualifiedNameLength(dependentStarts, dependentLengths, cursor + 1, end);
       if (
         compareCrossSourceRanges(
           candidateSource,

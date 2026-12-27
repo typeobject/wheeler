@@ -314,7 +314,10 @@ columns. `ConstantProductSchema.w` defines the seven-column packet, and
 `ScopedConstantProducts.w` detaches both names and module qualifiers without
 changing scalar facts. The complete packet remains available to proof binding.
 Claim-free ordinary modules reuse private scratch without new owned buffers.
-The intact mixed-member runner join remains open.
+The native test runner sends the selected entry and up to seven imports to
+`compileSourceSet`. Each source keeps its own byte range. Module headers
+bind the graph before the typed compiler emits bodies in dependency order.
+The mixed-member test checks the original step claim against those bodies.
 
 The same source-claim owner erases only validated claim origins from a private
 same-length source copy. Whole-batch range and UTF-8 boundary checks precede every

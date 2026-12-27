@@ -22,12 +22,22 @@ final class NativeSourceLeaseRangeExampleTest {
   private static final int SOURCE_BYTES = 32_768;
   private static final int SLOT_COUNT = 8;
   private static final int STORAGE_BYTES = SOURCE_BYTES * SLOT_COUNT;
-  private static final byte[] INPUT = {(byte) 255, 'a', 'b', 'c', 0, 127, 'x', 'y', 'z', (byte) 128};
+  private static final byte[] INPUT = {
+      (byte) 255, 'a', 'b', 'c', 0, 127, (byte) 0xf0, (byte) 0x9d, (byte) 0x84, (byte) 0x9e,
+      (byte) 128};
 
   @Test
   void publishesOnlyTheSelectedAsciiRangeAndReplaysWithoutNewStorage() throws Exception {
     check(1, 5, 0, 1, 2, SLOT_COUNT, "", true);
     check(1, 5, SLOT_COUNT - 1, 1, 2, SLOT_COUNT, "", true);
+  }
+
+  @Test
+  void checksMultibyteScalarsWithinTheLeaseWithoutNewStorage() throws Exception {
+    check(5, 5, 0, 1, 2, SLOT_COUNT, "", true);
+    check(6, 4, SLOT_COUNT - 1, 1, 2, SLOT_COUNT, "", true);
+    check(6, 3, 0, 1, 2, SLOT_COUNT, "", false);
+    check(7, 3, 0, 1, 2, SLOT_COUNT, "", false);
   }
 
   @Test

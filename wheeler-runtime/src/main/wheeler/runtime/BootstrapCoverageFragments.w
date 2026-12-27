@@ -3,129 +3,14 @@
 module wheeler.runtime.bootstrap_coverage_fragments;
 
 import wheeler.compiler.opcodes;
+import wheeler.compiler.storage_opcodes;
 
 classical class BootstrapCoverageFragments {
   private const long MAX_TRANSITIONS = 255;
   private const long KEY_FIXED_BYTES = 10;
   private const long PREFIX_FIXED_BYTES = 12;
   private const long SUFFIX_FIXED_BYTES = 55;
-
-  private long opcodeNameLength(long opcode) {
-    if (opcode == OPCODE_ADD_CONST) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_SUB_CONST) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_CONST) {
-      return 11;
-    }
-
-    if (opcode == OPCODE_LOCAL_MOVE) {
-      return 10;
-    }
-
-    if (opcode == OPCODE_LOCAL_LOAD_GLOBAL) {
-      return 17;
-    }
-
-    if (opcode == OPCODE_LOCAL_STORE_GLOBAL) {
-      return 18;
-    }
-
-    if (opcode == OPCODE_LOCAL_EQ) {
-      return 8;
-    }
-
-    if (opcode == OPCODE_LOCAL_ADD) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_SUB) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_MUL) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_DIV) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_MOD) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_XOR) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_AND) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_LOCAL_LT) {
-      return 8;
-    }
-
-    if (opcode == OPCODE_CALL) {
-      return 4;
-    }
-
-    if (opcode == OPCODE_UNCALL) {
-      return 6;
-    }
-
-    if (opcode == OPCODE_CALL_VALUE) {
-      return 10;
-    }
-
-    if (opcode == OPCODE_CALL_RESULT_SLOT) {
-      return 16;
-    }
-
-    if (opcode == OPCODE_RESULT_FILL_BINARY) {
-      return 18;
-    }
-
-    if (opcode == OPCODE_RETURN_RESULT_SLOT) {
-      return 18;
-    }
-
-    if (opcode == OPCODE_CALL_VOID) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_RETURN) {
-      return 6;
-    }
-
-    if (opcode == OPCODE_RETURN_VALUE) {
-      return 12;
-    }
-
-    if (opcode == OPCODE_JUMP_IF_ZERO) {
-      return 12;
-    }
-
-    if (opcode == OPCODE_EXPECT_EQ) {
-      return 9;
-    }
-
-    if (opcode == OPCODE_EXPECT_TRUE) {
-      return 11;
-    }
-
-    if (opcode == OPCODE_HALT) {
-      return 4;
-    }
-
-    assert(false);
-    return 0;
-  }
+  private const long NAME_BYTES = 18;
 
   private long directionNameLength(long direction) {
     assert(-1 < direction);
@@ -158,12 +43,11 @@ classical class BootstrapCoverageFragments {
     return digits;
   }
 
-  private long writeUnsigned16(borrow mut bytes output, long cursor, long value) {
+  private void writeUnsigned16(borrow mut bytes output, long cursor, long value) {
     assert(-1 < value);
     assert(value < 65536);
     setByte(output, cursor, value % 256);
     setByte(output, cursor + 1, value / 256);
-    return cursor + 2;
   }
 
   private long writeUnsigned32BigEndian(borrow mut bytes output, long cursor, long value) {
@@ -221,6 +105,52 @@ classical class BootstrapCoverageFragments {
     assert(branch == 2);
     writeAscii(output, cursor, "taken");
     return cursor + 5;
+  }
+
+  private long writeAggregateName(borrow mut bytes output, long cursor, long opcode) {
+    if (opcode == OPCODE_RECORD_NEW) {
+      writeAscii(output, cursor, "RECORD_NEW");
+      return cursor + 10;
+    }
+
+    if (opcode == OPCODE_RECORD_GET) {
+      writeAscii(output, cursor, "RECORD_GET");
+      return cursor + 10;
+    }
+
+    if (opcode == OPCODE_VARIANT_NEW) {
+      writeAscii(output, cursor, "VARIANT_NEW");
+      return cursor + 11;
+    }
+
+    if (opcode == OPCODE_VARIANT_TAG_EQ) {
+      writeAscii(output, cursor, "VARIANT_TAG_EQ");
+      return cursor + 14;
+    }
+
+    if (opcode == OPCODE_VARIANT_GET) {
+      writeAscii(output, cursor, "VARIANT_GET");
+      return cursor + 11;
+    }
+
+    if (opcode == OPCODE_ARRAY_NEW) {
+      writeAscii(output, cursor, "ARRAY_NEW");
+      return cursor + 9;
+    }
+
+    if (opcode == OPCODE_ARRAY_GET) {
+      writeAscii(output, cursor, "ARRAY_GET");
+      return cursor + 9;
+    }
+
+    if (opcode == OPCODE_SLICE_NEW) {
+      writeAscii(output, cursor, "SLICE_NEW");
+      return cursor + 9;
+    }
+
+    assert(opcode == OPCODE_SLICE_GET);
+    writeAscii(output, cursor, "SLICE_GET");
+    return cursor + 9;
   }
 
   private long writeOpcodeName(borrow mut bytes output, long cursor, long opcode) {
@@ -364,8 +294,17 @@ classical class BootstrapCoverageFragments {
       return cursor + 4;
     }
 
-    assert(false);
-    return cursor;
+    if (opcode == OPCODE_JUMP) {
+      writeAscii(output, cursor, "JUMP");
+      return cursor + 4;
+    }
+
+    if (opcode == OPCODE_LOCAL_LOOP_CHECK) {
+      writeAscii(output, cursor, "LOCAL_LOOP_CHECK");
+      return cursor + 16;
+    }
+
+    return writeAggregateName(output, cursor, opcode);
   }
 
   private long writeKey(
@@ -477,6 +416,11 @@ classical class BootstrapCoverageFragments {
     assert(bufferLength(traceFunctions) == MAX_INTERPRETED_STEPS);
     assert(bufferLength(traceInstructions) == MAX_INTERPRETED_STEPS);
     assert(bufferLength(traceControl) == MAX_INTERPRETED_STEPS);
+
+    // Measure with the writer so every admitted opcode has one spelling
+    // and width. Validate the whole trace before writing any caller bytes.
+    region arena = new region(/* bytes= */ NAME_BYTES, /* allocations= */ 1);
+    bytes name = allocateBytes(arena, NAME_BYTES);
     long length = 1;
     long transition = 0;
     while (transition < transitionCount) limit MAX_TRANSITIONS {
@@ -487,7 +431,7 @@ classical class BootstrapCoverageFragments {
       long directionLength = directionNameLength(control / 4);
       assert(-1 < function);
       assert(-1 < instruction);
-      long nameLength = opcodeNameLength(tracedOpcode(traceOpcodes, transition));
+      long nameLength = writeOpcodeName(name, 0, tracedOpcode(traceOpcodes, transition));
       long keyLength = KEY_FIXED_BYTES + nameLength + branchLength + directionLength;
       long prefixLength = PREFIX_FIXED_BYTES + branchLength;
       long suffixLength = SUFFIX_FIXED_BYTES + decimalDigits(function) + decimalDigits(instruction)
@@ -496,6 +440,8 @@ classical class BootstrapCoverageFragments {
       transition += 1;
     }
 
+    drop(name);
+    drop(arena);
     return length;
   }
 
@@ -525,20 +471,20 @@ classical class BootstrapCoverageFragments {
       long control = traceControl[transition];
       long branch = control % 4;
       long direction = control / 4;
-      long branchLength = branchNameLength(branch);
-      long directionLength = directionNameLength(direction);
       long opcode = tracedOpcode(traceOpcodes, transition);
-      long nameLength = opcodeNameLength(opcode);
-      long keyLength = KEY_FIXED_BYTES + nameLength + branchLength + directionLength;
-      long prefixLength = PREFIX_FIXED_BYTES + branchLength;
-      long suffixLength = SUFFIX_FIXED_BYTES + decimalDigits(function) + decimalDigits(instruction)
-        + nameLength + directionLength;
-      cursor = writeUnsigned16(output, cursor, keyLength);
-      cursor = writeKey(output, cursor, function, instruction, opcode, branch, direction);
-      cursor = writeUnsigned16(output, cursor, prefixLength);
-      cursor = writePrefix(output, cursor, branch);
-      cursor = writeUnsigned16(output, cursor, suffixLength);
-      cursor = writeSuffix(output, cursor, function, instruction, opcode, direction);
+
+      // Reserve each length word and fill it from the actual extent.
+      long key = cursor + 2;
+      cursor = writeKey(output, key, function, instruction, opcode, branch, direction);
+      writeUnsigned16(output, key - 2, cursor - key);
+
+      long prefix = cursor + 2;
+      cursor = writePrefix(output, prefix, branch);
+      writeUnsigned16(output, prefix - 2, cursor - prefix);
+
+      long suffix = cursor + 2;
+      cursor = writeSuffix(output, suffix, function, instruction, opcode, direction);
+      writeUnsigned16(output, suffix - 2, cursor - suffix);
       transition += 1;
     }
 

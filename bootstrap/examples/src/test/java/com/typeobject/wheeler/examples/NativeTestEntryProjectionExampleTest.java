@@ -5,13 +5,20 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.typeobject.wheeler.compiler.WheelerCompiler;
+import com.typeobject.wheeler.core.bytecode.BytecodeReader;
+import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.core.vm.VmTrap;
+import com.typeobject.wheeler.packageformat.PackageManifestParser;
+import com.typeobject.wheeler.runtime.SemanticCoverage;
+import com.typeobject.wheeler.runtime.WheelerRuntime;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -48,6 +55,87 @@ final class NativeTestEntryProjectionExampleTest {
       assertEquals(7, execution.global("observed"));
       assertProjected(projector, source, "selected", row.kind(), row.value(), expected);
     }
+  }
+
+  @Test
+  void executesASelectedMixedMemberTestThroughTheNativeRunner() throws Exception {
+    String header = "public static test void selected() tags(fast) {";
+    String source = source(header);
+    var compiler = new WheelerCompiler();
+    var cases = compiler.compilePackageTests(Map.of("src/Test.w", source), Map.of(), "pkg.test");
+    assertEquals(2, cases.size());
+
+    String manifest = NativeTestSourceFixtures.MANIFEST;
+    var sources = List.of(new NativeTestSourcePlan.Source("src/Test.w", source));
+    byte[] input = NativeTestRunnerInput.discoveredDescriptors(manifest, sources, List.of("fast"));
+    byte[] report = NativeTestRunnerInput.execute(NativeTestRunnerProgram.program(), input);
+
+    // Compare the entire report. A pass count alone cannot detect a lost
+    // helper, proof, unused nominal declaration or variant transition.
+    String expected = source.replace(PEER, spaces(PEER)).replace(ENTRY, spaces(ENTRY))
+        .replace(header, "entry void main() {");
+    Program reference = compiler.compileModuleFiles(Map.of("src/Test.w", expected), "pkg.test");
+    byte[] expectedBytes = new BytecodeWriter().write(reference);
+    checkSelectedArtifact(source, expectedBytes);
+
+    var coverage = new SemanticCoverage();
+    var execution = new WheelerRuntime().executeObserved(reference, coverage);
+    assertEquals(7L, execution.globals().get("observed"));
+    assertEquals(1, coverage.successfulAssertions());
+
+    String name = "test::selected";
+    String sourceId = sha256(NativeTestSourcePlan.write(sources));
+    String manifestId = new PackageManifestParser().parse(manifest).identity();
+    String caseId = NativeTestReportOracle.caseIdentity(manifestId, sourceId, name);
+    var selected = new NativeTestReportOracle.ReportCase("pkg", "1.0.0", name, caseId, sourceId,
+        sha256(expectedBytes), 0, "", "", coverage.successfulAssertions(),
+        execution.workflowSteps(), NativeTestReportOracle.executionIdentity(execution), coverage.identity());
+    assertArrayEquals(NativeTestReportOracle.summary("%064x".formatted(1), List.of(selected)), report);
+    assertEquals(1, report[32]);
+    assertEquals(1, report[34]);
+  }
+
+  // The runner publishes an identity. Capture the same compilation before
+  // report reduction so the verifier and replay see the native bytes.
+  private static void checkSelectedArtifact(String source, byte[] expected) throws Exception {
+    String driver = """
+        module example.selected;
+        import wheeler.runtime.testing.runners.test_source_compilation;
+        classical class Selected {
+          entry void main(borrow byteview input, borrow mut bytes output) {
+            long length = bufferLength(input) - 8;
+            long size = compileValidatedTest(input, 20, length - 20, 0, input, length, 8, 1, 0, output);
+            setOutputLength(output, size);
+          }
+        }
+        """;
+    var compiler = new WheelerCompiler().compilePackageModuleFiles(
+        Map.of("Selected.w", driver), NativeTestRunnerProgram.modules(), "example.selected");
+    var writer = VirtualMachine.withBinaryInput(compiler, input(source, "selected", 1, 0), 32768);
+    CompilerMachineRunner.runWithoutRewindHistory(writer);
+    assertArrayEquals(expected, writer.hostOutput());
+
+    var machine = new VirtualMachine(new BytecodeReader().read(writer.hostOutput()));
+    var initial = machine.snapshot();
+    machine.run();
+    assertEquals(7, machine.global("observed"));
+    var completed = machine.snapshot();
+    while (machine.historySize() > 0) {
+      machine.rewindOne();
+    }
+
+    assertEquals(initial, machine.snapshot());
+    machine.run();
+    assertEquals(completed, machine.snapshot());
+
+    String invalid = source.replace("steps(entry, 8)", "steps(entry, 1)");
+    var rejected = VirtualMachine.withBinaryInput(compiler, input(invalid, "selected", 1, 0), 32768);
+    assertThrows(VmTrap.class, () -> CompilerMachineRunner.runWithoutRewindHistory(rejected));
+    assertArrayEquals(new byte[32768], rejected.hostOutput());
+  }
+
+  private static String sha256(byte[] value) throws Exception {
+    return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
   }
 
   @Test

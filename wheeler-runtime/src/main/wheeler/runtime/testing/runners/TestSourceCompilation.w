@@ -1,4 +1,4 @@
-//! Compiles a previously validated bounded target-source plan.
+//! Compiles the selected entry and its dependencies in separate source windows.
 
 module wheeler.runtime.testing.runners.test_source_compilation;
 
@@ -9,88 +9,71 @@ import wheeler.runtime.testing.runners.test_source_plan;
 
 classical class TestSourceCompilation {
   private const long MAX_COMPILED_SOURCES = 8;
-  // One scalar parameter insertion may add at most 280 bytes to its source and plan.
-  private const long MAX_LOWERED_PLAN_BYTES = 41240;
-  private const long MAX_LOWERED_SOURCE_BYTES = 33048;
-  private const long LOWERING_ARENA_BYTES = MAX_LOWERED_SOURCE_BYTES + MAX_LOWERED_PLAN_BYTES;
+  private const long MAX_PLAN_BYTES = 40960;
+  private const long RANGE_BYTES = 2 * MAX_COMPILED_SOURCES * 8;
+  private const long LOWERING_BYTES = RANGE_BYTES + MAX_LOWERED_ENTRY_BYTES + MAX_TEST_SOURCE_BYTES
+    + MAX_PLAN_BYTES;
   private const long TEST_ARTIFACT_BYTES = 32768;
 
-  private long copyRange(
-    borrow byteview input,
-    long inputStart,
-    long length,
-    borrow mut bytes output,
-    long outputStart
-  ) {
-    long offset = 0;
-    while (offset < length) limit MAX_LOWERED_PLAN_BYTES {
-      setByte(output, outputStart + offset, input[inputStart + offset]);
-      offset += 1;
-    }
-
-    return outputStart + length;
-  }
-
-  private void writeUnsigned32BigEndian(borrow mut bytes output, long start, long value) {
-    setByte(output, start, value / 16777216 % 256);
-    setByte(output, start + 1, value / 65536 % 256);
-    setByte(output, start + 2, value / 256 % 256);
-    setByte(output, start + 3, value % 256);
-  }
-
-  private long checkedLength(Compilation compiled) {
-    assert(0 < compiled.length);
-    assert(compiled.length < TEST_ARTIFACT_BYTES + 1);
-    return compiled.length;
-  }
-
-  private utf8 sourceAt(
-    borrow byteview input,
-    long start,
-    long length,
-    long ordinal,
-    borrow mut region arena
-  ) {
-    long sourceLength = validatedSourceLength(input, start, length, ordinal);
-    bytes sourceBytes = allocateBytes(arena, sourceLength);
-    copyValidatedSource(input, start, length, ordinal, sourceBytes);
-    return freezeUtf8(sourceBytes);
-  }
-
-  private boolean validCompilableSourcePlanWithin(
-    borrow byteview input,
-    long start,
-    long length,
-    long sourceLimit
-  ) {
-    long sourceCount = validatedSourceCount(input, start, length);
-    if (sourceCount == 0) {
+  /// Check the physical sources before replacing a selected test header.
+  /// Removing a peer must never hide an oversized input.
+  public boolean validCompilableSourcePlan(borrow byteview input, long start, long length) {
+    long count = validatedSourceCount(input, start, length);
+    if (count == 0) {
       return false;
     }
 
-    if (MAX_COMPILED_SOURCES < sourceCount) {
+    if (MAX_COMPILED_SOURCES < count) {
       return false;
     }
 
-    long source = 0;
-    while (source < sourceCount) limit MAX_COMPILED_SOURCES {
-      long sourceLength = validatedSourceLength(input, start, length, source);
-      if (sourceLimit < sourceLength) {
+    long row = 0;
+    while (row < count) limit MAX_COMPILED_SOURCES {
+      if (MAX_TEST_SOURCE_BYTES < validatedSourceLength(input, start, length, row)) {
         return false;
       }
 
-      source += 1;
+      row += 1;
     }
 
     return true;
   }
 
-  /// Checks compiler source-count and physical source-byte bounds after plan validation.
-  public boolean validCompilableSourcePlan(borrow byteview input, long start, long length) {
-    return validCompilableSourcePlanWithin(input, start, length, MAX_TEST_SOURCE_BYTES);
+  // A plan can start inside the runner input or at byte zero of a private
+  // copy. Use the same validated offsets for both loans.
+  private void sourceRanges(
+    borrow byteview input,
+    long start,
+    long length,
+    long base,
+    borrow mut words offsets,
+    borrow mut words sizes
+  ) {
+    long row = 0;
+    while (row < bufferLength(offsets)) limit MAX_COMPILED_SOURCES {
+      long position = validatedSourceStart(input, start, length, row);
+      set(offsets, row, base + position - start);
+      set(sizes, row, validatedSourceLength(input, start, length, row));
+      row += 1;
+    }
   }
 
-  /// Compiles one discovered root test case as a direct native entry.
+  private long compile(
+    borrow byteview input,
+    long root,
+    borrow mut words offsets,
+    borrow mut words sizes,
+    borrow mut bytes artifact
+  ) {
+    assert(bufferLength(artifact) == TEST_ARTIFACT_BYTES);
+    Compilation result = compileSourceSet(input, root, offsets, sizes, artifact);
+    assert(0 < result.length);
+    assert(result.length < TEST_ARTIFACT_BYTES + 1);
+    return result.length;
+  }
+
+  /// Only the selected root needs a new entry. Keep the other modules at
+  /// their physical offsets and let the compiler bind each direct import.
   public long compileValidatedTest(
     borrow byteview input,
     long start,
@@ -104,13 +87,11 @@ classical class TestSourceCompilation {
     borrow mut bytes artifact
   ) {
     assert(validCompilableSourcePlan(input, start, length));
-    assert(rootOrdinal < validatedSourceCount(input, start, length));
-    assert(bufferLength(artifact) == TEST_ARTIFACT_BYTES);
-
-    // The header determines both the size and the contents of the new entry.
-    // Keep its ranges long enough to write it, then reuse that space for the plan.
-    region lowering = new region(/* bytes= */ LOWERING_ARENA_BYTES, /* allocations= */ 3);
-    words ranges = allocate(lowering, ENTRY_PROJECTION_ROWS);
+    long count = validatedSourceCount(input, start, length);
+    assert(-1 < rootOrdinal);
+    assert(rootOrdinal < count);
+    region arena = new region(/* bytes= */ LOWERING_BYTES, /* allocations= */ 5);
+    words ranges = allocate(arena, ENTRY_PROJECTION_ROWS);
     EntryProjection projection = materializeTestEntryProjection(
       input,
       start,
@@ -124,17 +105,9 @@ classical class TestSourceCompilation {
 
     long sourceLength = validatedSourceLength(input, start, length, rootOrdinal);
     long sourceStart = validatedSourceStart(input, start, length, rootOrdinal);
-    long loweredSourceLength = selectedEntrySourceLength(
-      sourceLength,
-      projection,
-      caseKind,
-      caseValue
-    );
-    assert(loweredSourceLength < MAX_LOWERED_SOURCE_BYTES + 1);
-    long loweredPlanLength = length + loweredSourceLength - sourceLength;
-    assert(loweredPlanLength < MAX_LOWERED_PLAN_BYTES + 1);
-
-    bytes entryBytes = allocateBytes(lowering, loweredSourceLength);
+    long size = selectedEntrySourceLength(sourceLength, projection, caseKind, caseValue);
+    assert(size < MAX_LOWERED_ENTRY_BYTES + 1);
+    bytes entry = allocateBytes(arena, size);
     copySelectedEntrySource(
       input,
       sourceStart,
@@ -143,40 +116,46 @@ classical class TestSourceCompilation {
       ranges,
       caseKind,
       caseValue,
-      entryBytes
+      entry
     );
     drop(ranges);
 
-    bytes plan = allocateBytes(lowering, loweredPlanLength);
-    long sourceLengthOffset = sourceStart - 4;
-    long cursor = copyRange(
-      input,
-      start,
-      sourceLengthOffset - start,
-      plan,
-      /* outputStart= */ 0
-    );
-    writeUnsigned32BigEndian(plan, cursor, loweredSourceLength);
-    cursor += 4;
-    cursor = copyRange(entryBytes, /* inputStart= */ 0, loweredSourceLength, plan, cursor);
-    long sourceEnd = sourceStart + sourceLength;
-    cursor = copyRange(input, sourceEnd, start + length - sourceEnd, plan, cursor);
-    assert(cursor == loweredPlanLength);
-    long artifactLength = compileValidatedSourcePlanWithin(
-      plan,
-      /* start= */ 0,
-      loweredPlanLength,
-      rootOrdinal,
-      MAX_LOWERED_SOURCE_BYTES,
-      artifact
-    );
-    drop(plan);
-    drop(entryBytes);
-    drop(lowering);
-    return artifactLength;
+    long entryLength = fitSelectedEntry(entry);
+    words offsets = allocate(arena, count);
+    words sizes = allocate(arena, count);
+    long result = 0;
+    if (count == 1) {
+      set(sizes, 0, entryLength);
+      result = compile(entry, rootOrdinal, offsets, sizes, artifact);
+    } else {
+      bytes sources = allocateBytes(arena, length + entryLength);
+      sourceRanges(input, start, length, 0, offsets, sizes);
+      long cursor = 0;
+      while (cursor < length) limit MAX_PLAN_BYTES {
+        setByte(sources, cursor, input[start + cursor]);
+        cursor += 1;
+      }
+
+      set(offsets, rootOrdinal, length);
+      set(sizes, rootOrdinal, entryLength);
+      long offset = 0;
+      while (offset < entryLength) limit MAX_TEST_SOURCE_BYTES {
+        setByte(sources, length + offset, entry[offset]);
+        offset += 1;
+      }
+
+      result = compile(sources, rootOrdinal, offsets, sizes, artifact);
+      drop(sources);
+    }
+
+    drop(sizes);
+    drop(offsets);
+    drop(entry);
+    drop(arena);
+    return result;
   }
 
-  /// Compiles one validated one-to-eight-source physical plan into recovery storage.
+  /// An ordinary entry can use the original plan without a private copy.
   public long compileValidatedSourcePlan(
     borrow byteview input,
     long start,
@@ -184,582 +163,16 @@ classical class TestSourceCompilation {
     long rootOrdinal,
     borrow mut bytes artifact
   ) {
-    return compileValidatedSourcePlanWithin(
-      input,
-      start,
-      length,
-      rootOrdinal,
-      MAX_TEST_SOURCE_BYTES,
-      artifact
-    );
-  }
-
-  private long compileValidatedSourcePlanWithin(
-    borrow byteview input,
-    long start,
-    long length,
-    long rootOrdinal,
-    long sourceLimit,
-    borrow mut bytes artifact
-  ) {
-    assert(validCompilableSourcePlanWithin(input, start, length, sourceLimit));
-    assert(bufferLength(artifact) == TEST_ARTIFACT_BYTES);
-    long sourceCount = validatedSourceCount(input, start, length);
-    assert(rootOrdinal < sourceCount);
-    region sources = new region(/* bytes= */ MAX_LOWERED_PLAN_BYTES, /* allocations= */ 8);
-    long artifactLength = 0;
-
-    if (sourceCount == 1) {
-      utf8 singleRoot = sourceAt(input, start, length, rootOrdinal, sources);
-      artifactLength = checkedLength(compileMinimal(singleRoot, artifact));
-      drop(singleRoot);
-    }
-
-    if (sourceCount == 2) {
-      long importedOrdinal = 1 - rootOrdinal;
-      utf8 imported = sourceAt(input, start, length, importedOrdinal, sources);
-      utf8 importedRoot = sourceAt(input, start, length, rootOrdinal, sources);
-      artifactLength = checkedLength(
-        compileMinimalWithConstantImport(imported, importedRoot, artifact)
-      );
-      drop(importedRoot);
-      drop(imported);
-    }
-
-    if (sourceCount == 3) {
-      utf8 first = sourceAt(input, start, length, /* ordinal= */ 0, sources);
-      utf8 second = sourceAt(input, start, length, /* ordinal= */ 1, sources);
-      utf8 third = sourceAt(input, start, length, /* ordinal= */ 2, sources);
-      if (rootOrdinal == 0) {
-        artifactLength = checkedLength(
-          compileMinimalWithConstantImports(second, third, first, artifact)
-        );
-      }
-
-      if (rootOrdinal == 1) {
-        artifactLength = checkedLength(
-          compileMinimalWithConstantImports(first, third, second, artifact)
-        );
-      }
-
-      if (rootOrdinal == 2) {
-        artifactLength = checkedLength(
-          compileMinimalWithConstantImports(first, second, third, artifact)
-        );
-      }
-
-      drop(third);
-      drop(second);
-      drop(first);
-    }
-
-    if (sourceCount == 4) {
-      utf8 fourFirst = sourceAt(input, start, length, /* ordinal= */ 0, sources);
-      utf8 fourSecond = sourceAt(input, start, length, /* ordinal= */ 1, sources);
-      utf8 fourThird = sourceAt(input, start, length, /* ordinal= */ 2, sources);
-      utf8 fourFourth = sourceAt(input, start, length, /* ordinal= */ 3, sources);
-      if (rootOrdinal == 0) {
-        artifactLength = checkedLength(
-          compileMinimalWithThreeConstantImports(
-            fourSecond,
-            fourThird,
-            fourFourth,
-            fourFirst,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 1) {
-        artifactLength = checkedLength(
-          compileMinimalWithThreeConstantImports(
-            fourFirst,
-            fourThird,
-            fourFourth,
-            fourSecond,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 2) {
-        artifactLength = checkedLength(
-          compileMinimalWithThreeConstantImports(
-            fourFirst,
-            fourSecond,
-            fourFourth,
-            fourThird,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 3) {
-        artifactLength = checkedLength(
-          compileMinimalWithThreeConstantImports(
-            fourFirst,
-            fourSecond,
-            fourThird,
-            fourFourth,
-            artifact
-          )
-        );
-      }
-
-      drop(fourFourth);
-      drop(fourThird);
-      drop(fourSecond);
-      drop(fourFirst);
-    }
-
-    if (sourceCount == 5) {
-      utf8 fiveFirst = sourceAt(input, start, length, /* ordinal= */ 0, sources);
-      utf8 fiveSecond = sourceAt(input, start, length, /* ordinal= */ 1, sources);
-      utf8 fiveThird = sourceAt(input, start, length, /* ordinal= */ 2, sources);
-      utf8 fiveFourth = sourceAt(input, start, length, /* ordinal= */ 3, sources);
-      utf8 fiveFifth = sourceAt(input, start, length, /* ordinal= */ 4, sources);
-      if (rootOrdinal == 0) {
-        artifactLength = checkedLength(
-          compileMinimalWithFourConstantImports(
-            fiveSecond,
-            fiveThird,
-            fiveFourth,
-            fiveFifth,
-            fiveFirst,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 1) {
-        artifactLength = checkedLength(
-          compileMinimalWithFourConstantImports(
-            fiveFirst,
-            fiveThird,
-            fiveFourth,
-            fiveFifth,
-            fiveSecond,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 2) {
-        artifactLength = checkedLength(
-          compileMinimalWithFourConstantImports(
-            fiveFirst,
-            fiveSecond,
-            fiveFourth,
-            fiveFifth,
-            fiveThird,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 3) {
-        artifactLength = checkedLength(
-          compileMinimalWithFourConstantImports(
-            fiveFirst,
-            fiveSecond,
-            fiveThird,
-            fiveFifth,
-            fiveFourth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 4) {
-        artifactLength = checkedLength(
-          compileMinimalWithFourConstantImports(
-            fiveFirst,
-            fiveSecond,
-            fiveThird,
-            fiveFourth,
-            fiveFifth,
-            artifact
-          )
-        );
-      }
-
-      drop(fiveFifth);
-      drop(fiveFourth);
-      drop(fiveThird);
-      drop(fiveSecond);
-      drop(fiveFirst);
-    }
-
-    if (sourceCount == 6) {
-      utf8 sixFirst = sourceAt(input, start, length, /* ordinal= */ 0, sources);
-      utf8 sixSecond = sourceAt(input, start, length, /* ordinal= */ 1, sources);
-      utf8 sixThird = sourceAt(input, start, length, /* ordinal= */ 2, sources);
-      utf8 sixFourth = sourceAt(input, start, length, /* ordinal= */ 3, sources);
-      utf8 sixFifth = sourceAt(input, start, length, /* ordinal= */ 4, sources);
-      utf8 sixSixth = sourceAt(input, start, length, /* ordinal= */ 5, sources);
-      if (rootOrdinal == 0) {
-        artifactLength = checkedLength(
-          compileMinimalWithFiveConstantImports(
-            sixSecond,
-            sixThird,
-            sixFourth,
-            sixFifth,
-            sixSixth,
-            sixFirst,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 1) {
-        artifactLength = checkedLength(
-          compileMinimalWithFiveConstantImports(
-            sixFirst,
-            sixThird,
-            sixFourth,
-            sixFifth,
-            sixSixth,
-            sixSecond,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 2) {
-        artifactLength = checkedLength(
-          compileMinimalWithFiveConstantImports(
-            sixFirst,
-            sixSecond,
-            sixFourth,
-            sixFifth,
-            sixSixth,
-            sixThird,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 3) {
-        artifactLength = checkedLength(
-          compileMinimalWithFiveConstantImports(
-            sixFirst,
-            sixSecond,
-            sixThird,
-            sixFifth,
-            sixSixth,
-            sixFourth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 4) {
-        artifactLength = checkedLength(
-          compileMinimalWithFiveConstantImports(
-            sixFirst,
-            sixSecond,
-            sixThird,
-            sixFourth,
-            sixSixth,
-            sixFifth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 5) {
-        artifactLength = checkedLength(
-          compileMinimalWithFiveConstantImports(
-            sixFirst,
-            sixSecond,
-            sixThird,
-            sixFourth,
-            sixFifth,
-            sixSixth,
-            artifact
-          )
-        );
-      }
-
-      drop(sixSixth);
-      drop(sixFifth);
-      drop(sixFourth);
-      drop(sixThird);
-      drop(sixSecond);
-      drop(sixFirst);
-    }
-
-    if (sourceCount == 7) {
-      utf8 sevenFirst = sourceAt(input, start, length, /* ordinal= */ 0, sources);
-      utf8 sevenSecond = sourceAt(input, start, length, /* ordinal= */ 1, sources);
-      utf8 sevenThird = sourceAt(input, start, length, /* ordinal= */ 2, sources);
-      utf8 sevenFourth = sourceAt(input, start, length, /* ordinal= */ 3, sources);
-      utf8 sevenFifth = sourceAt(input, start, length, /* ordinal= */ 4, sources);
-      utf8 sevenSixth = sourceAt(input, start, length, /* ordinal= */ 5, sources);
-      utf8 sevenSeventh = sourceAt(input, start, length, /* ordinal= */ 6, sources);
-      if (rootOrdinal == 0) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenSecond,
-            sevenThird,
-            sevenFourth,
-            sevenFifth,
-            sevenSixth,
-            sevenSeventh,
-            sevenFirst,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 1) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenFirst,
-            sevenThird,
-            sevenFourth,
-            sevenFifth,
-            sevenSixth,
-            sevenSeventh,
-            sevenSecond,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 2) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenFirst,
-            sevenSecond,
-            sevenFourth,
-            sevenFifth,
-            sevenSixth,
-            sevenSeventh,
-            sevenThird,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 3) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenFirst,
-            sevenSecond,
-            sevenThird,
-            sevenFifth,
-            sevenSixth,
-            sevenSeventh,
-            sevenFourth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 4) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenFirst,
-            sevenSecond,
-            sevenThird,
-            sevenFourth,
-            sevenSixth,
-            sevenSeventh,
-            sevenFifth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 5) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenFirst,
-            sevenSecond,
-            sevenThird,
-            sevenFourth,
-            sevenFifth,
-            sevenSeventh,
-            sevenSixth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 6) {
-        artifactLength = checkedLength(
-          compileMinimalWithSixConstantImports(
-            sevenFirst,
-            sevenSecond,
-            sevenThird,
-            sevenFourth,
-            sevenFifth,
-            sevenSixth,
-            sevenSeventh,
-            artifact
-          )
-        );
-      }
-
-      drop(sevenSeventh);
-      drop(sevenSixth);
-      drop(sevenFifth);
-      drop(sevenFourth);
-      drop(sevenThird);
-      drop(sevenSecond);
-      drop(sevenFirst);
-    }
-
-    if (sourceCount == 8) {
-      utf8 eightFirst = sourceAt(input, start, length, /* ordinal= */ 0, sources);
-      utf8 eightSecond = sourceAt(input, start, length, /* ordinal= */ 1, sources);
-      utf8 eightThird = sourceAt(input, start, length, /* ordinal= */ 2, sources);
-      utf8 eightFourth = sourceAt(input, start, length, /* ordinal= */ 3, sources);
-      utf8 eightFifth = sourceAt(input, start, length, /* ordinal= */ 4, sources);
-      utf8 eightSixth = sourceAt(input, start, length, /* ordinal= */ 5, sources);
-      utf8 eightSeventh = sourceAt(input, start, length, /* ordinal= */ 6, sources);
-      utf8 eightEighth = sourceAt(input, start, length, /* ordinal= */ 7, sources);
-      if (rootOrdinal == 0) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightSecond,
-            eightThird,
-            eightFourth,
-            eightFifth,
-            eightSixth,
-            eightSeventh,
-            eightEighth,
-            eightFirst,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 1) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightThird,
-            eightFourth,
-            eightFifth,
-            eightSixth,
-            eightSeventh,
-            eightEighth,
-            eightSecond,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 2) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightSecond,
-            eightFourth,
-            eightFifth,
-            eightSixth,
-            eightSeventh,
-            eightEighth,
-            eightThird,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 3) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightSecond,
-            eightThird,
-            eightFifth,
-            eightSixth,
-            eightSeventh,
-            eightEighth,
-            eightFourth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 4) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightSecond,
-            eightThird,
-            eightFourth,
-            eightSixth,
-            eightSeventh,
-            eightEighth,
-            eightFifth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 5) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightSecond,
-            eightThird,
-            eightFourth,
-            eightFifth,
-            eightSeventh,
-            eightEighth,
-            eightSixth,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 6) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightSecond,
-            eightThird,
-            eightFourth,
-            eightFifth,
-            eightSixth,
-            eightEighth,
-            eightSeventh,
-            artifact
-          )
-        );
-      }
-
-      if (rootOrdinal == 7) {
-        artifactLength = checkedLength(
-          compileMinimalWithSevenConstantImports(
-            eightFirst,
-            eightSecond,
-            eightThird,
-            eightFourth,
-            eightFifth,
-            eightSixth,
-            eightSeventh,
-            eightEighth,
-            artifact
-          )
-        );
-      }
-
-      drop(eightEighth);
-      drop(eightSeventh);
-      drop(eightSixth);
-      drop(eightFifth);
-      drop(eightFourth);
-      drop(eightThird);
-      drop(eightSecond);
-      drop(eightFirst);
-    }
-
-    assert(0 < artifactLength);
-    drop(sources);
-    return artifactLength;
+    assert(validCompilableSourcePlan(input, start, length));
+    long count = validatedSourceCount(input, start, length);
+    region arena = new region(/* bytes= */ RANGE_BYTES, /* allocations= */ 2);
+    words offsets = allocate(arena, count);
+    words sizes = allocate(arena, count);
+    sourceRanges(input, start, length, start, offsets, sizes);
+    long result = compile(input, rootOrdinal, offsets, sizes, artifact);
+    drop(sizes);
+    drop(offsets);
+    drop(arena);
+    return result;
   }
 }

@@ -2,11 +2,16 @@
 
 module wheeler.runtime.testing.runners.test_source_lowering;
 
+import wheeler.compiler.compiler_token_limits;
+import wheeler.compiler.module_linker;
 import wheeler.runtime.testing.runners.test_entry_projection;
 import wheeler.runtime.testing.runners.test_source_plan;
 
 classical class TestSourceLowering {
   private const long ENTRY_PREFIX_BYTES = 19;
+  /// A scalar initializer can grow the private entry after source admission.
+  public const long MAX_LOWERED_ENTRY_BYTES = MAX_TEST_SOURCE_BYTES + 280;
+  private const long SCAN_BYTES = MAX_LOWERED_ENTRY_BYTES + 3 * MAX_COMPILER_TOKENS * 8;
 
   // Work with negative values throughout. The smallest signed integer has
   // no positive counterpart, even though its decimal digits fit in 19 bytes.
@@ -133,6 +138,64 @@ classical class TestSourceLowering {
   ) {
     long prefixLength = entryPrefixLength(projection, caseKind, caseValue);
     return sourceLength + prefixLength - (projection.body - projection.start);
+  }
+
+  /// A full source can grow when the runner inserts main and a scalar local.
+  /// Keep the original plan for case identity. Only the private entry needs
+  /// to fit the compiler's source window after this rewrite.
+  public long fitSelectedEntry(borrow mut bytes entry) {
+    long length = bufferLength(entry);
+    if (length < MAX_TEST_SOURCE_BYTES + 1) {
+      return length;
+    }
+
+    assert(length < MAX_LOWERED_ENTRY_BYTES + 1);
+    region arena = new region(/* bytes= */ SCAN_BYTES, /* allocations= */ 4);
+    bytes copy = allocateBytes(arena, length);
+    long index = 0;
+    while (index < length) limit MAX_LOWERED_ENTRY_BYTES {
+      setByte(copy, index, entry[index]);
+      index += 1;
+    }
+
+    utf8 source = freezeUtf8(copy);
+    words kinds = allocate(arena, MAX_COMPILER_TOKENS);
+    words starts = allocate(arena, MAX_COMPILER_TOKENS);
+    words sizes = allocate(arena, MAX_COMPILER_TOKENS);
+    long count = scanSemanticTokens(source, kinds, starts, sizes);
+    assert(0 < count);
+
+    // Copy complete tokens in place. One space per gap keeps operators
+    // and names apart. Quoted spaces and comment markers stay in the token.
+    long cursor = 0;
+    long previous = 0;
+    long token = 0;
+    while (token < count) limit MAX_COMPILER_TOKENS {
+      long position = starts[token];
+      if (0 < token) {
+        if (previous < position) {
+          setByte(entry, cursor, 32);
+          cursor += 1;
+        }
+      }
+
+      previous = position + sizes[token];
+      while (position < previous) limit MAX_LOWERED_ENTRY_BYTES {
+        setByte(entry, cursor, entry[position]);
+        cursor += 1;
+        position += 1;
+      }
+
+      token += 1;
+    }
+
+    assert(cursor < MAX_TEST_SOURCE_BYTES + 1);
+    drop(sizes);
+    drop(starts);
+    drop(kinds);
+    drop(source);
+    drop(arena);
+    return cursor;
   }
 
   /// Use the projection and ranges from one call to materializeTestEntryProjection

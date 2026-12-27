@@ -29,14 +29,15 @@ Move source-to-entry lowering out of native test discovery and into one focused 
 
 `wheeler.runtime.testing.runners.test_source_lowering` owns:
 
-- exact selected-name comparison against lexer token ranges
-- balanced declaration-body extent
-- selected `test` and declaration-name replacement
+- replacement of the selected header using `TestEntryProjection.w` ranges
 - peer declaration blanking
 - exact lowered output length and cursor checks
 - validated source-byte copying
 
-It imports the canonical lexer, compiler token limits, keyword and punctuation vocabularies, token helpers, and validated source-plan projection. It does not parse descriptors, select shards, invoke the compiler, verify artifacts, or publish reports.
+Only the private entry can grow by up to 280 bytes. If it exceeds 32,768
+bytes, `fitSelectedEntry` copies complete semantic tokens in place. Each gap
+becomes one space. Quoted bytes stay inside their tokens. The compiler checks
+the resulting size against the original source limit.
 
 `test_source_tests` retains:
 
@@ -46,7 +47,10 @@ It imports the canonical lexer, compiler token limits, keyword and punctuation v
 - exact descriptor matching
 - case kind and value products
 
-`test_source_compilation` retains private plan construction, UTF-8 freezing, fixed graph dispatch, artifact recovery storage, and committed length.
+`test_source_compilation` checks the original source sizes before rewriting
+the root. It passes one to eight source windows to `compileSourceSet`. The
+compiler binds their headers and visits direct imports in dependency order.
+This replaces the dispatch table for each source count and root position.
 
 ## Deletion
 

@@ -66,6 +66,19 @@ classical class CompilerDriver {
     return new Compilation(result.length, result.codeStart);
   }
 
+  /// Compile one to eight modules in separate source windows. Paths order
+  /// the input rows. The root and its imports determine the function IDs.
+  public Compilation compileSourceSet(
+    borrow byteview input,
+    long root,
+    borrow mut words offsets,
+    borrow mut words sizes,
+    borrow mut bytes output
+  ) {
+    CoreCompilation result = compileSourceWindows(input, root, offsets, sizes, output);
+    return new Compilation(result.length, result.codeStart);
+  }
+
   /// Compiles one bounded bootstrap source into caller-owned artifact storage.
   public Compilation compileMinimal(borrow utf8 source, borrow mut bytes output) {
     CoreCompilation compiled = compileMinimalCore(source, output);

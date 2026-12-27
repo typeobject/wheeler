@@ -95,6 +95,70 @@ classical class ActiveSourceSlots {
     return generations[handle.slot] == handle.generation;
   }
 
+  // A temporary copy would spend a buffer identity for every lease.
+  // Check one non-ASCII scalar in place. Never read into the next source.
+  private long multibyteWidth(borrow byteview source, long start, long remaining) {
+    long first = source[start];
+    if (first < 194) {
+      return 0;
+    }
+
+    if (244 < first) {
+      return 0;
+    }
+
+    long width = 2;
+    if (223 < first) {
+      width = 3;
+    }
+
+    if (239 < first) {
+      width = 4;
+    }
+
+    if (remaining < width) {
+      return 0;
+    }
+
+    // Restrict the second byte at the four boundaries where a normal
+    // continuation could encode an overlong value, surrogate or value past U+10FFFF.
+    long low = 128;
+    long high = 191;
+    if (first == 224) {
+      low = 160;
+    }
+
+    if (first == 237) {
+      high = 159;
+    }
+
+    if (first == 240) {
+      low = 144;
+    }
+
+    if (first == 244) {
+      high = 143;
+    }
+
+    long offset = 1;
+    while (offset < width) limit 3 {
+      long next = source[start + offset];
+      if (next < low) {
+        return 0;
+      }
+
+      if (high < next) {
+        return 0;
+      }
+
+      low = 128;
+      high = 191;
+      offset += 1;
+    }
+
+    return width;
+  }
+
   private boolean sourceFits(borrow byteview source, long start, long length) {
     if (start < 0) {
       return false;
@@ -118,11 +182,16 @@ classical class ActiveSourceSlots {
 
     long cursor = 0;
     while (cursor < length) limit MAX_SOURCE_BYTES {
-      if (source[start + cursor] < ASCII_BYTE_LIMIT) {} else {
-        return false;
-      }
+      if (source[start + cursor] < ASCII_BYTE_LIMIT) {
+        cursor += 1;
+      } else {
+        long width = multibyteWidth(source, start + cursor, length - cursor);
+        if (width == 0) {
+          return false;
+        }
 
-      cursor += 1;
+        cursor += width;
+      }
     }
 
     return true;
@@ -185,7 +254,7 @@ classical class ActiveSourceSlots {
     return new ActiveSourceAcquireResult.Full(owner);
   }
 
-  /// Publishes one complete immutable ASCII byte range under a current slot lease.
+  /// Publishes one complete UTF-8 byte range under a current slot lease.
   public boolean publishActiveSource(
     ActiveSourceHandle handle,
     borrow byteview source,

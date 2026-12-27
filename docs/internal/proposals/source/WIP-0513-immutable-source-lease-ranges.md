@@ -26,7 +26,7 @@ a physical acceptance pass or reduce its source set to avoid the failure.
 ## Contract
 
 1. Publish a current lease from an exact immutable archive byte range. Keep the
-   existing nonempty ASCII profile and 32,768-byte bound. Validate the whole range,
+   source nonempty and at most 32,768 bytes. Validate the whole UTF-8 range,
    backing columns, selected lease, and previous length before changing storage.
 2. Copy directly into the slot. Remove the temporary archive buffer and UTF-8
    freeze from symbol intake, callable intake, and scheduling. Keep the separate
@@ -40,8 +40,9 @@ a physical acceptance pass or reduce its source set to avoid the failure.
 5. Keep eight slots, 512 module rows, and the VM lifetime-buffer limit unchanged.
    Derive bytes and allocation counts from their column and element widths.
 
-This does not admit non-ASCII source, retain dependency bodies across product
-boundaries, or establish native compilation of every physical compiler body.
+The test runner needs UTF-8 comments in physical sources. The publisher checks
+multibyte scalars in place. A partial scalar at the end of the lease cannot use
+bytes from the next source. The scanner still owns token admission.
 
 ## Allocation account
 
@@ -70,7 +71,7 @@ publication and rejection. Publication creates no owned storage.
 
 The schedule fixture publishes two and 512 owners with the same seven buffers.
 It checks every active output row and inactive tail. Duplicate and out-of-range
-owners, late invalid source ranges, non-ASCII source, invalid counts, and short
+owners, late invalid source ranges, malformed UTF-8, invalid counts, and short
 outputs preserve all caller buffers. The two-owner case retains full replay.
 The capacity case runs history-free. Both methods pass after removing unused
 binary-module inputs from the development fixture.

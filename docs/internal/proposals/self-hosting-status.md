@@ -30,6 +30,12 @@ The counted closure uses a separate graph profile. Its 512-module bound must not
 be described as an eight-source limit, and archive intake has its own 1,024-entry
 bound. A limit belongs to one boundary, not to Wheeler as a language.
 
+The [mixed-member case](WIP-0498-native-test-member-front-admission.md)
+now passes through discovery, typed compilation and execution. The complete
+artifact, observed state and coverage report match stage 0. The test rewinds
+and replays the native artifact. The runner checks each source limit before
+it blanks any peer or inserts the selected parameter.
+
 Native passing execution and report identities now bind actual classical
 transition counts rather than zero. [WIP-0500](WIP-0500-native-classical-step-identities.md)
 compares complete 255-case reports against independent stage-0 execution across
@@ -383,9 +389,7 @@ archive, graph, or lock identity.
 into source aggregate products rather than silently omitting them. Payload-free
 cases follow stage 0's lexical enum order. Ordinary variants keep declaration
 order. Complete row, capacity, malformed-input, rewind, and replay checks cover
-this boundary. The mixed-member runner still needs complete source-to-final
-composition. Enum row admission does not make that runner or the compiler
-self-hosted.
+this boundary. The runner uses the typed compiler to compose those declarations.
 
 [WIP-0048](WIP-0048-canonical-native-product-linker.md#classical-proof-products)
 retains generated-inverse and static-step certificates through counted intake and
@@ -414,7 +418,7 @@ Complete detached scalar packets retain both names and module qualifiers beside
 the reduced body columns. The archive boundary rejects malformed unused rows too.
 Literal, local-constant, and qualified imported step bounds produce complete
 stage-0-identical artifacts. Full-width excessive bounds reject without publishing.
-The intact mixed-member runner join remains open.
+The mixed-member runner exercises the typed entry and its proof together.
 
 The scoped-product join at `8931f2eb3` passed 274 focused examples, 25 source checks,
 the archive, and both selected physical closure methods. That archive bound 464
@@ -454,7 +458,7 @@ earlier stores. Raw terminal frame/code checks retain real emission replay.
 The access profile rejects ambiguous global/local references and overlapping
 scalar/global names. It does not implement complete scope admission. Nested
 global accesses, conditions, complete helper-result-store integration,
-source-independent instruction linking, and the original mixed-member runner remain open. Replacing
+and source-independent instruction linking remain open in that profile. Replacing
 the synthetic library entry in an execution fixture is not native entry lowering.
 
 The root-location archive and selected physical checks pass with 476 modules,
@@ -537,8 +541,8 @@ unchanged entry execution, rewind, and replay agree below the command step bound
 Commit `fd496b110` passes all 52 hosted bootstrap jobs, including output
 comparison. README, site, and CodeQL also pass. That follow-up preserves the
 original final-entry call mutation as a Java-accepted verifier control and adds
-an actual out-of-range target rejection. The intact mixed-member runner still
-needs nominal instruction composition and replacement of its minimal dispatcher.
+an actual out-of-range target rejection. The mixed-member runner still used
+the minimal dispatcher at that commit.
 
 [WIP-0517](source/fronts/WIP-0517-counted-callable-front-staging.md) extracts
 source-local callable staging from the counted closure index. Shared member,

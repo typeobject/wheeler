@@ -12,6 +12,7 @@ import wheeler.compiler.closure.plan;
 import wheeler.compiler.compiler_core;
 import wheeler.compiler.constant_product_schema;
 import wheeler.core.encoding.binary;
+import wheeler.crypto.sha256;
 
 classical class CompilerExecution {
   private const long MAX_SOURCE_BYTES = 32768;
@@ -19,6 +20,8 @@ classical class CompilerExecution {
   private const long MAX_IMPORTS = 3072;
   private const long PLAN_BYTES = (7 * MAX_MODULES + 2 * MAX_IMPORTS + 2 * INPUT_NAME_ROWS) * 8
     + 64;
+  private const long SOURCE_WINDOWS = 8;
+  private const long WINDOW_BYTES = PLAN_BYTES + 4 + SOURCE_WINDOWS * (MAX_SOURCE_BYTES + 64);
   private const long SYMBOL_BYTES = (7 * MAX_MODULES + MAX_IMPORTS + 8 * MAX_CONSTANT_PRODUCTS) * 8;
 
   private CoreCompilation compileSourceRange(
@@ -166,6 +169,139 @@ classical class CompilerExecution {
     drop(firstSymbols);
     drop(arena);
     return result;
+  }
+
+  private long hex(long digit) {
+    if (digit < 10) {
+      return 48 + digit;
+    }
+
+    return 87 + digit;
+  }
+
+  // The declaration passes address names and digests in one loan. Keep
+  // each source in its own window and put its identity beside the others.
+  // The first four zero bytes select source order for this private frame.
+  private void stageWindows(
+    borrow byteview input,
+    borrow mut words offsets,
+    borrow mut words sizes,
+    borrow mut bytes archive,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words identities,
+    borrow mut bytes digest
+  ) {
+    region hash = new region(/* bytes= */ 1088, /* allocations= */ 3);
+    long cursor = 4 + bufferLength(offsets) * 64;
+    long row = 0;
+    while (row < bufferLength(offsets)) limit SOURCE_WINDOWS {
+      long first = offsets[row];
+      long size = sizes[row];
+      assert(-1 < first);
+      assert(first < bufferLength(input) - size + 1);
+      set(starts, row, cursor);
+      set(lengths, row, size);
+      long index = 0;
+      while (index < size) limit MAX_SOURCE_BYTES {
+        setByte(archive, cursor + index, input[first + index]);
+        index += 1;
+      }
+
+      hashSha256Range(input, first, size, digest, hash);
+      long identity = 4 + row * 64;
+      set(identities, row, identity);
+      long byteIndex = 0;
+      while (byteIndex < 32) limit 32 {
+        long value = digest[byteIndex];
+        setByte(archive, identity + 2 * byteIndex, hex(value / 16));
+        setByte(archive, identity + 2 * byteIndex + 1, hex(value % 16));
+        byteIndex += 1;
+      }
+
+      cursor += size;
+      row += 1;
+    }
+
+    assert(cursor == bufferLength(archive));
+    hashSha256(archive, digest, hash);
+    drop(hash);
+  }
+
+  /// Compile a closed set of physical source windows. Derive the graph
+  /// from the source headers before giving any body access to an import.
+  public CoreCompilation compileSourceWindows(
+    borrow byteview input,
+    long root,
+    borrow mut words offsets,
+    borrow mut words sizes,
+    borrow mut bytes output
+  ) {
+    long count = bufferLength(offsets);
+    assert(0 < count);
+    assert(count < SOURCE_WINDOWS + 1);
+    assert(count == bufferLength(sizes));
+    long size = 4 + 64 * count;
+    long row = 0;
+    while (row < count) limit SOURCE_WINDOWS {
+      assert(0 < sizes[row]);
+      assert(sizes[row] < MAX_SOURCE_BYTES + 1);
+      size += sizes[row];
+      row += 1;
+    }
+
+    region arena = new region(/* bytes= */ WINDOW_BYTES, /* allocations= */ 10);
+    bytes archive = allocateBytes(arena, size);
+    bytes digest = allocateBytes(arena, /* length= */ 32);
+    words identities = allocate(arena, MAX_MODULES);
+    words starts = allocate(arena, MAX_MODULES);
+    words lengths = allocate(arena, MAX_MODULES);
+    words targets = allocate(arena, MAX_IMPORTS);
+    words first = allocate(arena, MAX_MODULES);
+    words counts = allocate(arena, MAX_MODULES);
+    words ranks = allocate(arena, MAX_IMPORTS);
+    words order = allocate(arena, MAX_MODULES);
+    stageWindows(input, offsets, sizes, archive, starts, lengths, identities, digest);
+
+    CountedClosurePlan plan = planSourceWindows(
+      archive,
+      count,
+      root,
+      starts,
+      lengths,
+      targets,
+      first,
+      counts,
+      ranks,
+      order
+    );
+    CoreCompilation compiled = compileModules(
+      archive,
+      digest,
+      count,
+      plan,
+      identities,
+      targets,
+      first,
+      counts,
+      ranks,
+      order,
+      starts,
+      lengths,
+      output
+    );
+    drop(order);
+    drop(ranks);
+    drop(counts);
+    drop(first);
+    drop(targets);
+    drop(lengths);
+    drop(starts);
+    drop(identities);
+    drop(digest);
+    drop(archive);
+    drop(arena);
+    return compiled;
   }
 
   private CoreCompilation compileArchive(borrow byteview input, borrow mut bytes output) {

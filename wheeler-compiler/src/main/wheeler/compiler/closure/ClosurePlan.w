@@ -4,14 +4,19 @@ module wheeler.compiler.closure.plan;
 
 import wheeler.compiler.closure.manifest_assertions;
 import wheeler.compiler.closure.module_manifest;
+import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.graphs.executable_owner_kinds;
 import wheeler.compiler.module_headers;
+import wheeler.compiler.module_linker;
 
 classical class ClosurePlans {
   private const long MAX_LOCAL_MODULES = 512;
   private const long MAX_IMPORTS = 3072;
   private const long MAX_ARCHIVE_ENTRIES = 1024;
+  private const long HEADER_BYTES = (
+    2 * MAX_LOCAL_MODULES + 3 * MAX_IMPORTS + 2 + 3 * MAX_COMPILER_TOKENS
+  ) * 8;
   private const long MAX_SOURCE_BYTES = 32768;
   private const long CLASSIFICATION_ARENA_BYTES = MAX_LOCAL_MODULES * 8
     + EXECUTABLE_KIND_ARENA_BYTES;
@@ -23,6 +28,163 @@ classical class ClosurePlans {
     long importCount,
     long rootModule
   ) {}
+
+  // Source plans have no manifest. Keep each import in header order until
+  // the last module has a name. An earlier file can import a later one.
+  private long stageHeader(
+    borrow byteview archive,
+    long start,
+    long length,
+    long owner,
+    long first,
+    borrow mut words names,
+    borrow mut words sizes,
+    borrow mut words edgeOwners,
+    borrow mut words edgeStarts,
+    borrow mut words edgeLengths,
+    borrow mut words kinds,
+    borrow mut words positions,
+    borrow mut words widths,
+    borrow mut words module
+  ) {
+    region arena = new region(/* bytes= */ MAX_SOURCE_BYTES, /* allocations= */ 1);
+    bytes copy = allocateBytes(arena, length);
+    copyArchiveSource(archive, start, copy);
+    utf8 source = freezeUtf8(copy);
+    long count = scanSemanticTokens(source, kinds, positions, widths);
+    assert(0 < count);
+    long body = moduleBodyStart(source, kinds, positions, widths, module, count);
+    assert(0 < body);
+    set(names, owner, start + module[0]);
+    set(sizes, owner, module[1]);
+
+    long cursor = qualifiedNameEnd(source, kinds, positions, widths, 1, body) + 1;
+    assert(0 < cursor);
+    long edge = first;
+    while (cursor < body) limit MAX_MODULE_IMPORTS {
+      long end = qualifiedNameEnd(source, kinds, positions, widths, cursor + 1, body);
+      assert(cursor + 1 < end);
+      assert(edge < MAX_IMPORTS);
+      set(edgeOwners, edge, owner);
+      set(edgeStarts, edge, start + positions[cursor + 1]);
+      set(edgeLengths, edge, qualifiedNameLength(positions, widths, cursor + 1, end));
+      cursor = end + 1;
+      edge += 1;
+    }
+
+    drop(source);
+    drop(arena);
+    return edge;
+  }
+
+  // Source paths and module names need not sort alike. Reject duplicate
+  // names even when no import happens to use the ambiguous spelling.
+  private long lookupModule(
+    borrow byteview archive,
+    borrow mut words names,
+    borrow mut words sizes,
+    long count,
+    long start,
+    long length
+  ) {
+    long row = 0;
+    while (row < count) limit MAX_LOCAL_MODULES {
+      if (
+        compareSourceStringRanges(archive, names[row], sizes[row], archive, start, length) == 0
+      ) {
+        return row;
+      }
+
+      row += 1;
+    }
+
+    return -1;
+  }
+
+  /// Derive the same import ranks and postorder for a closed set of
+  /// module ranges as for a package graph. All columns are private scratch.
+  public CountedClosurePlan planSourceWindows(
+    borrow byteview archive,
+    long count,
+    long root,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words targets,
+    borrow mut words firstImports,
+    borrow mut words directCounts,
+    borrow mut words ranks,
+    borrow mut words order
+  ) {
+    assert(0 < count);
+    assert(count < MAX_LOCAL_MODULES + 1);
+    assert(-1 < root);
+    assert(root < count);
+    region arena = new region(/* bytes= */ HEADER_BYTES, /* allocations= */ 9);
+    words names = allocate(arena, MAX_LOCAL_MODULES);
+    words sizes = allocate(arena, MAX_LOCAL_MODULES);
+    words owners = allocate(arena, MAX_IMPORTS);
+    words positions = allocate(arena, MAX_IMPORTS);
+    words widths = allocate(arena, MAX_IMPORTS);
+    words kinds = allocate(arena, MAX_COMPILER_TOKENS);
+    words tokens = allocate(arena, MAX_COMPILER_TOKENS);
+    words tokenWidths = allocate(arena, MAX_COMPILER_TOKENS);
+    words module = allocate(arena, 2);
+
+    long owner = 0;
+    long edges = 0;
+    while (owner < count) limit MAX_LOCAL_MODULES {
+      set(firstImports, owner, edges);
+      edges = stageHeader(
+        archive,
+        starts[owner],
+        lengths[owner],
+        owner,
+        edges,
+        names,
+        sizes,
+        owners,
+        positions,
+        widths,
+        kinds,
+        tokens,
+        tokenWidths,
+        module
+      );
+      assert(lookupModule(archive, names, sizes, owner, names[owner], sizes[owner]) == -1);
+      set(directCounts, owner, edges - firstImports[owner]);
+      owner += 1;
+    }
+
+    long edge = 0;
+    while (edge < edges) limit MAX_IMPORTS {
+      long target = lookupModule(
+        archive,
+        names,
+        sizes,
+        count,
+        positions[edge],
+        widths[edge]
+      );
+      assert(-1 < target);
+      set(targets, edge, target);
+      set(ranks, edge, edge - firstImports[owners[edge]]);
+      edge += 1;
+    }
+
+    BootstrapModuleManifestPlan graph = new BootstrapModuleManifestPlan(count, 0, edges, root);
+    orderBootstrapModules(graph, owners, targets, order);
+    drop(module);
+    drop(tokenWidths);
+    drop(tokens);
+    drop(kinds);
+    drop(widths);
+    drop(positions);
+    drop(owners);
+    drop(sizes);
+    drop(names);
+    drop(arena);
+    return new CountedClosurePlan(count, 0, edges, root);
+  }
 
   // The manifest parser already checked the root and every dependency.
   // Preserve its postorder. A second topological sort can change function IDs.
@@ -155,13 +317,13 @@ classical class ClosurePlans {
     long cursor = qualifiedNameEnd(source, kinds, starts, lengths, 1, body) + 1;
     requireMetadata(0 < cursor);
     long edge = first;
-    while (cursor < body) limit 64 {
+    while (cursor < body) limit MAX_MODULE_IMPORTS {
       requireMetadata(edge < count);
       requireMetadata(edgeOwners[edge] == owner);
       long end = qualifiedNameEnd(source, kinds, starts, lengths, cursor + 1, body);
       requireMetadata(cursor + 1 < end);
       long start = starts[cursor + 1];
-      long length = starts[end - 1] + lengths[end - 1] - start;
+      long length = qualifiedNameLength(starts, lengths, cursor + 1, end);
       requireMetadata(
         sameModuleName(manifest, edgeStarts[edge], edgeLengths[edge], source, start, length)
       );

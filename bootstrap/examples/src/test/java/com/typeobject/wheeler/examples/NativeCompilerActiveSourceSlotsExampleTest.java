@@ -45,6 +45,41 @@ final class NativeCompilerActiveSourceSlotsExampleTest {
     assertArrayEquals(new byte[1], rejected.hostOutput());
   }
 
+  @Test
+  void validatesTheWholeUtf8WindowBeforePublication() throws Exception {
+    Program program = capacityProgram();
+    byte[] comment = "// café 𝄞".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    var accepted = VirtualMachine.withBinaryInput(program, comment, 1);
+    accepted.run();
+    assertArrayEquals(new byte[] {1}, accepted.hostOutput());
+
+    // A prefix of the last scalar cannot borrow its trailing byte from
+    // the next window or from a previous source in this slot.
+    byte[] partial = java.util.Arrays.copyOf(comment, comment.length - 1);
+    var rejected = VirtualMachine.withBinaryInput(program, partial, 1);
+    rejected.run();
+    assertArrayEquals(new byte[1], rejected.hostOutput());
+  }
+
+  @Test
+  void checksScalarBoundariesBeforeCopyingTheRange() throws Exception {
+    Program program = capacityProgram();
+    var hex = java.util.HexFormat.of();
+    for (String bytes : java.util.List.of("c280", "dfbf", "e0a080", "ed9fbf", "ee8080",
+        "efbfbf", "f0908080", "f48fbfbf")) {
+      var machine = VirtualMachine.withBinaryInput(program, hex.parseHex(bytes), 1);
+      machine.run();
+      assertArrayEquals(new byte[] {1}, machine.hostOutput(), bytes);
+    }
+
+    for (String bytes : java.util.List.of("c1bf", "e09fbf", "eda080", "f08fbfbf", "f4908080",
+        "f5808080", "c27f", "e0a0c0", "f090807f", "c28080")) {
+      var machine = VirtualMachine.withBinaryInput(program, hex.parseHex(bytes), 1);
+      machine.run();
+      assertArrayEquals(new byte[1], machine.hostOutput(), bytes);
+    }
+  }
+
   private static Program capacityProgram() throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.put(

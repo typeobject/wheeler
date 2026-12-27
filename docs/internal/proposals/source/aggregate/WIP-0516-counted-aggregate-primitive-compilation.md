@@ -14,9 +14,10 @@
 ## Remaining legacy boundary
 
 WIP-0514 compiles declared entries through counted scalar and callable products.
-The intact WIP-0498 runner still fails at `compiler_core::requireMinimalProgram`,
-instruction 181, local 178, after commit `c540db0f1`. Its test-source dispatcher
-still selects `compileMinimal` and the two-to-eight-source variants.
+The WIP-0498 runner used to fail at `compiler_core::requireMinimalProgram`.
+`compileSourceSet` now sends each test module to the typed package compiler.
+The selected case matches stage 0 through final verification and replay.
+The standalone primitive adapter below has a separate contract.
 
 The previous aggregate adapter obtained its primitive artifact through
 `compileExactProductSource`, which called `compileMinimalCore`. The development
