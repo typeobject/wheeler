@@ -204,6 +204,11 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   consumes its comparison before the return. Tests cover signed operands in
   both argument positions, unknown declaration kinds, a missing negation and
   the 256-local limit in each source width parser.
+- [x] `BorrowedIntrinsicSyntax.w` gives the width and operand passes the same
+  storage position and argument count. `LocalResolution.w` rejects slot 256
+  before it can carry into another operand. Final scalar calls require a
+  closing parenthesis after zero through seven names. Tests check all eight
+  arities, missing delimiters, slot 255 and the first slot outside the frame.
 - [x] The scalar statement widths, instruction writers and type writers fit
   256 locals per function. The writers check the opcode form, index signs and
   output space before writing the header. Tests cover a full output window,

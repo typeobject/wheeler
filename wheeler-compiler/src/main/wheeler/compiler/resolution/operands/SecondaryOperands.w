@@ -1,4 +1,4 @@
-//! Resolves optional second operands against typed prior declarations.
+//! Bind the second operand after selecting the typed statement.
 
 module wheeler.compiler.secondary_operands;
 
@@ -6,23 +6,22 @@ import wheeler.compiler.assertion_resolution;
 import wheeler.compiler.assignment_call_kinds;
 import wheeler.compiler.assignment_call_resolution;
 import wheeler.compiler.boolean_tokens;
-import wheeler.compiler.borrowed_intrinsic_kinds;
+import wheeler.compiler.borrowed_intrinsic_resolution;
+import wheeler.compiler.borrowed_intrinsic_syntax;
 import wheeler.compiler.call_argument_sources;
 import wheeler.compiler.call_forms;
 import wheeler.compiler.class_constants;
 import wheeler.compiler.conditionals;
+import wheeler.compiler.early_return_kinds;
 import wheeler.compiler.early_return_operands;
 import wheeler.compiler.early_utf8_call_forms;
 import wheeler.compiler.early_utf8_call_resolution;
-import wheeler.compiler.four_argument_calls;
 import wheeler.compiler.literal_comparison_operations;
-import wheeler.compiler.local_opcodes;
 import wheeler.compiler.local_resolution;
 import wheeler.compiler.loop_forms;
 import wheeler.compiler.named_literal_comparison_kinds;
 import wheeler.compiler.named_return_arithmetic_kinds;
 import wheeler.compiler.operand_resolution_opcode;
-import wheeler.compiler.operands;
 import wheeler.compiler.owned_storage_forms;
 import wheeler.compiler.owned_storage_operands;
 import wheeler.compiler.owned_utf8_copy_loops;
@@ -48,65 +47,282 @@ import wheeler.compiler.wide_return_resolution;
 classical class SecondaryOperands {
   private const long LOOP_SOURCE_FORM_COUNT = 2;
 
-  /// Resolves the optional second scalar operand for one statement.
-  public long sequenceStatementSecondaryOperand(
+  // The source form determines the token position. The resolved opcode
+  // tells us whether the name denotes a local or a class constant.
+  private long secondArgument(
     borrow utf8 source,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
-    long statementStart,
-    borrow mut words previousStarts,
-    long previousCount
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    borrow mut words prior,
+    long count,
+    long kind,
+    long opcode
   ) {
-    long opcode = operandResolutionOpcode(
+    long token = twoArgumentSecondToken(source, starts, head);
+    boolean signed = twoArgumentBooleanCall(opcode) == false;
+    if (twoArgumentCallSecondNamed(opcode)) {
+      return resolvePriorDeclaration(source, starts, lengths, prior, count, token, signed);
+    }
+
+    if (twoArgumentCallSecondNamed(kind)) {
+      ConstantResolution constant = resolveClassConstant(
+        source,
+        starts,
+        lengths,
+        token,
+        signed
+      );
+      if (constant.valid) {
+        return constant.value;
+      }
+
+      return -1;
+    }
+
+    if (signed) {
+      return parsedSignedNumber(source, starts, lengths, token);
+    }
+
+    if (sourceTokenCode(source, starts, lengths, token) == TOKEN_TRUE) {
+      return 1;
+    }
+
+    return 0;
+  }
+
+  private long signedOperand(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long token
+  ) {
+    if (loopOperandNamed(source, starts, token)) {
+      ConstantResolution constant = resolveClassConstant(source, starts, lengths, token, true);
+      if (constant.valid) {
+        return constant.value;
+      }
+
+      return -1;
+    }
+
+    return parsedSignedNumber(source, starts, lengths, token);
+  }
+
+  // The guard owns the primary operand. Its result follows the entire
+  // comparison, including the sign of a negative literal.
+  private long guardResult(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    borrow mut words prior,
+    long count,
+    long kind,
+    long opcode
+  ) {
+    if (kind == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED) {
+      return resolvePriorDeclaration(source, starts, lengths, prior, count, head + 11, true);
+    }
+
+    boolean addition = resolvedEarlyAdditionReturn(opcode);
+    boolean local = resolvedEarlyLocalReturn(opcode);
+    if (addition) {
+      local = true;
+    }
+
+    if (local) {
+      long token = earlyComparisonReturnToken(source, starts, head, opcode);
+      boolean signed = resolvedEarlySignedReturn(opcode);
+      if (addition) {
+        signed = true;
+      }
+
+      return resolvePriorDeclaration(source, starts, lengths, prior, count, token, signed);
+    }
+
+    EarlyReturnOperand result = resolveEarlyReturnSecondaryOperand(
       source,
-      tokenStarts,
-      tokenLengths,
-      statementStart,
-      previousStarts,
-      previousCount
+      starts,
+      lengths,
+      head,
+      opcode
     );
-    long sourceOpcode = statementOpcode(source, tokenStarts, tokenLengths, statementStart);
-    if (sourceOpcode == STATEMENT_ASSERT_SIGNED_LT) {
+    if (result.valid) {
+      return result.value;
+    }
+
+    return -1;
+  }
+
+  private long controlOperand(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    borrow mut words prior,
+    long count,
+    long kind,
+    long opcode
+  ) {
+    if (kind == STATEMENT_ASSERT_SIGNED_LT) {
       ResolvedAssertion assertion = resolveAssertion(
         source,
-        tokenStarts,
-        tokenLengths,
-        statementStart,
-        previousStarts,
-        previousCount,
-        sourceOpcode
+        starts,
+        lengths,
+        head,
+        prior,
+        count,
+        kind
       );
       assert(assertion.valid);
       return assertion.secondaryOperand;
     }
 
-    if (localLiteralAssignmentConditional(sourceOpcode)) {
-      long literalToken = localLiteralAssignmentComparisonToken(statementStart, sourceOpcode);
-      long assignmentLiteralWordCode = sourceTokenCode(
-        source,
-        tokenStarts,
-        tokenLengths,
-        literalToken
-      );
-      if (assignmentLiteralWordCode == TOKEN_TRUE) {
+    if (localLiteralAssignmentConditional(kind)) {
+      long literal = localLiteralAssignmentComparisonToken(head, kind);
+      long word = sourceTokenCode(source, starts, lengths, literal);
+      if (word == TOKEN_TRUE) {
         return 1;
       }
 
-      if (assignmentLiteralWordCode == TOKEN_FALSE) {
+      if (word == TOKEN_FALSE) {
         return 0;
       }
 
-      return parsedSignedNumber(source, tokenStarts, tokenLengths, literalToken);
+      return parsedSignedNumber(source, starts, lengths, literal);
     }
 
+    if (earlyReturnStatement(kind)) {
+      return guardResult(source, starts, lengths, head, prior, count, kind, opcode);
+    }
+
+    if (ownedUtf8CopyLoop(opcode)) {
+      return resolveOwnedUtf8CopySecondaryOperand(source, starts, lengths, head, prior, count);
+    }
+
+    if (resolvedLocalWhile(opcode)) {
+      long limitToken = whileLimitToken(source, starts, head);
+      long pair = localWhileLimitPair(resolvedLocalWhileForm(opcode));
+      if (pair % LOOP_SOURCE_FORM_COUNT == 1) {
+        return resolvePriorDeclaration(
+          source,
+          starts,
+          lengths,
+          prior,
+          count,
+          limitToken,
+          true
+        );
+      }
+
+      return signedOperand(source, starts, lengths, limitToken);
+    }
+
+    if (namedLiteralComparisonConditional(opcode)) {
+      long comparison = head + 5;
+      if (literalComparisonConditionalLessThan(opcode)) {
+        comparison -= 1;
+      }
+
+      return signedOperand(source, starts, lengths, comparison);
+    }
+
+    if (opcode == STATEMENT_ASSERT_LITERAL_EQ) {
+      long right = head + 5;
+      if (utf8Scalar(source, starts[head + 2]) == PUNCTUATION_MINUS) {
+        right += 1;
+      }
+
+      return parsedSignedNumber(source, starts, lengths, right);
+    }
+
+    return 0;
+  }
+
+  private long scalarOperand(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    borrow mut words prior,
+    long count,
+    long kind,
+    long opcode
+  ) {
+    if (returnLocalBinaryStatement(kind)) {
+      return resolvePriorDeclaration(source, starts, lengths, prior, count, head + 1, true);
+    }
+
+    ReturnExpressionResolution expression = resolveReturnExpression(
+      source,
+      starts,
+      lengths,
+      head,
+      prior,
+      count,
+      kind
+    );
+    if (expression.applies) {
+      if (expression.primaryOperand == false) {
+        if (expression.valid) {
+          return expression.rightOperand;
+        }
+
+        return -1;
+      }
+
+      if (returnLocalPairStatement(kind)) {
+        return resolvePriorDeclaration(source, starts, lengths, prior, count, head + 1, true);
+      }
+    }
+
+    if (wideLocalCallStatement(opcode)) {
+      return resolvePriorScalarDeclaration(
+        source,
+        starts,
+        lengths,
+        prior,
+        count,
+        threeArgumentSecondToken(head)
+      );
+    }
+
+    if (twoArgumentCallStatement(opcode)) {
+      return secondArgument(source, starts, lengths, head, prior, count, kind, opcode);
+    }
+
+    return controlOperand(source, starts, lengths, head, prior, count, kind, opcode);
+  }
+
+  /// Packed calls split arguments across both operands. Handle these
+  /// before looking for a single scalar in the second position.
+  public long sequenceStatementSecondaryOperand(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long head,
+    borrow mut words prior,
+    long count
+  ) {
+    long kind = statementOpcode(source, starts, lengths, head);
+    if (borrowedIntrinsicSourceStatement(kind)) {
+      return intrinsicSecondaryOperand(source, starts, lengths, prior, count, head, kind);
+    }
+
+    if (ownedStorageStatement(kind)) {
+      return ownedStorageSecondaryOperand(source, starts, lengths, prior, count, head, kind);
+    }
+
+    long opcode = operandResolutionOpcode(source, starts, lengths, head, prior, count);
     if (assignmentCallStatement(opcode)) {
       return resolveAssignmentCallLastSources(
         source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart,
+        starts,
+        lengths,
+        prior,
+        count,
+        head,
         opcode
       );
     }
@@ -114,449 +330,44 @@ classical class SecondaryOperands {
     if (wideReturnCall(opcode)) {
       return resolveWideReturnLastSources(
         source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart,
+        starts,
+        lengths,
+        prior,
+        count,
+        head,
         opcode
       );
     }
 
     if (packedWideLocalCall(opcode)) {
-      return resolveWideLocalLastSources(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart,
-        opcode
-      );
+      return resolveWideLocalLastSources(source, starts, lengths, prior, count, head, opcode);
     }
 
     if (3 < voidCallArity(opcode)) {
-      return resolveVoidCallLastSources(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart,
-        opcode
-      );
+      return resolveVoidCallLastSources(source, starts, lengths, prior, count, head, opcode);
     }
 
     if (earlyUtf8Call(opcode)) {
-      return resolveEarlyUtf8CallOperand(
-        source,
-        tokenStarts,
-        tokenLengths,
-        statementStart,
-        previousStarts,
-        previousCount
-      );
+      return resolveEarlyUtf8CallOperand(source, starts, lengths, head, prior, count);
     }
 
-    boolean wideVoidCall = sourceOpcode == STATEMENT_CALL_VOID_TWO_NAMED;
-    if (sourceOpcode == STATEMENT_CALL_VOID_THREE_NAMED) {
-      wideVoidCall = true;
+    boolean second = kind == STATEMENT_CALL_VOID_TWO_NAMED;
+    if (kind == STATEMENT_CALL_VOID_THREE_NAMED) {
+      second = true;
     }
 
-    if (wideVoidCall) {
-      return resolvePriorScalarDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 4
-      );
+    if (second) {
+      return resolvePriorScalarDeclaration(source, starts, lengths, prior, count, head + 4);
     }
 
-    if (sourceOpcode == STATEMENT_CALL_VOID_ZERO_NAMED) {
+    if (kind == STATEMENT_CALL_VOID_ZERO_NAMED) {
       return 0;
     }
 
-    if (sourceOpcode == STATEMENT_CALL_VOID_ONE_NAMED) {
+    if (kind == STATEMENT_CALL_VOID_ONE_NAMED) {
       return 0;
     }
 
-    if (ownedStorageStatement(sourceOpcode)) {
-      return ownedStorageSecondaryOperand(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart,
-        sourceOpcode
-      );
-    }
-
-    boolean borrowedWrite = sourceOpcode == STATEMENT_SET_WORD_NAMED;
-    if (sourceOpcode == STATEMENT_SET_BYTE_NAMED) {
-      borrowedWrite = true;
-    }
-
-    if (sourceOpcode == STATEMENT_MAP_PUT_NAMED) {
-      borrowedWrite = true;
-    }
-
-    if (borrowedWrite) {
-      long writeIndex = resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 4,
-        true
-      );
-      long writeValue = resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 6,
-        true
-      );
-      if (-1 < writeIndex) {
-        if (-1 < writeValue) {
-          return writeIndex * INTRINSIC_LOCAL_SOURCE_COUNT + writeValue;
-        }
-      }
-
-      return -1;
-    }
-
-    if (sourceOpcode == STATEMENT_RETURN_BUFFER_GET_NAMED) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 3,
-        true
-      );
-    }
-
-    boolean directIndexedIntrinsic = sourceOpcode == STATEMENT_RETURN_UTF8_SCALAR_NAMED;
-    if (sourceOpcode == STATEMENT_RETURN_UTF8_WIDTH_NAMED) {
-      directIndexedIntrinsic = true;
-    }
-
-    if (sourceOpcode == STATEMENT_RETURN_MAP_GET_NAMED) {
-      directIndexedIntrinsic = true;
-    }
-
-    if (sourceOpcode == STATEMENT_RETURN_MAP_HAS_NAMED) {
-      directIndexedIntrinsic = true;
-    }
-
-    if (directIndexedIntrinsic) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 5,
-        true
-      );
-    }
-
-    if (sourceOpcode == STATEMENT_LOCAL_BUFFER_GET_NAMED) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 5,
-        true
-      );
-    }
-
-    boolean indexedIntrinsic = sourceOpcode == STATEMENT_LOCAL_UTF8_WIDTH_NAMED;
-    if (sourceOpcode == STATEMENT_LOCAL_MAP_GET_NAMED) {
-      indexedIntrinsic = true;
-    }
-
-    if (sourceOpcode == STATEMENT_LOCAL_MAP_HAS_NAMED) {
-      indexedIntrinsic = true;
-    }
-
-    if (indexedIntrinsic) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 7,
-        true
-      );
-    }
-
-    if (sourceOpcode == STATEMENT_LOCAL_UTF8_SCALAR_NAMED) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 7,
-        true
-      );
-    }
-
-    if (sourceOpcode == STATEMENT_IF_HELPER_CALL_RETURN_HELPER_CALL_NAMED) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 11,
-        true
-      );
-    }
-
-    if (resolvedEarlyAdditionReturn(opcode)) {
-      long additionToken = earlyComparisonReturnToken(
-        source,
-        tokenStarts,
-        statementStart,
-        opcode
-      );
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        additionToken,
-        true
-      );
-    }
-
-    if (resolvedEarlyLocalReturn(opcode)) {
-      long returnToken = earlyComparisonReturnToken(source, tokenStarts, statementStart, opcode);
-      boolean signedResult = resolvedEarlySignedReturn(opcode);
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        returnToken,
-        signedResult
-      );
-    }
-
-    EarlyReturnOperand earlyReturn = resolveEarlyReturnSecondaryOperand(
-      source,
-      tokenStarts,
-      tokenLengths,
-      statementStart,
-      opcode
-    );
-    if (earlyReturn.applies) {
-      return earlyReturn.value;
-    }
-
-    if (ownedUtf8CopyLoop(opcode)) {
-      return resolveOwnedUtf8CopySecondaryOperand(
-        source,
-        tokenStarts,
-        tokenLengths,
-        statementStart,
-        previousStarts,
-        previousCount
-      );
-    }
-
-    if (resolvedLocalWhile(opcode)) {
-      long loopLimit = whileLimitToken(source, tokenStarts, statementStart);
-      if (
-        localWhileLimitPair(resolvedLocalWhileForm(opcode)) % LOOP_SOURCE_FORM_COUNT == 1
-      ) {
-        return resolvePriorDeclaration(
-          source,
-          tokenStarts,
-          tokenLengths,
-          previousStarts,
-          previousCount,
-          loopLimit,
-          true
-        );
-      }
-
-      if (loopOperandNamed(source, tokenStarts, loopLimit)) {
-        ConstantResolution limitConstant = resolveClassConstant(
-          source,
-          tokenStarts,
-          tokenLengths,
-          loopLimit,
-          true
-        );
-        if (limitConstant.valid) {
-          return limitConstant.value;
-        }
-
-        return -1;
-      }
-
-      return parsedSignedNumber(source, tokenStarts, tokenLengths, loopLimit);
-    }
-
-    if (returnLocalBinaryStatement(sourceOpcode)) {
-      return resolvePriorDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        statementStart + 1,
-        true
-      );
-    }
-
-    ReturnExpressionResolution returnExpression = resolveReturnExpression(
-      source,
-      tokenStarts,
-      tokenLengths,
-      statementStart,
-      previousStarts,
-      previousCount,
-      sourceOpcode
-    );
-    if (returnExpression.applies) {
-      if (returnExpression.primaryOperand) {
-        if (returnLocalPairStatement(sourceOpcode)) {
-          return resolvePriorDeclaration(
-            source,
-            tokenStarts,
-            tokenLengths,
-            previousStarts,
-            previousCount,
-            statementStart + 1,
-            true
-          );
-        }
-      } else {
-        if (returnExpression.valid) {
-          return returnExpression.rightOperand;
-        }
-
-        return -1;
-      }
-    }
-
-    if (-1 < opcode) {
-      if (twoArgumentCallStatement(sourceOpcode)) {
-        if (twoArgumentCallSecondNamed(sourceOpcode)) {
-          if (twoArgumentCallSecondNamed(opcode) == false) {
-            ConstantResolution secondCallConstant = resolveClassConstant(
-              source,
-              tokenStarts,
-              tokenLengths,
-              twoArgumentSecondToken(source, tokenStarts, statementStart),
-              twoArgumentBooleanCall(opcode) == false
-            );
-            if (secondCallConstant.valid) {
-              return secondCallConstant.value;
-            }
-
-            return -1;
-          }
-        }
-      }
-    }
-
-    if (wideLocalCallStatement(opcode)) {
-      return resolvePriorScalarDeclaration(
-        source,
-        tokenStarts,
-        tokenLengths,
-        previousStarts,
-        previousCount,
-        threeArgumentSecondToken(statementStart)
-      );
-    }
-
-    if (twoArgumentCallStatement(opcode)) {
-      long secondToken = twoArgumentSecondToken(source, tokenStarts, statementStart);
-      if (twoArgumentCallSecondNamed(opcode)) {
-        boolean signedArgument = true;
-        if (twoArgumentBooleanCall(opcode)) {
-          signedArgument = false;
-        }
-
-        return resolvePriorDeclaration(
-          source,
-          tokenStarts,
-          tokenLengths,
-          previousStarts,
-          previousCount,
-          secondToken,
-          signedArgument
-        );
-      }
-
-      if (twoArgumentBooleanCall(opcode)) {
-        long literal = sourceTokenCode(source, tokenStarts, tokenLengths, secondToken);
-        if (literal == TOKEN_TRUE) {
-          return 1;
-        }
-
-        return 0;
-      }
-
-      return parsedSignedNumber(source, tokenStarts, tokenLengths, secondToken);
-    }
-
-    if (namedLiteralComparisonConditional(opcode)) {
-      long comparisonToken = statementStart + 5;
-      if (literalComparisonConditionalLessThan(opcode)) {
-        comparisonToken -= 1;
-      }
-
-      if (loopOperandNamed(source, tokenStarts, comparisonToken)) {
-        ConstantResolution comparisonConstant = resolveClassConstant(
-          source,
-          tokenStarts,
-          tokenLengths,
-          comparisonToken,
-          true
-        );
-        if (comparisonConstant.valid) {
-          return comparisonConstant.value;
-        }
-
-        return -1;
-      }
-
-      return parsedSignedNumber(source, tokenStarts, tokenLengths, comparisonToken);
-    }
-
-    if (opcode == STATEMENT_ASSERT_LITERAL_EQ) {
-      long leftWidth = 1;
-      if (utf8Scalar(source, tokenStarts[statementStart + 2]) == PUNCTUATION_MINUS) {
-        leftWidth = 2;
-      }
-
-      return parsedSignedNumber(
-        source,
-        tokenStarts,
-        tokenLengths,
-        statementStart + 2 + leftWidth + 2
-      );
-    }
-
-    return 0;
+    return scalarOperand(source, starts, lengths, head, prior, count, kind, opcode);
   }
 }

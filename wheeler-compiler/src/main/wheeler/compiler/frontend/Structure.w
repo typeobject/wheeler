@@ -14,6 +14,7 @@ import wheeler.compiler.named_return_comparison_operands;
 import wheeler.compiler.named_signed_return_kinds;
 import wheeler.compiler.one_argument_calls;
 import wheeler.compiler.owned_storage_forms;
+import wheeler.compiler.resolved_return_call_kinds;
 import wheeler.compiler.signed_return_statements;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.statement_kinds;
@@ -26,8 +27,6 @@ import wheeler.compiler.void_call_syntax;
 import wheeler.compiler.wide_local_calls;
 
 classical class Structure {
-  private const long MAX_SCALAR_RETURN_ARGUMENTS = 7;
-
   /// Return the first token inside `entry void main() {`.
   public long minimalBodyStart(
     borrow utf8 source,
@@ -147,7 +146,7 @@ classical class Structure {
     }
 
     long count = 0;
-    while (count < MAX_SCALAR_RETURN_ARGUMENTS) limit MAX_SCALAR_RETURN_ARGUMENTS {
+    while (count < MAX_FORWARDED_SCALAR_ARGUMENTS) limit MAX_FORWARDED_SCALAR_ARGUMENTS {
       if (kinds[cursor] != 1) {
         return -1;
       }

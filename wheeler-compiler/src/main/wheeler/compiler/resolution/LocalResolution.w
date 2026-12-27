@@ -15,6 +15,7 @@ import wheeler.compiler.local_opcodes;
 import wheeler.compiler.named_local_update_kinds;
 import wheeler.compiler.named_long_operations;
 import wheeler.compiler.one_argument_calls;
+import wheeler.compiler.opcodes;
 import wheeler.compiler.owned_utf8_copy_loops;
 import wheeler.compiler.statement_kinds;
 import wheeler.compiler.statement_opcodes;
@@ -400,8 +401,12 @@ classical class LocalResolution {
       previous += 1;
     }
 
+    // The caller may combine this slot with another in a single word.
+    // Reject a carry here, while we can still distinguish the two names.
     if (matchCount == 1) {
-      return matchedLocal;
+      if (matchedLocal < INTERPRETER_LOCAL_WIDTH) {
+        return matchedLocal;
+      }
     }
 
     return -1;

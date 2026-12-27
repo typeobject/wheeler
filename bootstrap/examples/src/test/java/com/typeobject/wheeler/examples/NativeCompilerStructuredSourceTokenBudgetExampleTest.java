@@ -130,6 +130,17 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void resolvesCallAndIntrinsicSlotsInNativeFrames() throws Exception {
+    checkFrames(
+        "compiler/frontend/intrinsics/BorrowedIntrinsicResolution.w",
+        "compiler/frontend/intrinsics/BorrowedIntrinsicSyntax.w",
+        "compiler/frontend/calls/ScalarReturnCallResolution.w",
+        "compiler/frontend/Structure.w",
+        "compiler/resolution/LocalResolution.w",
+        "compiler/resolution/operands/SecondaryOperands.w");
+  }
+
+  @Test
   void checksStatementOperandsAndTerminatorsInNativeFrames() throws Exception {
     checkFrames(
         "compiler/frontend/Statements.w",
