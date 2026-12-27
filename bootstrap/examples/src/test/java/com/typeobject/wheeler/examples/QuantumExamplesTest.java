@@ -122,6 +122,41 @@ class QuantumExamplesTest {
   }
 
   @Test
+  void restoresAndReplaysPreparationInsideADynamicRegion() throws Exception {
+    Program program = new WheelerCompiler().compile(
+        Path.of("src/main/wheeler/quantum/algorithms/AdaptivePhaseEstimation.w"));
+    var target = new DynamicStateVectorTarget();
+    var run = HybridRun.start(program, target);
+    assertEquals(RunStatus.WAITING, run.advance());
+
+    var store = new HybridRunStore();
+    var saved = store.decode(store.encode(run.snapshot()));
+    var restored = HybridRun.restore(program, target, saved);
+    var result = restored.runToCompletion(Duration.ofSeconds(1));
+    assertEquals(java.util.List.of(saved.continuation().pendingJobId()), result.quantumJobs());
+    assertEquals(java.util.List.of(0L), result.measurements());
+
+    var replayed = HybridRun.replay(program, restored.snapshot());
+    assertEquals(result.globals(), replayed.globals());
+    assertEquals(result.measurements(), replayed.measurements());
+    assertEquals(result.quantumJobs(), replayed.quantumJobs());
+    assertEquals(result.workflowSteps(), replayed.workflowSteps());
+  }
+
+  @Test
+  void rejectsAnUnpreparedStaticApplication() {
+    Program program = new WheelerCompiler().compile("""
+        quantum class Unprepared {
+          qreg q = new qreg(1);
+          unitary void flip() { X(q[0]); }
+          entry void main() { flip(); }
+        }
+        """);
+    var run = HybridRun.start(program, new StateVectorTarget());
+    assertThrows(HybridRunException.class, run::advance);
+  }
+
+  @Test
   void optimizerLifecycleCoversRecoveryReplayRetryCancellationAndCommit() throws Exception {
     Program program = new WheelerCompiler().compile(
         Path.of("src/main/wheeler/quantum/QuantumOptimizer.w"));

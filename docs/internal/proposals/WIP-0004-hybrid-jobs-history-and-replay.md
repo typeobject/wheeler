@@ -277,6 +277,7 @@ A persisted continuation contains canonical owned request state, external operat
 - [x] Recovery restores queued, running, succeeded, and cancel-requested jobs on their existing lineage. Failed, cancelled, and unknown jobs reject without submission or continuation mutation. Retry remains an explicit new lineage.
 - [x] Result validation rejects wrong artifact snapshots, job and submission identities, targets, shot counts, outcome widths, malformed symbolic binding schemas, stale event branches, and results beyond the canonical eight-MiB byte ceiling before continuation mutation. Submission identities bind artifacts, circuit applications, bindings, shots, and seeds. Event identities bind runs, branches, jobs, targets, and workflow positions.
 - [x] Replay reproduces classical optimizer state without calling a target.
+- [x] Recovery rebuilds a register plan from a dynamic circuit's first preparation and reconnects to the same job. Replay recovers the adaptive phase estimate without a target.
 - [x] Fresh retry creates a distinct submission lineage.
 - [x] Rollback before submission, after acknowledgement, and after measurement follows the declared transaction phase without claiming physical reversal.
 - [x] Late results from cancelled or discarded branches cannot mutate active state.

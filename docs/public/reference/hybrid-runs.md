@@ -89,6 +89,11 @@ Recovery starts from the beginning, repeats deterministic workflow edges, and
 applies the accepted observations. It then compares rebuilt globals with the
 persisted continuation.
 
+A dynamic circuit can start with its own `prepare` operation. Recovery and
+replay rebuild that register plan at the circuit call. A static circuit still
+requires an earlier workflow preparation. Recovery reconnects to the pending
+job by identity. Replay uses the recorded observation without a target.
+
 At a waiting edge, recovery calls `QuantumTarget.recover(jobId, task)`. It never
 turns an acknowledged job into another submission. Unknown or mismatched provider
 identity stops recovery.
