@@ -167,6 +167,11 @@ Compatibility wrappers are not retained. During migration the driver may dispatc
 - [x] Checked plan accessors expose every node, edge, root rank, privacy bit, and sharing bit.
 - [x] `graphs/plans/SourceTable.w` provides one counted seven-slot table over the complete physical source window.
 - [x] Two- through seven-module planners validate exact graph facts without topology classification.
+- [x] The six- and seven-source planners match each import rank once for
+  every header. A missing dependency fails even when the root reaches
+  every source. Tests check edge direction, cycles and exact rewind.
+- [x] Constant, helper and root linking use separate frames. Each pass
+  fits 256 locals and reads the same source table.
 - [x] Every admitted legacy topology has differential frame-order evidence.
 - [x] `graphs/plans/GraphExecutor.w` handles redundant direct leaves and one public constant leaf shared by two direct constant dependents.
 - [x] Shared helper planning drops exact private declarations against existing public or private constants, including interleaved sharing and retained tails.

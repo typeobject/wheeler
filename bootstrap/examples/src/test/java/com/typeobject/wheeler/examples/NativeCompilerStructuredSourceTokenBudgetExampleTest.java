@@ -130,6 +130,14 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
+  void plansAndRunsSourceGraphsInNativeFrames() throws Exception {
+    checkFrames("compiler/graphs/six/SixPlans.w", "compiler/graphs/seven/Plans.w",
+        "compiler/graphs/Matrix.w", "compiler/graphs/plans/GraphExecutionOrder.w",
+        "compiler/graphs/plans/GraphExecutor.w", "compiler/closure/SmallClosureExecutor.w",
+        "compiler/closure/ClosureSchedule.w");
+  }
+
+  @Test
   void resolvesStatementKindsAndPrimaryOperandsInNativeFrames() throws Exception {
     checkFrames("compiler/frontend/LocalStatements.w", "compiler/resolution/Operands.w");
   }

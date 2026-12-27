@@ -73,6 +73,24 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
     }
   }
 
+  @Test
+  void rejectsBrokenImportColumnsBeforeLinkingTheRoot() throws Exception {
+    Fixture fixture = dagFixture();
+    byte[] input = framed(fixture.archive(), fixture.manifest().canonicalBytes());
+
+    // The first module is a leaf. Its empty window still starts at zero.
+    // The first edge belongs to beta, so the root rank checks cannot see it.
+    for (String mutation : List.of("set(firstImports, 0, 1);", "set(directImportCounts, 0, -1);",
+        "set(importRanks, 0, 1);")) {
+      var machine = VirtualMachine.withBinaryInput(program(mutation), input, 32_768);
+      VmTrap trap = assertThrows(VmTrap.class,
+          () -> CompilerMachineRunner.runWithoutRewindHistory(machine), mutation);
+      assertEquals(VmTrap.Code.ASSERTION, trap.code());
+      assertEquals(0, machine.global("published"));
+      assertArrayEquals(new byte[32_768], machine.hostOutput());
+    }
+  }
+
   private static long assertCountedFixture(Fixture fixture, long outcome) throws Exception {
     VirtualMachine writer = VirtualMachine.withBinaryInput(
         program(),
@@ -288,6 +306,10 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
   }
 
   private static Program program() throws Exception {
+    return program("");
+  }
+
+  private static Program program(String mutation) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     CoreSources.addBinaryClosure(sources);
     sources.put("Sha256.w", CoreSources.read("crypto/Sha256.w"));
@@ -342,6 +364,7 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
                   index += 1;
                 }
 
+                MUTATION
                 GraphPlanExecution execution = executeSmallCountedClosure(
                   archive,
                   manifest,
@@ -378,7 +401,7 @@ final class NativeCompilerCountedClosureExecutionExampleTest {
             drop(inputArena);
           }
         }
-        """);
+        """.replace("MUTATION", mutation));
     return new WheelerCompiler().compileModuleFiles(
         sources,
         "example.counted_closure_execution");

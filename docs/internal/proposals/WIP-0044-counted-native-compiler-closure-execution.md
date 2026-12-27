@@ -163,6 +163,10 @@ Compatibility wrappers do not remain in production. The seven-frame path stays o
 - [x] `LockedPackages.w` resolves external names, marks their library dependencies and walks the joined graph from the tool root. Interleaved local and library calls match stage 0 byte for byte. A shared direct and transitive import receives one function ID. The combined graph still admits 512 modules and 3,072 imports.
 - [x] A 257-module chain plans and classifies with its root last. The complete physical compiler closure plans and classifies without truncation.
 - [x] Every physical compiler source is at most 32,768 bytes and classifies within 4,096 semantic tokens. Shared loop-body layouts brought the last oversized source below the archive publication ceiling. Backend statement, compiler-core, and local-type owners replaced the earlier oversized modules.
+- [x] `ClosureSchedule.w` checks the complete permutation and source ranges
+  before acquiring a slot. The eight-module fixture checks contiguous
+  import windows, unique targets and ranks before it copies a source.
+  Both paths fit 256 locals per function.
 - [x] `SmallClosureExecutor.w` bridges an exact seven-import counted fixture to the differential executor. Direct constants, a redundant DAG, three executable owners beside four constants, and private helper edges match stage 0 byte for byte from package and manifest inputs.
 - [x] `CountedConstantExecutor.w` consumes counted closure and product columns directly. A 257-module executable forwarding chain compiles without `BoundedGraphPlan` or dependency source.
 - [x] Counted callable products and `GraphExecutor.w` replace packed arity-specific execution facts. The small seven-node bridge remains a differential fixture, not a production executor.

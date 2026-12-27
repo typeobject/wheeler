@@ -1,4 +1,4 @@
-//! Executes bounded constant and private-helper graphs through one source table.
+//! Execute constant and private-helper graphs through one source table.
 
 module wheeler.compiler.graphs.executor;
 
@@ -44,50 +44,6 @@ classical class BoundedGraphPlanExecutor {
 
   private GraphPlanExecution failedExecution() {
     return new GraphPlanExecution(0, 0);
-  }
-
-  private boolean genericGraphPlan(BoundedGraphPlan plan) {
-    return plan.valid;
-  }
-
-  private boolean initializeExecutionTable(
-    BoundedGraphPlan plan,
-    borrow utf8 firstSource,
-    borrow utf8 secondSource,
-    borrow utf8 thirdSource,
-    borrow utf8 fourthSource,
-    borrow utf8 fifthSource,
-    borrow utf8 sixthSource,
-    borrow utf8 seventhSource,
-    borrow mut bytes storage,
-    borrow mut words lengths
-  ) {
-    return initializeSourceTable(
-      plan.nodeCount,
-      firstSource,
-      secondSource,
-      thirdSource,
-      fourthSource,
-      fifthSource,
-      sixthSource,
-      seventhSource,
-      storage,
-      lengths
-    );
-  }
-
-  private utf8 copyExecutionSource(
-    long node,
-    long tableCount,
-    borrow mut bytes storage,
-    borrow mut words lengths,
-    borrow mut region arena
-  ) {
-    long length = sourceTableSlotLength(node, tableCount, lengths);
-    bytes copied = allocateBytes(arena, length);
-    long written = copySourceTableSlot(node, tableCount, storage, lengths, copied);
-    assert(written == length);
-    return freezeUtf8(copied);
   }
 
   private long writeRootSource(borrow utf8 source, borrow mut bytes storage) {
@@ -552,7 +508,268 @@ classical class BoundedGraphPlanExecutor {
     return result;
   }
 
-  /// Executes one supported validated two- through seven-module graph.
+  // Constants must reach each dependent before resolving helpers in it.
+  // Visit sources in leaf-first order so each replacement includes the
+  // constants it inherited through earlier edges.
+  private void linkConstants(
+    BoundedGraphPlan plan,
+    borrow mut bytes storage,
+    borrow mut words lengths,
+    borrow mut words executableSources,
+    borrow mut words helperCounts,
+    borrow mut words slotOwnerCounts,
+    borrow mut words slotOwnerNodes,
+    borrow mut words ownerKeep
+  ) {
+    long position = 0;
+    while (position < plan.nodeCount) limit MAX_GRAPH_NODES {
+      long source = plannedNodeAt(plan, position);
+      if (executableSources[source] == 0) {
+        long dependent = 0;
+        while (dependent < plan.nodeCount) limit MAX_GRAPH_NODES {
+          if (plannedEdge(plan, source, dependent)) {
+            DependencyLink link = linkDependency(
+              plan,
+              source,
+              dependent,
+              false,
+              plan.nodeCount,
+              storage,
+              lengths,
+              slotOwnerCounts,
+              slotOwnerNodes,
+              helperCounts,
+              ownerKeep
+            );
+            assert(link.valid);
+          }
+
+          dependent += 1;
+        }
+      }
+
+      position += 1;
+    }
+  }
+
+  // A shared prerequisite can reach a slot along two paths. Count the
+  // incoming helpers before changing either owner list. Only the helpers
+  // on the first path take new positions in the dependent's source.
+  private void linkHelpers(
+    BoundedGraphPlan plan,
+    borrow mut bytes storage,
+    borrow mut words lengths,
+    borrow mut words executableSources,
+    borrow mut words helperCounts,
+    borrow mut words slotOwnerCounts,
+    borrow mut words slotOwnerNodes,
+    borrow mut words ownerKeep
+  ) {
+    long position = 0;
+    while (position < plan.nodeCount) limit MAX_GRAPH_NODES {
+      long dependent = plannedNodeAt(plan, position);
+      long count = plannedIncomingCount(plan, dependent);
+      long rank = 0;
+      while (rank < count) limit MAX_GRAPH_NODES {
+        long source = dependencyNodeAtRank(
+          plan,
+          dependent,
+          rank,
+          plan.nodeCount,
+          storage,
+          lengths
+        );
+        assert(-1 < source);
+        rank += 1;
+        if (executableSources[source] == 0) {
+          continue;
+        }
+
+        assert(0 < slotOwnerCounts[source]);
+        long kept = writeUniqueSlotOwners(
+          source,
+          dependent,
+          slotOwnerCounts,
+          slotOwnerNodes,
+          ownerKeep
+        );
+        if (kept == 0) {
+          continue;
+        }
+
+        long removed = removedOwnerHelperCount(
+          source,
+          slotOwnerCounts,
+          slotOwnerNodes,
+          helperCounts,
+          ownerKeep
+        );
+        long existing = slotImportedHelperCount(
+          plan,
+          dependent,
+          slotOwnerCounts,
+          slotOwnerNodes,
+          helperCounts
+        );
+        DependencyLink link = linkDependency(
+          plan,
+          source,
+          dependent,
+          true,
+          plan.nodeCount,
+          storage,
+          lengths,
+          slotOwnerCounts,
+          slotOwnerNodes,
+          helperCounts,
+          ownerKeep
+        );
+        assert(link.valid);
+        assert(
+          recordOwnHelperCount(
+            plan,
+            source,
+            link.helperCount + removed,
+            slotOwnerCounts,
+            slotOwnerNodes,
+            helperCounts
+          )
+        );
+        assert(
+          mergeUniqueOwnerOrders(
+            plan,
+            source,
+            dependent,
+            slotOwnerCounts,
+            slotOwnerNodes,
+            ownerKeep
+          )
+        );
+        assert(
+          appendLinkedSlotHelpers(
+            dependent,
+            link.helperCount,
+            existing,
+            plan.nodeCount,
+            storage,
+            lengths
+          )
+        );
+      }
+
+      position += 1;
+    }
+  }
+
+  // Root imports follow their header ranks once their prerequisites are
+  // ready. Remove shared owners from the next source before deciding if
+  // it still contributes helpers or only constants.
+  private long linkRoots(
+    BoundedGraphPlan plan,
+    borrow mut bytes storage,
+    borrow mut words lengths,
+    borrow mut bytes rootStorage,
+    long rootLength,
+    borrow mut words helperCounts,
+    borrow mut words slotOwnerCounts,
+    borrow mut words slotOwnerNodes,
+    borrow mut words rootModuleStarts,
+    borrow mut words rootModuleLengths,
+    borrow mut words rootOwnerCount,
+    borrow mut words rootOwnerNodes,
+    borrow mut words linkedRoots,
+    borrow mut words ownerKeep
+  ) {
+    long linked = 0;
+    while (linked < plan.rootCount) limit MAX_GRAPH_NODES {
+      long node = nextRootNode(plan, linkedRoots, slotOwnerCounts);
+      assert(-1 < node);
+      long kept = writeUniqueRootOwners(
+        node,
+        slotOwnerCounts,
+        slotOwnerNodes,
+        rootOwnerCount,
+        rootOwnerNodes,
+        ownerKeep
+      );
+      long removed = removedOwnerHelperCount(
+        node,
+        slotOwnerCounts,
+        slotOwnerNodes,
+        helperCounts,
+        ownerKeep
+      );
+      if (0 < removed) {
+        filterSourceOwners(
+          node,
+          plan.nodeCount,
+          storage,
+          lengths,
+          slotOwnerCounts,
+          slotOwnerNodes,
+          helperCounts,
+          ownerKeep
+        );
+        filterOwnerOrder(node, slotOwnerCounts, slotOwnerNodes, ownerKeep);
+      }
+
+      assert(kept == slotOwnerCounts[node]);
+      boolean executable = 0 < kept;
+      RootDependencyLink link = linkRootDependency(
+        plan,
+        node,
+        executable,
+        plan.nodeCount,
+        storage,
+        lengths,
+        rootStorage,
+        rootLength
+      );
+      assert(link.valid);
+      assert(link.helper == executable);
+      rootLength = link.length;
+      if (link.helper) {
+        long existing = rootImportedHelperCount(rootOwnerCount, rootOwnerNodes, helperCounts);
+        assert(
+          recordOwnHelperCount(
+            plan,
+            node,
+            link.helperCount,
+            slotOwnerCounts,
+            slotOwnerNodes,
+            helperCounts
+          )
+        );
+        rootLength = appendLinkedRootHelpers(
+          rootStorage,
+          rootLength,
+          link.helperCount,
+          existing
+        );
+        if (plannedExecutable(plan, node)) {
+          set(rootModuleStarts, node, link.ownerStart);
+          set(rootModuleLengths, node, link.ownerLength);
+        }
+
+        assert(
+          appendRootOwnerOrder(
+            node,
+            slotOwnerCounts,
+            slotOwnerNodes,
+            rootOwnerCount,
+            rootOwnerNodes
+          )
+        );
+      }
+
+      set(linkedRoots, node, 1);
+      linked += 1;
+    }
+
+    return rootLength;
+  }
+
+  /// Execute a validated graph of two through seven imported modules.
   public GraphPlanExecution executeGraphPlan(
     BoundedGraphPlan plan,
     borrow utf8 firstSource,
@@ -565,15 +782,15 @@ classical class BoundedGraphPlanExecutor {
     borrow utf8 rootSource,
     borrow mut bytes output
   ) {
-    if (genericGraphPlan(plan)) {} else {
+    if (plan.valid == false) {
       return failedExecution();
     }
 
     region tableArena = new region(/* bytes= */ SOURCE_TABLE_ARENA_BYTES, /* allocations= */ 2);
     bytes storage = allocateBytes(tableArena, SOURCE_TABLE_BYTES);
     words lengths = allocate(tableArena, SOURCE_TABLE_LENGTH_WORDS);
-    boolean initialized = initializeExecutionTable(
-      plan,
+    boolean initialized = initializeSourceTable(
+      plan.nodeCount,
       firstSource,
       secondSource,
       thirdSource,
@@ -584,13 +801,27 @@ classical class BoundedGraphPlanExecutor {
       storage,
       lengths
     );
-    if (initialized) {} else {
+    if (initialized == false) {
       drop(lengths);
       drop(storage);
       drop(tableArena);
       return failedExecution();
     }
 
+    GraphPlanExecution result = executeTable(plan, storage, lengths, rootSource, output);
+    drop(lengths);
+    drop(storage);
+    drop(tableArena);
+    return result;
+  }
+
+  private GraphPlanExecution executeTable(
+    BoundedGraphPlan plan,
+    borrow mut bytes storage,
+    borrow mut words lengths,
+    borrow utf8 rootSource,
+    borrow mut bytes output
+  ) {
     region rootStorageArena = new region(
       /* bytes= */ MAX_LINKED_SOURCE_BYTES,
       /* allocations= */ 1
@@ -631,254 +862,42 @@ classical class BoundedGraphPlanExecutor {
     );
     writeExecutableSources(executablePlan, executableKinds, executableSources);
 
-    boolean executableSource = false;
-    DependencyLink dependencyLink = new DependencyLink(0, false);
-    long dependencyNode = 0;
-    long dependentNode = 0;
-    long incomingCount = 0;
-    long reverseRank = 0;
-    long dependencyRank = 0;
-    long edgeKeptOwnerCount = 0;
-    long edgeRemovedHelperCount = 0;
-    long edgeExistingHelperCount = 0;
-    long position = 0;
-    while (position < executablePlan.nodeCount) limit MAX_GRAPH_NODES {
-      dependencyNode = plannedNodeAt(executablePlan, position);
-      if (executableSources[dependencyNode] == 0) {
-        dependentNode = 0;
-        while (dependentNode < executablePlan.nodeCount) limit MAX_GRAPH_NODES {
-          if (plannedEdge(executablePlan, dependencyNode, dependentNode)) {
-            dependencyLink = linkDependency(
-              executablePlan,
-              dependencyNode,
-              dependentNode,
-              /* executableSource= */ false,
-              tableCount,
-              storage,
-              lengths,
-              slotOwnerCounts,
-              slotOwnerNodes,
-              helperCounts,
-              ownerKeep
-            );
-            assert(dependencyLink.valid);
-          }
-
-          dependentNode += 1;
-        }
-      }
-
-      position += 1;
-    }
-
-    position = 0;
-    while (position < executablePlan.nodeCount) limit MAX_GRAPH_NODES {
-      dependentNode = plannedNodeAt(executablePlan, position);
-      incomingCount = plannedIncomingCount(executablePlan, dependentNode);
-      reverseRank = 0;
-      while (reverseRank < incomingCount) limit MAX_GRAPH_NODES {
-        dependencyRank = reverseRank;
-        dependencyNode = dependencyNodeAtRank(
-          executablePlan,
-          dependentNode,
-          dependencyRank,
-          tableCount,
-          storage,
-          lengths
-        );
-        assert(0 < dependencyNode + 1);
-        if (executableSources[dependencyNode] == 1) {
-          assert(0 < slotOwnerCounts[dependencyNode]);
-          edgeKeptOwnerCount = writeUniqueSlotOwners(
-            dependencyNode,
-            dependentNode,
-            slotOwnerCounts,
-            slotOwnerNodes,
-            ownerKeep
-          );
-          edgeRemovedHelperCount = removedOwnerHelperCount(
-            dependencyNode,
-            slotOwnerCounts,
-            slotOwnerNodes,
-            helperCounts,
-            ownerKeep
-          );
-          edgeExistingHelperCount = slotImportedHelperCount(
-            executablePlan,
-            dependentNode,
-            slotOwnerCounts,
-            slotOwnerNodes,
-            helperCounts
-          );
-          if (0 < edgeKeptOwnerCount) {
-            dependencyLink = linkDependency(
-              executablePlan,
-              dependencyNode,
-              dependentNode,
-              /* executableSource= */ true,
-              tableCount,
-              storage,
-              lengths,
-              slotOwnerCounts,
-              slotOwnerNodes,
-              helperCounts,
-              ownerKeep
-            );
-            assert(dependencyLink.valid);
-            assert(
-              recordOwnHelperCount(
-                executablePlan,
-                dependencyNode,
-                dependencyLink.helperCount + edgeRemovedHelperCount,
-                slotOwnerCounts,
-                slotOwnerNodes,
-                helperCounts
-              )
-            );
-            assert(
-              mergeUniqueOwnerOrders(
-                executablePlan,
-                dependencyNode,
-                dependentNode,
-                slotOwnerCounts,
-                slotOwnerNodes,
-                ownerKeep
-              )
-            );
-            assert(
-              appendLinkedSlotHelpers(
-                dependentNode,
-                dependencyLink.helperCount,
-                edgeExistingHelperCount,
-                tableCount,
-                storage,
-                lengths
-              )
-            );
-          }
-        }
-
-        reverseRank += 1;
-      }
-
-      position += 1;
-    }
-
-    long rootKeptOwnerCount = 0;
-    long rootRemovedHelperCount = 0;
-    long existingHelperCount = 0;
-    long linkedRootCount = 0;
-    while (linkedRootCount < executablePlan.rootCount) limit MAX_GRAPH_NODES {
-      long selectedRootNode = -1;
-      boolean selectedIsHelper = false;
-      long rootRank = 0;
-      while (rootRank < executablePlan.rootCount) limit MAX_GRAPH_NODES {
-        long candidateRootNode = rootNodeAt(executablePlan, rootRank);
-        assert(0 < candidateRootNode + 1);
-        if (linkedRoots[candidateRootNode] == 0) {
-          if (rootDependencyReady(executablePlan, candidateRootNode, linkedRoots)) {
-            boolean candidateIsHelper = 0 < slotOwnerCounts[candidateRootNode];
-            if (candidateIsHelper) {
-              if (selectedIsHelper == false) {
-                selectedRootNode = candidateRootNode;
-                selectedIsHelper = true;
-              }
-            } else {
-              if (selectedRootNode < 0) {
-                if (selectedIsHelper == false) {
-                  selectedRootNode = candidateRootNode;
-                }
-              }
-            }
-          }
-        }
-
-        rootRank += 1;
-      }
-
-      assert(0 < selectedRootNode + 1);
-      rootKeptOwnerCount = writeUniqueRootOwners(
-        selectedRootNode,
-        slotOwnerCounts,
-        slotOwnerNodes,
-        rootOwnerCount,
-        rootOwnerNodes,
-        ownerKeep
-      );
-      rootRemovedHelperCount = removedOwnerHelperCount(
-        selectedRootNode,
-        slotOwnerCounts,
-        slotOwnerNodes,
-        helperCounts,
-        ownerKeep
-      );
-      if (0 < rootRemovedHelperCount) {
-        filterSourceOwners(
-          selectedRootNode,
-          tableCount,
-          storage,
-          lengths,
-          slotOwnerCounts,
-          slotOwnerNodes,
-          helperCounts,
-          ownerKeep
-        );
-        filterOwnerOrder(selectedRootNode, slotOwnerCounts, slotOwnerNodes, ownerKeep);
-      }
-
-      assert(rootKeptOwnerCount == slotOwnerCounts[selectedRootNode]);
-
-      existingHelperCount = rootImportedHelperCount(rootOwnerCount, rootOwnerNodes, helperCounts);
-      executableSource = 0 < slotOwnerCounts[selectedRootNode];
-      RootDependencyLink rootLink = linkRootDependency(
-        executablePlan,
-        selectedRootNode,
-        executableSource,
-        tableCount,
-        storage,
-        lengths,
-        rootStorage,
-        rootLength
-      );
-      assert(rootLink.valid);
-      assert(rootLink.helper == executableSource);
-      rootLength = rootLink.length;
-      if (rootLink.helper) {
-        assert(
-          recordOwnHelperCount(
-            executablePlan,
-            selectedRootNode,
-            rootLink.helperCount,
-            slotOwnerCounts,
-            slotOwnerNodes,
-            helperCounts
-          )
-        );
-        rootLength = appendLinkedRootHelpers(
-          rootStorage,
-          rootLength,
-          rootLink.helperCount,
-          existingHelperCount
-        );
-        if (plannedExecutable(executablePlan, selectedRootNode)) {
-          set(rootModuleStarts, selectedRootNode, rootLink.ownerStart);
-          set(rootModuleLengths, selectedRootNode, rootLink.ownerLength);
-        }
-
-        assert(
-          appendRootOwnerOrder(
-            selectedRootNode,
-            slotOwnerCounts,
-            slotOwnerNodes,
-            rootOwnerCount,
-            rootOwnerNodes
-          )
-        );
-      }
-
-      set(linkedRoots, selectedRootNode, 1);
-      linkedRootCount += 1;
-    }
+    linkConstants(
+      executablePlan,
+      storage,
+      lengths,
+      executableSources,
+      helperCounts,
+      slotOwnerCounts,
+      slotOwnerNodes,
+      ownerKeep
+    );
+    linkHelpers(
+      executablePlan,
+      storage,
+      lengths,
+      executableSources,
+      helperCounts,
+      slotOwnerCounts,
+      slotOwnerNodes,
+      ownerKeep
+    );
+    rootLength = linkRoots(
+      executablePlan,
+      storage,
+      lengths,
+      rootStorage,
+      rootLength,
+      helperCounts,
+      slotOwnerCounts,
+      slotOwnerNodes,
+      rootModuleStarts,
+      rootModuleLengths,
+      rootOwnerCount,
+      rootOwnerNodes,
+      linkedRoots,
+      ownerKeep
+    );
 
     rootLength = markPrivateHelperOwners(
       rootStorage,
@@ -933,9 +952,6 @@ classical class BoundedGraphPlanExecutor {
     drop(ownerArena);
     drop(rootStorage);
     drop(rootStorageArena);
-    drop(lengths);
-    drop(storage);
-    drop(tableArena);
     return executed;
   }
 }
