@@ -19,9 +19,6 @@ classical class SourceCallableFrontProducts {
   private const long MAX_SOURCE_BYTES = 32768;
   private const long MAX_SOURCE_COORDINATE = 9223372036854775807;
   private const long CLASS_PREFIX_TOKENS = 4;
-  private const long STATES = 0;
-  private const long CONSTANTS = 1;
-  private const long BODY = 2;
 
   /// Count type declarations independently of callables. A dependency can
   /// contribute descriptors even when it has no function window.
@@ -36,35 +33,19 @@ classical class SourceCallableFrontProducts {
     return new SourceCallableStage(-1, 0, false, false);
   }
 
-  private record Members(
-    long nominals,
-    long group,
-    boolean claims,
-    boolean executable,
-    boolean rootOnly
-  ) {}
+  private record Members(long nominals, boolean claims, boolean executable, boolean rootOnly) {}
 
-  // The symbol pass reads the initial constant group after state. A later
-  // constant has no binding. Keep the callable index for inspection and
-  // reject the executable before the linker can drop a declaration.
+  // The symbol pass binds constants from every member position. Only
+  // mutable state needs an entry module to own the global declarations.
   private Members classify(Members before, long kind) {
-    long group = before.group;
+    if (kind == TOKEN_CONST) {
+      return before;
+    }
+
     long nominals = before.nominals;
     boolean executable = before.executable;
     if (kind == TOKEN_STATE) {
-      if (group == CONSTANTS) {
-        group = BODY;
-      }
-
-      return new Members(nominals, group, before.claims, executable, true);
-    }
-
-    if (kind == TOKEN_CONST) {
-      if (group == BODY) {
-        executable = false;
-      }
-
-      return new Members(nominals, CONSTANTS, before.claims, executable, before.rootOnly);
+      return new Members(nominals, before.claims, executable, true);
     }
 
     boolean claims = before.claims;
@@ -80,7 +61,7 @@ classical class SourceCallableFrontProducts {
       }
     }
 
-    return new Members(nominals, BODY, claims, executable, before.rootOnly);
+    return new Members(nominals, claims, executable, before.rootOnly);
   }
 
   private SourceCallableStage finish(long count, Members members) {
@@ -355,7 +336,7 @@ classical class SourceCallableFrontProducts {
       return invalidStage();
     }
 
-    Members members = new Members(0, STATES, false, true, false);
+    Members members = new Members(0, false, true, false);
     long count = 0;
     while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
       if (

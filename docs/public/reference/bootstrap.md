@@ -169,8 +169,10 @@ typed body compiler, including roots with no imports. It resolves calls,
 constructors, projections and exhaustive matches through the same declaration
 tables. Expressions can use nested calls, arrays, slices and computed Boolean
 guards. Both exits of a branch use function-local instruction coordinates.
-A local constant hides a bare import.
-`module::name` still selects the import.
+A class can declare up to 256 scalar constants in any member order. A state
+initializer or another constant can refer to a later declaration. A local
+constant hides a bare import. `module::name` still selects the import.
+
 The root owns the entry and globals. A dependency can declare ordinary functions,
 reversible helpers and claims together. The linker qualifies each dependency
 claim and binds its subject to the final function. Root claims keep their

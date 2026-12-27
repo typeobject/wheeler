@@ -10,6 +10,7 @@ import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
+import com.typeobject.wheeler.core.vm.MachineStatus;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
 import java.nio.ByteBuffer;
@@ -40,6 +41,36 @@ final class NativeCompilerSourceFrameExampleTest {
     assertEquals(5, machine.global("width"));
     assertEquals(1, machine.global("equal"));
     assertRejected(compiler, length(Arrays.copyOf(input, input.length + 1), 32_769), 4096);
+  }
+
+  @Test
+  void resolvesConstantsAcrossStateMethodsAndNominals() throws Exception {
+    var compiler = serializedCompiler();
+    String mixed = """
+        classical class Mixed {
+          const long RESULT = LATER + 2;
+          state long result = RESULT;
+          record Pair(long value) {}
+          long read() { return LATER; }
+          private const long LATER = 40;
+          entry void main() { assert(read() == 40); assert(result == 42); }
+        }
+        """;
+    for (String source : List.of(mixed,
+        Files.readString(Path.of("src/main/wheeler/classical/data/FiniteEnums.w")),
+        Files.readString(Path.of("src/main/wheeler/proof/CertifiedInverseBounds.w")))) {
+      var reference = new WheelerCompiler().compile(source);
+      var input = BootstrapCompilerInput.sources(List.of(source.getBytes(UTF_8)), 0);
+      var machine = new VirtualMachine(compare(compiler, reference, input));
+      machine.run();
+      assertEquals(MachineStatus.HALTED, machine.status());
+    }
+
+    for (String replacement : List.of("const long RESULT = 1;", "const long LATER = RESULT;",
+        "const long LATER = missing;", "const long LATER;")) {
+      var bad = mixed.replace("private const long LATER = 40;", replacement);
+      assertRejected(compiler, BootstrapCompilerInput.sources(List.of(bad.getBytes(UTF_8)), 0), 4096);
+    }
   }
 
   @Test

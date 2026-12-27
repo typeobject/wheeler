@@ -58,9 +58,9 @@ final class NativeCompilerArchiveClosureExampleTest {
     assertEquals(manifest.modules().size(), machine.global("rootGeneration"));
     assertAll(
         "physical declaration products",
-        () -> assertEquals(2_327, machine.global("symbolCount")),
+        () -> assertEquals(2_324, machine.global("symbolCount")),
         () -> assertEquals(machine.global("symbolCount"), machine.global("resolvedSymbolCount")),
-        () -> assertEquals(2_637, machine.global("callableCount")));
+        () -> assertEquals(2_636, machine.global("callableCount")));
     assertTrue(machine.global("callableParameterCount") > 1_000);
     assertTrue(machine.global("borrowedParameterCount") > 0);
     assertTrue(machine.global("mutableParameterCount") > 0);
@@ -748,6 +748,11 @@ final class NativeCompilerArchiveClosureExampleTest {
     StringBuilder source = new StringBuilder(
         "module demo.main; classical class Main {");
     for (int index = 0; index < count; index++) {
+      // The class shares one limit across all groups of declarations.
+      if (index == 128) {
+        source.append(" record Pair(long value) {} void middle() {}");
+      }
+
       source.append(" public const long C%03d = %d;".formatted(index, index));
     }
     source.append(" }");

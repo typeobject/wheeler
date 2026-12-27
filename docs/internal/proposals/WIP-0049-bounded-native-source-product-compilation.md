@@ -269,8 +269,8 @@ does not shorten identifiers or source leases.
 The consolidated pass compares complete Boolean and long-word artifacts and all
 short-word and range-classifier bodies after two imported calls resolve.
 Declaration tests reject all six reproduced keyword aliases before any name
-publication. The scalar pass now consumes every leading state declaration and
-rejects unindexed fields instead of silently ending the constant prefix.
+publication. The scalar pass checks each member front through the final class
+brace. It indexes constants on either side of state, types and methods.
 
 Closure classification reuses one token arena across all source leases. The
 512-module fixture consumes 524 buffer identities, including host buffers and

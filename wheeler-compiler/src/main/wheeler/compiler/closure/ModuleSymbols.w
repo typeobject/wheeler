@@ -14,6 +14,7 @@ import wheeler.compiler.constant_product_schema;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.module_headers;
 import wheeler.compiler.module_linker;
+import wheeler.compiler.source_member_fronts;
 import wheeler.compiler.source_scalars;
 import wheeler.compiler.tokens;
 
@@ -42,34 +43,65 @@ classical class CountedModuleSymbols {
     long finalGeneration
   ) {}
 
-  private long stateEnd(
+  // The expression resolver walks a contiguous list of declarations.
+  // Gather their token coordinates in the scanned prefix. The write cursor
+  // never passes the next unread member and every byte offset stays original.
+  private long collectConstants(
     borrow utf8 source,
-    borrow mut words tokenStarts,
-    borrow mut words tokenLengths,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
     long cursor,
     long count
   ) {
-    if (cursor < count) {} else {
-      return -1;
-    }
-
-    boolean inState = false;
+    long written = 0;
     while (cursor < count) limit MAX_COMPILER_TOKENS {
-      if (inState == false) {
-        if (sourceTokenCode(source, tokenStarts, tokenLengths, cursor) == TOKEN_STATE) {
-          inState = true;
-        } else {
-          return cursor;
+      if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
+        if (cursor + 1 == count) {
+          return written;
+        }
+
+        return -1;
+      }
+
+      SourceMemberFront front = sourceMemberFront(
+        source,
+        kinds,
+        starts,
+        lengths,
+        count,
+        cursor
+      );
+      if (front.valid == false) {
+        return -1;
+      }
+
+      if (front.kind == TOKEN_CONST) {
+        // Visibility can contain several modifiers. Keep the original
+        // public token if one occurs. All other declarations are private.
+        long first = front.nameToken - 2;
+        while (cursor < first) limit MAX_COMPILER_TOKENS {
+          if (sourceTokenCode(source, starts, lengths, cursor) == TOKEN_PUBLIC) {
+            set(kinds, written, kinds[cursor]);
+            set(starts, written, starts[cursor]);
+            set(lengths, written, lengths[cursor]);
+            written += 1;
+            break;
+          }
+
+          cursor += 1;
+        }
+
+        while (first < front.nextToken) limit MAX_COMPILER_TOKENS {
+          set(kinds, written, kinds[first]);
+          set(starts, written, starts[first]);
+          set(lengths, written, lengths[first]);
+          written += 1;
+          first += 1;
         }
       }
 
-      if (tokenLengths[cursor] == 1) {
-        if (utf8Scalar(source, tokenStarts[cursor]) == PUNCTUATION_SEMICOLON) {
-          inState = false;
-        }
-      }
-
-      cursor += 1;
+      cursor = front.nextToken;
     }
 
     return -1;
@@ -278,19 +310,23 @@ classical class CountedModuleSymbols {
     long classToken = body + 2;
     set(classRange, 0, tokenStarts[classToken]);
     set(classRange, 1, tokenLengths[classToken]);
-    long declaration = stateEnd(source, tokenStarts, tokenLengths, body + 4, tokenCount);
-    if (declaration < 0) {
+
+    long end = collectConstants(
+      source,
+      tokenKinds,
+      tokenStarts,
+      tokenLengths,
+      body + 4,
+      tokenCount
+    );
+    if (end < 0) {
       return -1;
     }
 
     // Collect all names first. A constant may refer to a later declaration.
-    long firstDeclaration = declaration;
+    long declaration = 0;
     long symbolCount = 0;
-    while (declaration < tokenCount) limit MAX_CLASS_CONSTANTS + 1 {
-      if (constantToken(source, tokenStarts, tokenLengths, declaration) < 0) {
-        break;
-      }
-
+    while (declaration < end) limit MAX_CLASS_CONSTANTS + 1 {
       if (symbolCount == MAX_CLASS_CONSTANTS) {
         return -1;
       }
@@ -300,7 +336,7 @@ classical class CountedModuleSymbols {
         archiveStart,
         module,
         declaration,
-        tokenCount,
+        end,
         firstSymbol,
         symbolCount,
         tokenKinds,
@@ -321,19 +357,13 @@ classical class CountedModuleSymbols {
       declaration = declarationEnd;
     }
 
-    if (
-      constantPrefixComplete(source, tokenStarts, tokenLengths, declaration, tokenCount)
-    ) {} else {
-      return -1;
-    }
-
     evaluateDeclarations(
       source,
       archive,
       importedRows,
       tokenStarts,
       tokenLengths,
-      firstDeclaration,
+      /* firstDeclaration= */ 0,
       declaration,
       firstSymbol,
       symbolCount,

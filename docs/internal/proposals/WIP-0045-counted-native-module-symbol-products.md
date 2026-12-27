@@ -136,7 +136,12 @@ Resolution diagnostics identify the dependent module, source range, requested na
 
 ## Scalar phase
 
-The first phase indexes signed and Boolean constant declarations before the first executable member. It records public and private visibility, owner, source range, and scalar type. A source is copied through one generation-checked active lease, indexed, destroyed, and never retained for a dependent.
+`ModuleSymbols.w` walks complete members and gathers the scanner rows for
+signed and Boolean constants in declaration order. It keeps the original byte
+ranges and records the owner, visibility and type before evaluating any
+initializer. A forward reference can cross state, a type or a method. Each
+source uses one generation-checked lease. The compiler releases the lease
+before visiting the next module.
 
 A dependent edge receives the completed dependency's public-symbol count only after leaf-first order proves that dependency complete. Values, references, qualification, duplicate candidates, and constant-expression evaluation remain later phases. A declaration index is not a resolved constant table.
 
@@ -190,7 +195,7 @@ The initial product profile admits:
 - 512 local modules.
 - 3,072 direct imports.
 - 16,384 scalar symbol declarations across the closure.
-- 256 scalar constants in one module prefix.
+- 256 scalar constants per module.
 - 4,096 semantic source tokens per module.
 - 32,768 source bytes per module or active lease.
 - eight active source slots, with peak one during declaration indexing.
@@ -217,7 +222,8 @@ The seven-frame executor remains differential conformance evidence until step 9.
 - [x] Scalar products carry owner, archive name range, kind, visibility, and signed or Boolean type.
 - [x] Each local edge records its completed dependency's public-symbol count at header rank.
 - [x] A 257-module chain publishes 257 symbols, root import count one, peak source count one, and root generation 257.
-- [x] One module publishes exactly 256 scalar declarations. Declaration 257 fails before publication.
+- [x] One module publishes exactly 256 scalar declarations across intervening members. Declaration 257 fails before publication.
+- [x] The archive and typed source entries resolve constants after type and method declarations. Both preserve visibility and reject unresolved initializers.
 - [x] The 376-module measured symbol fixture publishes the complete declaration set with peak active source count one.
 - [x] Malformed constant syntax leaves product and completion publication untouched.
 - [x] `SymbolIdentities.w` gives every scalar product a package-archive-, module-source-, kind-, visibility-, type-, and name-bound SHA-256 identity after complete range validation. Chain endpoints match an independent Java digest.
