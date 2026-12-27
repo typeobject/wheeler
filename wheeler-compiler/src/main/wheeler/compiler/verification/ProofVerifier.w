@@ -1,7 +1,11 @@
-//! Checks the bounded classical proof records accepted by native bootstrap tools.
+//! Checks proof records against the final function and circuit tables.
+
 module wheeler.compiler.proof_verifier;
 
+import wheeler.compiler.artifact_directory;
+import wheeler.compiler.circuit_proofs;
 import wheeler.compiler.closure.generated_inverse_products;
+import wheeler.compiler.instruction_verifier;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.proof_rules;
 import wheeler.compiler.static_step_opcodes;
@@ -179,27 +183,58 @@ classical class ProofVerifier {
     return count;
   }
 
-  /// Verifies `proofs` under the bounded bootstrap profile.
-  public long verifyProofs(
+  private boolean validFunctionClaim(
     borrow byteview artifact,
-    long sectionCount,
-    long proofOffset,
-    long proofLength,
-    long functionsOffset,
-    long codeOffset,
-    long functionCount,
-    long stringCount,
-    long maxSteps
+    FunctionTables tables,
+    long maxSteps,
+    long row
   ) {
-    if (sectionCount == 6) {
-      return 1;
+    long subject = readUnsigned(artifact, row + 12, 4);
+    if (tables.count < subject + 1) {
+      return false;
     }
 
-    if (sectionCount == 7) {} else {
-      return 0;
+    long rule = readUnsigned(artifact, row + 8, 4);
+    long argument = readSigned(artifact, row + 16);
+    long descriptor = tables.functions + 4 + subject * DESCRIPTOR_BYTES;
+    if (rule == PROOF_GENERATED_INVERSE) {
+      // Bit zero marks every inverse-bearing form. The descriptor pass
+      // has already checked the flag combinations and both code ranges.
+      if (readUnsigned(artifact, descriptor + 8, 4) % 2 == 0) {
+        return false;
+      }
+
+      if (argument != -1) {
+        return false;
+      }
+
+      return verifyGeneratedInverse(artifact, descriptor, tables.code) == 1;
     }
 
-    long proofCount = readUnsigned(artifact, proofOffset, 4);
+    if (rule != PROOF_STATIC_STEP_BOUND) {
+      return false;
+    }
+
+    if (argument < 1) {
+      return false;
+    }
+
+    if (maxSteps < argument) {
+      return false;
+    }
+
+    long forward = readUnsigned(artifact, descriptor + 12, 4);
+    long length = readUnsigned(artifact, descriptor + 16, 4);
+    long steps = straightLineInstructionCount(artifact, tables.code + forward, length);
+    if (steps < 0) {
+      return false;
+    }
+
+    return steps < argument + 1;
+  }
+
+  private long checkedCount(borrow byteview artifact, Section proofs) {
+    long proofCount = readUnsigned(artifact, proofs.start, 4);
     if (proofCount < 1) {
       return 0;
     }
@@ -208,82 +243,114 @@ classical class ProofVerifier {
       return 0;
     }
 
-    if (differs(proofLength, 4 + proofCount * 24)) {
+    if (differs(proofs.length, 4 + proofCount * 24)) {
       return 0;
     }
 
-    long proof = 0;
-    while (proof < proofCount) limit 4096 {
-      long proofRow = proofOffset + 4 + proof * 24;
-      if (differs(readUnsigned(artifact, proofRow, 4), proof)) {
+    return proofCount;
+  }
+
+  private long checkedName(borrow byteview artifact, long strings, long index, long row) {
+    if (readUnsigned(artifact, row, 4) != index) {
+      return -1;
+    }
+
+    long name = readUnsigned(artifact, row + 4, 4);
+    if (strings < name + 1) {
+      return -1;
+    }
+
+    return name;
+  }
+
+  /// Interpreter admission must leave the buffer and region tables intact.
+  /// Look back over the names in the original certificate window.
+  public long verifyClassicalProofs(
+    borrow byteview artifact,
+    Section proofs,
+    FunctionTables tables,
+    long maxSteps
+  ) {
+    long count = checkedCount(artifact, proofs);
+    if (count == 0) {
+      return 0;
+    }
+
+    long index = 0;
+    while (index < count) limit 4096 {
+      long row = proofs.start + 4 + index * 24;
+      long name = checkedName(artifact, tables.strings, index, row);
+      if (name < 0) {
         return 0;
       }
 
-      if (readUnsigned(artifact, proofRow + 4, 4) < stringCount) {} else {
+      if (validFunctionClaim(artifact, tables, maxSteps, row) == false) {
         return 0;
       }
 
-      long rule = readUnsigned(artifact, proofRow + 8, 4);
-      long subject = readUnsigned(artifact, proofRow + 12, 4);
-      if (subject < functionCount) {} else {
+      long previous = proofs.start + 4;
+      while (previous < row) limit 4096 {
+        if (readUnsigned(artifact, previous + 4, 4) == name) {
+          return 0;
+        }
+
+        previous += 24;
+      }
+
+      index += 1;
+    }
+
+    return 1;
+  }
+
+  /// The first scratch column marks names across both subject namespaces.
+  public long verifyIndexedProofs(
+    borrow byteview artifact,
+    Section proofs,
+    FunctionTables tables,
+    long maxSteps,
+    long circuits,
+    borrow mut words scratch
+  ) {
+    long count = checkedCount(artifact, proofs);
+    if (count == 0) {
+      return 0;
+    }
+
+    long index = 0;
+    while (index < count) limit 4096 {
+      long row = proofs.start + 4 + index * 24;
+      long name = checkedName(artifact, tables.strings, index, row);
+      if (name < 0) {
         return 0;
       }
 
-      long descriptor = functionsOffset + 4 + subject * 40;
-      boolean proofValid = false;
-      if (rule == PROOF_GENERATED_INVERSE) {
-        long functionFlags = readUnsigned(artifact, descriptor + 8, 4);
-        // The descriptor pass has checked the flag combinations and
-        // both code ranges. Bit zero selects every inverse-bearing form.
-        if (functionFlags % 2 == 0) {
-          return 0;
-        }
-
-        long generatedArgumentByte = 0;
-        while (generatedArgumentByte < 8) limit 8 {
-          if (differs(artifact[proofRow + 16 + generatedArgumentByte], 255)) {
-            return 0;
-          }
-
-          generatedArgumentByte += 1;
-        }
-
-        proofValid = verifyGeneratedInverse(artifact, descriptor, codeOffset) == 1;
-      }
-
-      if (rule == PROOF_STATIC_STEP_BOUND) {
-        long staticBound = readSigned(artifact, proofRow + 16);
-        if (staticBound < 1) {
-          return 0;
-        }
-
-        if (maxSteps < staticBound) {
-          return 0;
-        }
-
-        long staticForwardOffset = readUnsigned(artifact, descriptor + 12, 4);
-        long staticForwardLength = readUnsigned(artifact, descriptor + 16, 4);
-        long staticSteps = straightLineInstructionCount(
-          artifact,
-          codeOffset + staticForwardOffset,
-          staticForwardLength
-        );
-        if (staticSteps < 0) {
-          return 0;
-        }
-
-        if (staticBound < staticSteps) {
-          return 0;
-        }
-
-        proofValid = true;
-      }
-
-      if (proofValid == false) {
+      if (scratch[name] == 3) {
         return 0;
       }
 
-      proof += 1;
+      set(scratch, name, 3);
+      long rule = readUnsigned(artifact, row + 8, 4);
+      boolean circuit = rule == PROOF_GENERATED_ADJOINT;
+      if (rule == PROOF_CIRCUIT_EQUIVALENCE) {
+        circuit = true;
+      }
+
+      if (circuit) {
+        long subject = readUnsigned(artifact, row + 12, 4);
+        long argument = readSigned(artifact, row + 16);
+        if (
+          validCircuitClaim(artifact, scratch, circuits, rule, subject, argument) == false
+        ) {
+          return 0;
+        }
+      } else {
+        if (validFunctionClaim(artifact, tables, maxSteps, row) == false) {
+          return 0;
+        }
+      }
+
+      index += 1;
     }
 
     return 1;

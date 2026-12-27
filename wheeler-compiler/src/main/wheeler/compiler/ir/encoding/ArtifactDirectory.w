@@ -12,6 +12,8 @@ classical class ArtifactDirectory {
   public const long DIRECTORY_BYTES = 32;
   /// Function descriptors contain ten unsigned four-byte fields.
   public const long DESCRIPTOR_BYTES = 40;
+  /// The bootstrap linker assigns IDs to at most this many distinct names.
+  public const long MAX_ARTIFACT_NAMES = 16384;
   private const long MAX_SECTIONS = 64;
   private const long MAGIC_LOW = 0x45454857;
   private const long MAGIC_HIGH = 0x0043424c;
@@ -135,6 +137,52 @@ classical class ArtifactDirectory {
   public Section sectionAt(borrow byteview artifact, long index) {
     long start = HEADER_BYTES + index * DIRECTORY_BYTES;
     return new Section(readSigned(artifact, start + 8), readSigned(artifact, start + 16));
+  }
+
+  /// A name ID identifies one spelling only if the directory is strictly
+  /// sorted. The previous payload ends at this row's length field.
+  public long artifactNameEnd(borrow byteview artifact, long cursor, long end, long previous) {
+    if (end - cursor < 4) {
+      return -1;
+    }
+
+    long length = readUnsigned(artifact, cursor, 4);
+    long start = cursor + 4;
+    if (length < 1) {
+      return -1;
+    }
+
+    if (4096 < length) {
+      return -1;
+    }
+
+    if (end - start < length) {
+      return -1;
+    }
+
+    long offset = 0;
+    while (offset < length) limit 4096 {
+      long value = artifact[start + offset];
+      if (value == 0) {
+        return -1;
+      }
+
+      if (127 < value) {
+        return -1;
+      }
+
+      offset += 1;
+    }
+
+    if (-1 < previous) {
+      if (
+        compareAsciiRanges(artifact, previous, cursor - previous, start, length) != -1
+      ) {
+        return -1;
+      }
+    }
+
+    return start + length;
   }
 
   /// Publishes only the active prefix of each validated product column.

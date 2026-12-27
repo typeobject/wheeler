@@ -95,6 +95,8 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         verifier + "InstructionVerifier.w", verifier + "AggregateVerifier.w",
         verifier + "StorageVerifier.w", verifier + "StaticStepOpcodes.w",
         verifier + "ProofVerifier.w", verifier + "ResultSlotVerifier.w",
+        verifier + "quantum/QuantumVerifier.w", verifier + "quantum/CircuitProofs.w",
+        "compiler/ir/quantum/QuantumForms.w",
         "compiler/closure/emission/CanonicalProductEmitter.w",
         "compiler/closure/linking/LinkedStringSection.w",
         "compiler/closure/linking/publication/AtomicLinkedContainer.w");

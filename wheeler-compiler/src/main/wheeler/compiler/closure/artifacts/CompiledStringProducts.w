@@ -6,8 +6,7 @@ import wheeler.compiler.artifact_directory;
 import wheeler.core.encoding.binary;
 
 classical class CompiledStringProducts {
-  private const long MAX_STRINGS = 16384;
-  private const long MAX_NAME = 4096;
+  private const long MAX_STRINGS = MAX_ARTIFACT_NAMES;
   private const long MAX_OFFSET = 9223372036854775807;
 
   /// Reports one source-local string window and the complete closure count.
@@ -32,31 +31,14 @@ classical class CompiledStringProducts {
     long end = strings.start + strings.length;
     long cursor = strings.start + 4;
     long previous = -1;
-    long previousLength = 0;
     long stubs = 0;
     long index = 0;
     while (index < count) limit MAX_STRINGS {
-      assert(3 < end - cursor);
-      long length = readUnsigned(artifact, cursor, 4);
+      long next = artifactNameEnd(artifact, cursor, end, previous);
+      assert(-1 < next);
       cursor += 4;
-      assert(0 < length);
-      assert(length < MAX_NAME + 1);
-      assert(length < end - cursor + 1);
-
-      long offset = 0;
-      while (offset < length) limit MAX_NAME {
-        long value = artifact[cursor + offset];
-        assert(0 < value);
-        assert(value < 128);
-        offset += 1;
-      }
-
-      if (-1 < previous) {
-        assert(compareAsciiRanges(artifact, previous, previousLength, cursor, length) < 0);
-      }
-
       if (artifact[cursor] == 126) {
-        assert(length == 3);
+        assert(next - cursor == 3);
         assert(stubs < 64);
         assert(artifact[cursor + 1] == hexDigit(stubs / 16));
         assert(artifact[cursor + 2] == hexDigit(stubs % 16));
@@ -66,8 +48,7 @@ classical class CompiledStringProducts {
       }
 
       previous = cursor;
-      previousLength = length;
-      cursor += length;
+      cursor = next;
       index += 1;
     }
 
