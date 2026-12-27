@@ -160,6 +160,8 @@ final class NativeCompilerInstructionOwnershipProductsExampleTest {
             set(instructions, 4096, 0);
             set(instructions, 8192, 0);
             set(instructions, 12288, 0x0500);
+            set(instructions, 16384, 4);
+            set(instructions, 20480, 40);
             set(selectors, 0, 1);
             eventCount = deriveComposedInstructionOwnershipProducts(
               source,
