@@ -363,6 +363,7 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   void keepsBinaryCompilationWithinTheScannerAndFrameLimits() throws Exception {
     checkFrames(
         "MinimalCompiler.w",
+        "compiler/closure/ClosurePlan.w",
         "compiler/closure/inputs/CompilerExecution.w",
         "compiler/closure/products/CountedConstantExecutor.w",
         "compiler/closure/products/ProductRootSource.w");

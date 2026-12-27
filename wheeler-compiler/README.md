@@ -36,6 +36,9 @@ All paths below are relative to `src/main/wheeler`.
 `compiler/Core.w` lowers and verifies a single source. `compiler/Driver.w`
 provides the library API. `MinimalCompiler.w` takes one binary input and a
 caller-owned output buffer. It publishes the verified artifact length.
+A header query (`0xfffffffc`) returns module and import byte ranges for
+up to 512 original files. It uses the same scanner and header checks as
+source compilation. The query leaves the artifact verification flag clear.
 
 The first four bytes give an unsigned little-endian selector. Zero selects
 one strict UTF-8 source in the scalar profile. `0xfffffffe` selects one to

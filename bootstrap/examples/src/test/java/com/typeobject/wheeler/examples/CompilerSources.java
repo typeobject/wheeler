@@ -143,7 +143,7 @@ public final class CompilerSources {
     return modules;
   }
 
-  /** Returns the canonical local dependency closure rooted at one compiler module. */
+  /** Returns the compiler module and the compiler and core sources it imports. */
   public static Map<String, String> moduleClosure(String rootModule) throws IOException {
     return moduleClosure(rootModule, List.of());
   }
@@ -165,10 +165,17 @@ public final class CompilerSources {
     var paths = new ArrayList<>(fixtures);
     targetPaths("library").forEach(path -> paths.add(ROOT.resolve(path)));
 
+    // A compiler module can reach core through a transitive import. Walk
+    // those edges here so fixtures need not guess which readers to add.
+    paths.add(CoreSources.path("encoding/Binary.w"));
+    paths.add(CoreSources.path("encoding/FixedBinary.w"));
+    paths.add(CoreSources.path("crypto/Sha256.w"));
+
     Map<String, ModuleSource> byName = new LinkedHashMap<>();
     for (Path path : paths) {
       String logicalPath = path.startsWith(ROOT) ? ROOT.relativize(path).toString()
-          : FIXTURES.relativize(path).toString();
+          : path.startsWith(FIXTURES) ? FIXTURES.relativize(path).toString()
+          : path.getFileName().toString();
       String source = Files.readString(path);
       SourceModuleInspection.Header header = SourceModuleInspection.inspect(
           source.getBytes(StandardCharsets.UTF_8));
@@ -190,9 +197,12 @@ public final class CompilerSources {
   private static void collectModule(
       String name,
       Map<String, ModuleSource> byName,
-      Map<String, String> closure) {
+      Map<String, String> closure) throws IOException {
     ModuleSource module = byName.get(name);
-    if (module == null || closure.containsKey(module.logicalPath())) {
+    if (module == null) {
+      throw new IOException("Missing compiler dependency " + name);
+    }
+    if (closure.containsKey(module.logicalPath())) {
       return;
     }
     for (String imported : module.imports()) {

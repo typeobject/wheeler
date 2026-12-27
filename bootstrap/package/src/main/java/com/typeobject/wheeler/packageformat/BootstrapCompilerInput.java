@@ -23,6 +23,30 @@ public final class BootstrapCompilerInput {
     return sourceFrame(-3, files, root);
   }
 
+  /** Ask the seed for module and import ranges without a precomputed graph. */
+  public static byte[] headers(List<byte[]> files) {
+    if (files.isEmpty() || files.size() > 512) {
+      throw new IllegalArgumentException("Invalid module count");
+    }
+
+    int size = Integer.BYTES + Short.BYTES;
+    for (byte[] file : files) {
+      checkSource(file.length);
+      size += Short.BYTES + file.length;
+    }
+
+    var frame = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
+    frame.putInt(-4).putShort((short) files.size());
+    files.forEach(file -> frame.putShort((short) file.length).put(file));
+    return frame.array();
+  }
+
+  private static void checkSource(int length) {
+    if (length < 1 || length > 32_768) {
+      throw new IllegalArgumentException("Invalid source length");
+    }
+  }
+
   private static byte[] sourceFrame(int selector, List<byte[]> files, int root) {
     if (files.isEmpty() || files.size() > 8 || root < 0 || root >= files.size()) {
       throw new IllegalArgumentException("Invalid source count or root");
@@ -30,9 +54,7 @@ public final class BootstrapCompilerInput {
 
     int size = Integer.BYTES + 2 + files.size() * Integer.BYTES;
     for (byte[] file : files) {
-      if (file.length < 1 || file.length > 32_768) {
-        throw new IllegalArgumentException("Invalid source length");
-      }
+      checkSource(file.length);
       size += file.length;
     }
 
