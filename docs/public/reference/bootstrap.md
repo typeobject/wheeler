@@ -196,6 +196,11 @@ the same lookup for parameters and results. A public signature cannot expose
 a private type. A byte view or slice cannot escape as a result. The locked
 frame admits one leaf library.
 
+The typed compiler recognizes `checkpoint()` and `commit()` as empty,
+unqualified call statements. Each counts as one step. A checkpoint marks the
+history in either direction. A commit discards the rewind log, so a reversible
+function cannot contain one. Coverage keeps both transitions.
+
 A reversible `long` function can name several binary expressions and return
 one name. Each left operand must be a parameter. The right operand can be
 another parameter or a signed constant. The compiler checks all bindings.
@@ -423,7 +428,7 @@ metadata handoff, not complete nominal source compilation.
 
 Source keywords, Boolean literals, primitive types, intrinsics, and native test
 metadata now use exact word codes instead of token hashes. The fixed vocabulary
-contains 83 spellings and does not limit identifier length. The longest intrinsic,
+contains 85 spellings and does not limit identifier length. The longest intrinsic,
 `setOutputLength`, takes a mutable bytes loan and a signed length. A compiled
 entry can read a byte view, write bytes and publish the used part of the output.
 

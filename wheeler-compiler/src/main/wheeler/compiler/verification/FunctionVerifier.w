@@ -243,7 +243,14 @@ classical class FunctionVerifier {
     long start,
     long length
   ) {
-    BodyTypes body = new BodyTypes(row.locals, types, result, slot, entry);
+    BodyTypes body = new BodyTypes(
+      row.locals,
+      types,
+      result,
+      slot,
+      entry,
+      0 < row.inverseBytes
+    );
     return verifiedInstructionCount(artifact, tables, body, tables.code + start, length);
   }
 

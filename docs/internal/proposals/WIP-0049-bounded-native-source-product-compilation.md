@@ -256,6 +256,10 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
   preserved parameters. It emits only the returned relation and its inverse.
   Tests compare `ReversibleResult.w`, grouped operands and multiple bindings
   with stage 0. They reject invalid unused relations before publication.
+- [x] The typed compiler emits `checkpoint()` and `commit()` as zero-operand
+  instructions. Both count toward step proofs. A checkpoint inverts to itself.
+  The writer and verifier reject a commit in either reversible stream. Tests
+  compare `CalibrationCompiler.w` with stage 0 and replay the post-commit log.
 - [ ] Every physical compiler module publishes one source-local product artifact.
   The selected set uses direct structured products for callable bodies and canonical
   empty products for callable-free owners. Imported calls resolve from copied names,
@@ -276,7 +280,7 @@ rather than clearing or copying full capacities. The
 
 [WIP-0497](WIP-0497-exact-source-word-admission.md) replaces token hashes with exact
 word codes across compiler and native test-source consumers. The shared
-vocabulary has 83 spellings. Sentinel-prefixed ASCII lanes keep length and
+vocabulary has 85 spellings. Sentinel-prefixed ASCII lanes keep length and
 order without collisions. Unknown words return zero. The 15-byte word limit
 does not shorten identifiers or source leases.
 
