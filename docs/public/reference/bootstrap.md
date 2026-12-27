@@ -18,6 +18,36 @@ The repository does not yet contain `wheeler.bootstrap.yaml` because the Wheeler
 compiler has not completed that self-hosting gate. Creating the manifest early
 would give an absent event a convincing seal.
 
+## Build one compiler stage
+
+Run these commands from the workspace root. Use a new output path for each
+stage. The first command builds the compiler with stage 0. The second runs
+that compiler on the same locked packages. Use a seed you already trust.
+The single-stage command does not establish the seed's ancestry.
+
+```bash
+./bootstrap/gradlew -p bootstrap :tools:wheeler \
+  --args='bootstrap-compiler . --output build/stage1.wbc'
+./bootstrap/gradlew -p bootstrap :tools:wheeler \
+  --args='bootstrap-compiler . --output build/stage2.wbc --seed build/stage1.wbc --compare build/stage1.wbc'
+cmp build/stage1.wbc build/stage2.wbc
+```
+
+`bootstrap-compiler` snapshots `wheeler-compiler` and `wheeler-core` once per
+invocation. The compiler must name one exact normal dependency on the core
+release. The host checks the lock and derives each module graph from the
+snapshot. Both roots must match their target paths. The compiler tool cannot
+be a test target. The core package must have exactly one modular library
+and no dependencies.
+
+The host checks the binary entry, verifies the original container and
+requires a byte-identical round trip. With `--seed`, the VM sees only the
+locked frame and a fixed output buffer. The host compares the complete
+output against `--compare` and reports the first differing byte. It uses
+the reference directory to locate the section. Publication links a complete
+temporary file to a new path in the same directory. The command fails if
+the path already exists or the filesystem cannot create hard links.
+
 ## Present stage-0 work
 
 Ordinary acceptance begins by rebuilding the alternate Java seed from source:

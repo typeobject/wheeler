@@ -195,6 +195,10 @@ final class LockedPackageSet {
     return Map.copyOf(artifacts);
   }
 
+  PackageLock lock() {
+    return lock;
+  }
+
   Map<String, String> moduleSources() {
     return allModuleSources();
   }

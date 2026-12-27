@@ -620,15 +620,19 @@ final class PackageProject {
   }
 
   static void writeAtomically(Path destination, byte[] bytes) throws IOException {
-    writeAtomically(destination, bytes, false);
+    writeAtomically(destination, bytes, /* executable= */ false, /* replace= */ true);
+  }
+
+  static void writeNewAtomically(Path destination, byte[] bytes) throws IOException {
+    writeAtomically(destination, bytes, /* executable= */ false, /* replace= */ false);
   }
 
   static void writeExecutableAtomically(Path destination, byte[] bytes) throws IOException {
-    writeAtomically(destination, bytes, true);
+    writeAtomically(destination, bytes, /* executable= */ true, /* replace= */ true);
   }
 
   private static void writeAtomically(
-      Path destination, byte[] bytes, boolean executable) throws IOException {
+      Path destination, byte[] bytes, boolean executable, boolean replace) throws IOException {
     Path absolute = destination.toAbsolutePath().normalize();
     Path parent = absolute.getParent();
     if (parent == null) {
@@ -646,6 +650,14 @@ final class PackageProject {
       if (executable) {
         setExecutable(temporary);
       }
+
+      // An atomic move may overwrite a destination created after preflight.
+      // A new bootstrap artifact must never replace an input or prior stage.
+      if (!replace) {
+        Files.createLink(absolute, temporary);
+        return;
+      }
+
       try {
         Files.move(
             temporary,
