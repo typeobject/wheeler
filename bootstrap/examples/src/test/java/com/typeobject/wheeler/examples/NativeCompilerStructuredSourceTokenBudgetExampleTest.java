@@ -37,8 +37,11 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   @Test
-  void keepsTheAggregateCompilerWithinTheNativeTokenArena() throws Exception {
-    checkOwner("compiler/closure/products/source/AggregateCompiledCallableBodies.w");
+  void keepsTheAggregateCompilerWithinTheNativeTokenAndFrameLimits() throws Exception {
+    String source = "compiler/closure/products/source/";
+    checkFrames(source + "AggregateCompiledCallableBodies.w",
+        source + "aggregate/AggregateSourceBindings.w",
+        source + "aggregate/AggregatePrimitiveCompiler.w");
   }
 
   @Test
@@ -282,7 +285,6 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
         closure + "linking/executable/ExecutableProducts.w",
         closure + "linking/executable/ExecutableTypes.w",
         closure + "linking/source/SourceCallRelocationLinkProducts.w",
-        closure + "products/source/aggregate/AggregatePrimitiveCompiler.w",
         closure + "products/source/fronts/SourceCallableFrontProducts.w",
         closure + "products/source/imports/ImportedStructuredArchiveModuleCompiler.w");
   }
@@ -363,10 +365,6 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
             () -> function.name() + " needs " + function.localCount() + " locals");
       }
     }
-  }
-
-  private static void checkOwner(String owner) throws Exception {
-    checkOwner(scanner(), owner);
   }
 
   private static Program scanner() throws Exception {

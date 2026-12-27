@@ -2,9 +2,20 @@
 
 module wheeler.compiler.closure.aggregate_primitive_compiler;
 
+import wheeler.compiler.closure.aggregate_expression_projection;
+import wheeler.compiler.closure.aggregate_instruction_composition;
+import wheeler.compiler.closure.aggregate_placeholder_placements;
+import wheeler.compiler.closure.aggregate_source_bindings;
+import wheeler.compiler.closure.aggregate_source_projection;
 import wheeler.compiler.closure.archive_structured_source_module_compiler;
 import wheeler.compiler.closure.callable_signature_products;
 import wheeler.compiler.closure.callable_type_products;
+import wheeler.compiler.closure.compiled_function_products;
+import wheeler.compiler.closure.imported_callable_stubs;
+import wheeler.compiler.closure.imported_nominal_carrier_projections;
+import wheeler.compiler.closure.imported_nominal_references;
+import wheeler.compiler.closure.local_nominal_carriers;
+import wheeler.compiler.closure.primitive_placeholder_projection;
 import wheeler.compiler.closure.source_callable_front_products;
 import wheeler.compiler.closure.source_classical_proofs;
 import wheeler.compiler.closure.source_product_artifact;
@@ -31,6 +42,267 @@ classical class AggregatePrimitiveCompiler {
   private const long PRODUCT_BYTES = PRODUCT_WORDS * WORD_BYTES + MAX_SOURCE_BYTES;
   private const long PRODUCT_BUFFERS = CALLABLE_FRONT_COLUMNS + CALLABLE_TYPE_COLUMNS
     + PARAMETER_FRONT_COLUMNS + PARAMETER_TYPE_COLUMNS + TOKEN_COLUMNS + 2 + SOURCE_BUFFERS;
+
+  /// Counts the primitive source bytes and distinct imported descriptors.
+  public record AggregateProjection(long length, long projectionCount) {}
+
+  // Keep original offsets while erasing declarations and expressions.
+  // Replacing local nominal names is the first step that changes lengths.
+  private long localProjection(
+    borrow mut region arena,
+    AggregateDimensions counts,
+    borrow byteview archive,
+    long start,
+    long length,
+    borrow mut words aggregates,
+    borrow mut words operations,
+    borrow mut words references,
+    borrow mut words projections,
+    borrow mut words carriers,
+    borrow mut bytes output
+  ) {
+    bytes declarations = allocateBytes(arena, MAX_SOURCE_BYTES);
+    long end = writeSourceWithoutAggregateDeclarations(
+      archive,
+      start,
+      length,
+      counts.aggregates,
+      aggregates,
+      declarations
+    );
+    bytes expressions = allocateBytes(arena, MAX_SOURCE_BYTES);
+    end = writeSourceWithoutAggregateExpressions(
+      declarations,
+      0,
+      end,
+      counts.operations,
+      operations,
+      expressions
+    );
+    drop(declarations);
+
+    LocalNominalCarrierPlan result = writeLocalNominalCarriers(
+      expressions,
+      end,
+      counts.references,
+      references,
+      projections,
+      carriers,
+      output
+    );
+    assert(result.valid);
+    drop(expressions);
+    return result.length;
+  }
+
+  /// Checks both imported views against the same call rewrite. The counted
+  /// primitive compiler receives only the final carrier window.
+  public AggregateProjection stageAggregateProjection(
+    borrow mut region arena,
+    AggregateDimensions counts,
+    borrow byteview archive,
+    long start,
+    long length,
+    long owner,
+    borrow mut words aggregates,
+    borrow mut words operations,
+    borrow mut words references,
+    borrow mut words localProjections,
+    borrow mut words localCarriers,
+    borrow mut words imports,
+    borrow mut words functions,
+    borrow mut words locals,
+    borrow mut words importedAggregates,
+    borrow mut words projections,
+    borrow mut words carriers,
+    borrow mut words calls,
+    borrow mut words effects,
+    borrow mut words first,
+    borrow mut words arities,
+    borrow mut words results,
+    borrow mut words types,
+    borrow mut words modes,
+    borrow mut bytes output
+  ) {
+    ImportedNominalCarrierProjectionPlan mapped = publishImportedNominalCarrierProjections(
+      owner,
+      counts.imports,
+      imports,
+      functions,
+      locals,
+      importedAggregates,
+      carriers
+    );
+    assert(mapped.projectionCount == counts.imports);
+
+    bytes localSource = allocateBytes(arena, MAX_SOURCE_BYTES);
+    long localLength = localProjection(
+      arena,
+      counts,
+      archive,
+      start,
+      length,
+      aggregates,
+      operations,
+      references,
+      localProjections,
+      localCarriers,
+      localSource
+    );
+    bytes stubs = allocateBytes(arena, MAX_SOURCE_BYTES);
+    ImportedCallableStubPlan rewritten = writeImportedCallableStubs(
+      localSource,
+      0,
+      localLength,
+      counts.calls,
+      calls,
+      effects,
+      first,
+      arities,
+      results,
+      types,
+      modes,
+      stubs
+    );
+    drop(localSource);
+
+    bytes names = allocateBytes(arena, MAX_SOURCE_BYTES);
+    ImportedNominalReferencePlan nominal = writeImportedNominalReferences(
+      archive,
+      start,
+      length,
+      stubs,
+      0,
+      rewritten.length,
+      owner,
+      counts.firstRecord,
+      counts.firstVariant,
+      counts.imports,
+      imports,
+      counts.calls,
+      calls,
+      importedAggregates,
+      projections,
+      names
+    );
+    assert(nominal.projectionCount < counts.imports + 1);
+    drop(names);
+
+    ImportedNominalCarrierPlan projected = writeImportedNominalCarriers(
+      archive,
+      start,
+      length,
+      stubs,
+      0,
+      rewritten.length,
+      counts.imports,
+      imports,
+      counts.calls,
+      calls,
+      importedAggregates,
+      output
+    );
+    assert(projected.referenceCount == counts.imports);
+    drop(stubs);
+    return new AggregateProjection(projected.length, nominal.projectionCount);
+  }
+
+  /// Indexes the verified primitive artifact and splices the supplemental
+  /// instructions into its function and direction runs. Drop both indexes
+  /// before returning the final count to the publication phase.
+  public long composeAggregateBody(
+    borrow mut region arena,
+    borrow byteview artifact,
+    SourceProductArtifactPlan result,
+    long count,
+    borrow mut words operations,
+    borrow mut words destinations,
+    borrow mut words placements,
+    borrow byteview code,
+    long length,
+    borrow mut words functions,
+    borrow mut words instructions,
+    borrow mut words selectors
+  ) {
+    words originalFunctions = allocate(arena, 640);
+    words originalInstructions = allocate(arena, 24576);
+    CompiledFunctionPlan original = indexCompiledFunctionProducts(
+      artifact,
+      result.length,
+      originalFunctions,
+      originalInstructions
+    );
+    assert(original.functionCount == result.functionCount);
+
+    // The placement pass writes back to its input table. Preserve both
+    // owner columns until it has identified every placeholder.
+    words owners = allocate(arena, 256);
+    words directions = allocate(arena, 256);
+    long row = 0;
+    while (row < count) limit 256 {
+      set(owners, row, placements[row]);
+      set(directions, row, placements[256 + row]);
+      row += 1;
+    }
+
+    AggregatePlaceholderPlacementPlan exact = deriveAggregatePlaceholderPlacements(
+      artifact,
+      result.length,
+      original.functionCount,
+      original.instructionCount,
+      originalInstructions,
+      count,
+      operations,
+      destinations,
+      owners,
+      directions,
+      placements
+    );
+    assert(exact.valid);
+    drop(directions);
+    drop(owners);
+
+    words projectedFunctions = allocate(arena, 640);
+    words projectedInstructions = allocate(arena, 24576);
+    words projectedPlacements = allocate(arena, 768);
+    PrimitivePlaceholderProjectionPlan projected = projectPrimitiveAggregatePlaceholders(
+      artifact,
+      result.length,
+      original.functionCount,
+      originalFunctions,
+      original.instructionCount,
+      originalInstructions,
+      count,
+      operations,
+      destinations,
+      placements,
+      projectedFunctions,
+      projectedInstructions,
+      projectedPlacements
+    );
+    assert(projected.valid);
+    drop(originalInstructions);
+    drop(originalFunctions);
+
+    AggregateCompositionPlan composition = composeAggregateInstructionProducts(
+      original.functionCount,
+      projectedFunctions,
+      projected.instructionCount,
+      projectedInstructions,
+      count,
+      code,
+      length,
+      projectedPlacements,
+      functions,
+      instructions,
+      selectors
+    );
+    assert(composition.valid);
+    drop(projectedPlacements);
+    drop(projectedInstructions);
+    drop(projectedFunctions);
+    return composition.instructionCount;
+  }
 
   private void requirePrimitiveSourceWindow(
     borrow byteview source,

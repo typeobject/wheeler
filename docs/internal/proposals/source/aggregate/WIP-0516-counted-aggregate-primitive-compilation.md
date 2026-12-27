@@ -90,24 +90,20 @@ Keep that distinction explicit and do not raise the interpreter limit to hide it
 
 Describe each workspace as the sum of its named column extents and byte buffers.
 Count simultaneous storage and lifetime buffer identities separately. The current
-aggregate orchestrator reserves 2,268,704 bytes and uses 39 lifetime buffer
-identities. WIP-0522 removes the redundant exact-source copy from WIP-0519's
-40-ID path. The reservation derives from 249,280 word cells,
-seven simultaneous source buffers, and three code/digest buffers. It is not
-permission to add unmeasured storage or assume spare capacity.
+aggregate caller reserves 1,955,360 bytes and uses 39 lifetime buffer
+identities. WIP-0522 accounts for 187,584 output words, 51,200 scratch words
+at the composition peak, and 45,088 bytes for code and the digest. Projection
+drops its source buffers before composition starts.
 
 The scalar orchestrator already uses 4,063 of 4,096 raw token slots. Extract a
 coherent owner instead of extending that file past the scanner bound. Keep
 parameter transport within the existing callable ABI. Do not solve a large
 signature by increasing argument, frame, scanner, source, or VM limits.
 
-The aggregate adapter also needs phase extraction. WIP-0519 used 55 parameters
-and 1,247 stage-0 locals, compared with 1,199 locals before that repair. The
-request-based adapter first used 56 parameters and 1,308 locals. Extracting value,
-operation, preflight, and publication phases reduces it to 828 locals. Both
-parameter lists fit, but neither complete frame meets the 256-local native bound.
-Do not substitute buffer accounting or a stage-0-built consumer for native
-compilation of this physical owner.
+The aggregate caller now uses 56 parameters and 238 locals. WIP-0522 splits
+binding, projection, and composition by scratch lifetime. The largest frame
+uses 249 locals. Native compilation of the complete physical package remains
+a separate gate.
 
 ## Evidence required
 
@@ -133,13 +129,11 @@ composition. Its original intact nominal fixture reaches this path with no
 
 The primitive owner reserves 1,146,904 bytes and 25 buffer identities from its
 callable, parameter, token, and source columns. Its first compiled frame used
-275 locals. Extracting window preflight produces 67-local validation and a
-234-local orchestrator under the unchanged 256-local bound. The aggregate
-orchestrator still exceeds that bound. WIP-0522 records the extracted phases and
-the remaining frame requirement. All twenty publication backings now receive
-preallocation validation. The publication replay and late nominal rejection
-checks pass. Three
-additional failures reach the counted primitive boundary and preserve complete
+275 locals. The window check uses 67 locals and primitive compilation uses
+237. The aggregate caller checks all twenty publication backings and the
+source counts before allocating a region. The publication replay and late
+nominal rejection checks pass. Three additional failures reach the counted
+primitive boundary and preserve complete
 prepared caller state for invalid entry intent, mismatched scalar counts, and
 an invalid unused scalar row. The fixture's scalar table, start table, and
 positive empty-name backing add 1,048,585 bytes and three buffer identities.
