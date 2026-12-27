@@ -1,9 +1,8 @@
-//! Binds source-local signed state initializers from shared fronts and scoped constants.
+//! Binds signed state initializers from shared fronts and scoped constants.
 
 module wheeler.compiler.closure.source_global_products;
 
 import wheeler.compiler.closure.source_global_schema;
-import wheeler.compiler.closure.source_string_ranges;
 import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.constant_expressions;
 import wheeler.compiler.keyword_tokens;
@@ -16,20 +15,14 @@ import wheeler.compiler.tokens;
 classical class SourceGlobalProducts {
   private const long MODULE_RANGE_WORDS = 2;
   private const long FRONT_COLUMNS = 2;
-
-  /// Sizes private module coordinates and two declaration-front columns.
-  public const long SOURCE_GLOBAL_FRONT_ROWS = MODULE_RANGE_WORDS + MAX_SOURCE_GLOBALS
-    * FRONT_COLUMNS;
-
-  private const long WORD_BYTES = 8;
-  private const long STAGING_BYTES = SOURCE_GLOBAL_ROWS * WORD_BYTES + SOURCE_GLOBAL_NAMES;
-  private const long STAGING_BUFFERS = 2;
   private const long FRONT_NAME_ROW = MODULE_RANGE_WORDS;
-  private const long FRONT_END_ROW = FRONT_NAME_ROW + MAX_SOURCE_GLOBALS;
   private const long CLASS_PREFIX_TOKENS = 4;
   private const long INITIALIZER_OFFSET = 2;
   private const long TERMINATOR_TOKENS = 1;
-  private const long ASCII_RADIX = 128;
+
+  /// Sizes the module coordinates and two front columns for a source-local artifact.
+  public const long SOURCE_GLOBAL_FRONT_ROWS = MODULE_RANGE_WORDS + MAX_SOURCE_GLOBALS
+    * FRONT_COLUMNS;
 
   /// Reports one complete declaration-ordered state window and its copied name extent.
   public record SourceGlobalPlan(long globalCount, long nameBytes, boolean valid) {}
@@ -38,7 +31,8 @@ classical class SourceGlobalProducts {
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
-    borrow mut words fronts
+    borrow mut words fronts,
+    long rows
   ) {
     long token = 0;
     while (token < MAX_COMPILER_TOKENS) limit MAX_COMPILER_TOKENS {
@@ -49,199 +43,43 @@ classical class SourceGlobalProducts {
     }
 
     long front = 0;
-    while (front < SOURCE_GLOBAL_FRONT_ROWS) limit SOURCE_GLOBAL_FRONT_ROWS {
+    while (front < rows) limit MODULE_RANGE_WORDS + LINKED_STATE_ROWS * FRONT_COLUMNS {
       set(fronts, front, 0);
       front += 1;
     }
   }
 
-  private SourceGlobalPlan bindGlobals(
+  private long collectGlobals(
     borrow utf8 source,
-    borrow byteview constantNames,
-    borrow mut words constants,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
     borrow mut words fronts,
-    long globalCount,
-    long nameStart,
-    borrow mut bytes names,
-    long productStart,
-    borrow mut words products
+    long stride
   ) {
-    region staging = new region(/* bytes= */ STAGING_BYTES, /* allocations= */ STAGING_BUFFERS);
-    words staged = allocate(staging, SOURCE_GLOBAL_ROWS);
-    bytes copiedNames = allocateBytes(staging, SOURCE_GLOBAL_NAMES);
-    boolean valid = true;
-    long nameBytes = 0;
-    long global = 0;
-    while (global < globalCount) limit MAX_SOURCE_GLOBALS {
-      long nameToken = fronts[FRONT_NAME_ROW + global];
-      long length = lengths[nameToken];
-      ExpressionValue initial = evaluateScalarExpressionWithProducts(
-        source,
-        starts,
-        lengths,
-        /* firstDeclaration= */ 0,
-        /* memberStart= */ 0,
-        nameToken + INITIALIZER_OFFSET,
-        fronts[FRONT_END_ROW + global] - TERMINATOR_TOKENS,
-        constantNames,
-        constants
-      );
-      if (initial.valid == false) {
-        valid = false;
-        break;
-      }
-
-      if (initial.signed == false) {
-        valid = false;
-        break;
-      }
-
-      long copied = 0;
-      while (copied < length) limit SOURCE_GLOBAL_NAME_BYTES {
-        long scalar = utf8Scalar(source, starts[nameToken] + copied);
-        if (ASCII_RADIX < scalar + 1) {
-          valid = false;
-          break;
-        }
-
-        setByte(copiedNames, nameBytes + copied, scalar);
-        copied += 1;
-      }
-
-      long earlier = 0;
-      while (earlier < global) limit MAX_SOURCE_GLOBALS {
-        if (staged[SOURCE_GLOBAL_LENGTH_ROW + earlier] == length) {
-          if (
-            compareSourceStringRanges(
-              copiedNames,
-              staged[earlier],
-              length,
-              copiedNames,
-              nameBytes,
-              length
-            ) == 0
-          ) {
-            valid = false;
-            break;
-          }
-        }
-
-        earlier += 1;
-      }
-
-      if (valid == false) {
-        break;
-      }
-
-      set(staged, global, nameBytes);
-      set(staged, SOURCE_GLOBAL_LENGTH_ROW + global, length);
-      set(staged, SOURCE_GLOBAL_VALUE_ROW + global, initial.value);
-      set(staged, SOURCE_GLOBAL_DECLARATION_ROW + global, starts[nameToken]);
-      nameBytes += length;
-      global += 1;
-    }
-
-    if (bufferLength(names) - nameStart < nameBytes) {
-      valid = false;
-    }
-
-    clearScratch(kinds, starts, lengths, fronts);
-    if (valid == false) {
-      globalCount = 0;
-      nameBytes = 0;
-    }
-
-    SourceGlobalPlan result = new SourceGlobalPlan(globalCount, nameBytes, valid);
-    if (valid) {
-      long nameByte = 0;
-      while (nameByte < nameBytes) limit SOURCE_GLOBAL_NAMES {
-        setByte(names, nameStart + nameByte, copiedNames[nameByte]);
-        nameByte += 1;
-      }
-
-      long published = 0;
-      while (published < globalCount) limit MAX_SOURCE_GLOBALS {
-        set(products, productStart + published, nameStart + staged[published]);
-        set(
-          products,
-          productStart + SOURCE_GLOBAL_LENGTH_ROW + published,
-          staged[SOURCE_GLOBAL_LENGTH_ROW + published]
-        );
-        set(
-          products,
-          productStart + SOURCE_GLOBAL_VALUE_ROW + published,
-          staged[SOURCE_GLOBAL_VALUE_ROW + published]
-        );
-        set(
-          products,
-          productStart + SOURCE_GLOBAL_DECLARATION_ROW + published,
-          staged[SOURCE_GLOBAL_DECLARATION_ROW + published]
-        );
-        published += 1;
-      }
-    }
-
-    drop(copiedNames);
-    drop(staged);
-    drop(staging);
-    return result;
-  }
-
-  /// Binds every state front without reading dependency bodies or treating state as constant.
-  /// Supplied scalar products must already include visible local and imported constants.
-  /// Effects: clears private scanner scratch on return and publishes only a valid batch.
-  /// Caller name prefixes, product prefixes, and unused tails survive success and rejection.
-  /// A state-free source consumes no additional owned buffer or region.
-  public SourceGlobalPlan materializeSourceGlobalProducts(
-    borrow utf8 source,
-    borrow byteview constantNames,
-    borrow mut words constants,
-    borrow mut words kinds,
-    borrow mut words starts,
-    borrow mut words lengths,
-    borrow mut words fronts,
-    long nameStart,
-    borrow mut bytes names,
-    long productStart,
-    borrow mut words products
-  ) {
-    assert(bufferLength(kinds) == MAX_COMPILER_TOKENS);
-    assert(bufferLength(starts) == MAX_COMPILER_TOKENS);
-    assert(bufferLength(lengths) == MAX_COMPILER_TOKENS);
-    assert(SOURCE_GLOBAL_FRONT_ROWS - 1 < bufferLength(fronts));
-    assert(-1 < nameStart);
-    assert(nameStart < bufferLength(names) + 1);
-    assert(-1 < productStart);
-    assert(productStart < bufferLength(products) + 1);
-    assert(SOURCE_GLOBAL_ROWS < bufferLength(products) - productStart + 1);
-
     long tokenCount = scanSemanticTokens(source, kinds, starts, lengths);
-    boolean valid = 0 < tokenCount;
-    long body = -1;
-    if (valid) {
-      body = moduleBodyStart(source, kinds, starts, lengths, fronts, tokenCount);
-      valid = -1 < body;
+    if (tokenCount < 1) {
+      return -1;
     }
 
-    if (valid) {
-      valid = classPrefixValid(source, kinds, starts, lengths, body, tokenCount);
+    long body = moduleBodyStart(source, kinds, starts, lengths, fronts, tokenCount);
+    if (body < 0) {
+      return -1;
+    }
+
+    if (classPrefixValid(source, kinds, starts, lengths, body, tokenCount) == false) {
+      return -1;
     }
 
     long cursor = body + CLASS_PREFIX_TOKENS;
-    long globalCount = 0;
-    boolean closed = false;
-    while (valid) limit MAX_COMPILER_TOKENS {
-      if (cursor < tokenCount) {} else {
-        valid = false;
-        break;
-      }
-
+    long count = 0;
+    while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
       if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
-        closed = cursor + 1 == tokenCount;
-        break;
+        if (cursor + 1 == tokenCount) {
+          return count;
+        }
+
+        return -1;
       }
 
       SourceMemberFront front = sourceMemberFront(
@@ -253,56 +91,194 @@ classical class SourceGlobalProducts {
         cursor
       );
       if (front.valid == false) {
-        valid = false;
-        break;
+        return -1;
       }
 
       if (front.kind == TOKEN_STATE) {
-        if (MAX_SOURCE_GLOBALS < globalCount + 1) {
-          valid = false;
-          break;
+        if (count == stride) {
+          return -1;
         }
 
         if (SOURCE_GLOBAL_NAME_BYTES < lengths[front.nameToken]) {
-          valid = false;
-          break;
+          return -1;
         }
 
-        set(fronts, FRONT_NAME_ROW + globalCount, front.nameToken);
-        set(fronts, FRONT_END_ROW + globalCount, front.nextToken);
-        globalCount += 1;
+        set(fronts, FRONT_NAME_ROW + count, front.nameToken);
+        set(fronts, FRONT_NAME_ROW + stride + count, front.nextToken);
+        count += 1;
       }
 
       cursor = front.nextToken;
     }
 
-    if (closed == false) {
-      valid = false;
+    return -1;
+  }
+
+  // The scanner restricts value names to ASCII. Keep their token indices
+  // until every name and initializer passes. Once a value is known its
+  // expression end is dead, so the second front column can hold the value.
+  private long bindGlobals(
+    borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words fronts,
+    long stride,
+    long count
+  ) {
+    long size = 0;
+    long global = 0;
+    while (global < count) limit LINKED_STATE_ROWS {
+      long name = fronts[FRONT_NAME_ROW + global];
+      long earlier = 0;
+      while (earlier < global) limit LINKED_STATE_ROWS {
+        if (
+          sameTokenText(source, starts, lengths, name, fronts[FRONT_NAME_ROW + earlier])
+        ) {
+          return -1;
+        }
+
+        earlier += 1;
+      }
+
+      // Header parsing has finished. Its first coordinate can now count
+      // evaluation steps without consuming a buffer ID for every field.
+      long row = FRONT_NAME_ROW + stride + global;
+      ExpressionValue initial = evaluateScalarExpressionWithProducts(
+        source,
+        starts,
+        lengths,
+        /* firstDeclaration= */ 0,
+        /* memberStart= */ 0,
+        name + INITIALIZER_OFFSET,
+        fronts[row] - TERMINATOR_TOKENS,
+        constantNames,
+        constants,
+        fronts
+      );
+      if (initial.valid == false) {
+        return -1;
+      }
+
+      if (initial.signed == false) {
+        return -1;
+      }
+
+      set(fronts, row, initial.value);
+      size += lengths[name];
+      global += 1;
     }
 
-    if (valid == false) {
-      clearScratch(kinds, starts, lengths, fronts);
+    return size;
+  }
+
+  private void publishGlobals(
+    borrow utf8 source,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words fronts,
+    long stride,
+    long count,
+    long cursor,
+    borrow mut bytes names,
+    long base,
+    borrow mut words products
+  ) {
+    long global = 0;
+    while (global < count) limit LINKED_STATE_ROWS {
+      long name = fronts[FRONT_NAME_ROW + global];
+      long start = starts[name];
+      long length = lengths[name];
+      long row = base + global;
+      set(products, row, cursor);
+      set(products, row + stride, length);
+      set(products, row + 2 * stride, fronts[FRONT_NAME_ROW + stride + global]);
+      set(products, row + 3 * stride, start);
+
+      long copied = 0;
+      while (copied < length) limit SOURCE_GLOBAL_NAME_BYTES {
+        setByte(names, cursor + copied, utf8Scalar(source, start + copied));
+        copied += 1;
+      }
+
+      cursor += length;
+      global += 1;
+    }
+  }
+
+  /// Bind every state front against the visible local and imported constants.
+  /// Source-local artifacts and linked roots use separate column widths.
+  /// Effects: clear the selected scanner and front rows on return. Publish
+  /// only a valid batch and preserve all caller prefixes and unused tails.
+  public SourceGlobalPlan materializeSourceGlobalProducts(
+    borrow utf8 source,
+    borrow byteview constantNames,
+    borrow mut words constants,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words fronts,
+    long stride,
+    long nameStart,
+    borrow mut bytes names,
+    long productStart,
+    borrow mut words products
+  ) {
+    if (stride != MAX_SOURCE_GLOBALS) {
+      assert(stride == LINKED_STATE_ROWS);
+    }
+
+    long rows = MODULE_RANGE_WORDS + stride * FRONT_COLUMNS;
+    assert(bufferLength(kinds) == MAX_COMPILER_TOKENS);
+    assert(bufferLength(starts) == MAX_COMPILER_TOKENS);
+    assert(bufferLength(lengths) == MAX_COMPILER_TOKENS);
+    assert(rows < bufferLength(fronts) + 1);
+    assert(-1 < nameStart);
+    assert(nameStart < bufferLength(names) + 1);
+    assert(-1 < productStart);
+    assert(productStart < bufferLength(products) + 1);
+    assert(stride * SOURCE_GLOBAL_COLUMNS < bufferLength(products) - productStart + 1);
+
+    long count = collectGlobals(source, kinds, starts, lengths, fronts, stride);
+    long size = -1;
+    if (-1 < count) {
+      size = bindGlobals(
+        source,
+        constantNames,
+        constants,
+        starts,
+        lengths,
+        fronts,
+        stride,
+        count
+      );
+      if (bufferLength(names) - nameStart < size) {
+        size = -1;
+      }
+    }
+
+    if (size < 0) {
+      clearScratch(kinds, starts, lengths, fronts, rows);
       return new SourceGlobalPlan(0, 0, false);
     }
 
-    if (globalCount == 0) {
-      clearScratch(kinds, starts, lengths, fronts);
-      return new SourceGlobalPlan(0, 0, true);
-    }
-
-    return bindGlobals(
+    // Allocate the result before the first caller write. Only checked
+    // scanner coordinates and preflighted destination windows remain.
+    SourceGlobalPlan result = new SourceGlobalPlan(count, size, true);
+    publishGlobals(
       source,
-      constantNames,
-      constants,
-      kinds,
       starts,
       lengths,
       fronts,
-      globalCount,
+      stride,
+      count,
       nameStart,
       names,
       productStart,
       products
     );
+    clearScratch(kinds, starts, lengths, fronts, rows);
+    return result;
   }
 }

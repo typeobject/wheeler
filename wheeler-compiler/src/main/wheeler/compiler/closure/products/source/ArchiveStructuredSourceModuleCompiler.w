@@ -9,6 +9,7 @@ import wheeler.compiler.closure.scoped_constant_products;
 import wheeler.compiler.closure.source_call_argument_layouts;
 import wheeler.compiler.closure.source_classical_proofs;
 import wheeler.compiler.closure.source_entry_products;
+import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_module_name_products;
 import wheeler.compiler.closure.source_module_product_artifact;
 import wheeler.compiler.closure.source_module_strings;
@@ -410,6 +411,8 @@ classical class ArchiveStructuredSourceModuleCompiler {
       kinds,
       starts,
       lengths,
+      localTypes,
+      MAX_SOURCE_GLOBALS,
       strings,
       stringStarts,
       stringLengths,
@@ -654,8 +657,8 @@ classical class ArchiveStructuredSourceModuleCompiler {
     words localCallableEffects = allocate(metadata, MAX_CLOSURE_CALLABLES);
     words nameProducts = allocate(metadata, SOURCE_MODULE_NAME_ROWS);
 
-    // Name collection borrows the empty body columns as scratch. Fill
-    // those columns only after it has finished with all three buffers.
+    // The body and signature columns stay empty until localSignatures.
+    // Lend them to the scanner and state binder before filling them.
     SourceModuleNamePlan names = materializeSourceModuleNames(
       window.entry,
       source,
@@ -675,6 +678,8 @@ classical class ArchiveStructuredSourceModuleCompiler {
       localBodyStarts,
       localBodyLengths,
       localCallableEffects,
+      signatureTypes,
+      MAX_SOURCE_GLOBALS,
       strings,
       stringStarts,
       stringLengths,

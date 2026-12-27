@@ -114,6 +114,7 @@ final class NativeSourceModuleStringsExampleTest {
         "wheeler.compiler.closure.source_module_strings"));
     modules.put("Driver.w", """
         module example.source_strings;
+        import wheeler.compiler.closure.source_global_schema;
         import wheeler.compiler.closure.source_module_strings;
         classical class Driver {
           const long TAIL = 3;

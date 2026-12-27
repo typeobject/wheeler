@@ -102,16 +102,17 @@ final class NativeSourceGlobalProductsExampleTest {
     assertEquals(initial, machine.snapshot());
   }
 
-  @Test
-  void provesAbsenceWithoutConsumingMoreOwnedBuffersOrRegions() throws Exception {
+  @ParameterizedTest
+  @ValueSource(strings = {"", "state long first = 31; state long last = LOCAL + LIMIT;"})
+  void bindsStateWithoutConsumingMoreOwnedBuffersOrRegions(String states) throws Exception {
     String source = SourceGlobalFixture.source(
-        "record State(long value) {} long read() { long state = 1; return state; }");
+        "record State(long value) {} long read() { long state = 1; return state; }" + states);
     VirtualMachine machine = SourceGlobalFixture.machine(source);
     var initial = machine.snapshot();
     SourceGlobalFixture.prepare(machine);
     var prepared = machine.snapshot();
     SourceGlobalFixture.run(machine, true);
-    SourceGlobalFixture.assertCaller(machine, source, List.of(), true, true);
+    SourceGlobalFixture.assertCaller(machine, source, SourceGlobalFixture.oracle(source), true, true);
     assertEquals(prepared.regions().size(), machine.snapshot().regions().size());
     assertEquals(prepared.buffers().size(), machine.snapshot().buffers().size());
     SourceGlobalFixture.finish(machine, true);

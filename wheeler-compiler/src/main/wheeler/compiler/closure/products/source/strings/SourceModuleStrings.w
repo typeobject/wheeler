@@ -2,11 +2,10 @@
 
 module wheeler.compiler.closure.source_module_strings;
 
+import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_string_ranges;
 
 classical class SourceModuleStrings {
-  /// Bounds the source-local artifact string directory.
-  public const long MAX_SOURCE_MODULE_STRINGS = 256;
   private const long SORTED_START_ROW = MAX_SOURCE_MODULE_STRINGS;
   private const long SORTED_LENGTH_ROW = SORTED_START_ROW + MAX_SOURCE_MODULE_STRINGS;
   private const long SORTED_INDEX_ROW = SORTED_LENGTH_ROW + MAX_SOURCE_MODULE_STRINGS;

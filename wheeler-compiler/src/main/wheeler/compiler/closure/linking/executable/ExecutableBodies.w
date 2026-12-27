@@ -37,7 +37,7 @@ classical class ExecutableBodies {
   private const long STRINGS = 16384;
   private const long PACK_BYTES = 8 * PACKED_FRAME_ROWS + PACKED_SOURCE_BYTES;
   private const long METADATA_BYTES = 8 * (
-    2 * MAX_SOURCE_MODULE_STRINGS + FUNCTIONS + SOURCE_MODULE_NAME_ROWS + SOURCE_PROOF_ROWS
+    2 * MAX_SOURCE_MODULE_STRINGS + FUNCTIONS + LINKED_MODULE_NAME_ROWS + SOURCE_PROOF_ROWS
   ) + MAX_SOURCE_STRING_BYTES + SOURCE_PROOF_NAMES;
   private const long BODY_BYTES = 8 * (4 * MAX_COMPILER_TOKENS + BODY_FRAME_ROWS)
     + MAX_SOURCE_STRING_BYTES;
@@ -76,17 +76,17 @@ classical class ExecutableBodies {
 
     set(frame, STATE_COUNT, count);
     long row = 0;
-    while (row < count) limit MAX_SOURCE_GLOBALS {
+    while (row < count) limit LINKED_STATE_ROWS {
       long product = SOURCE_MODULE_GLOBAL_START + row;
-      long start = products[product + SOURCE_GLOBAL_DECLARATION_ROW];
+      long start = products[product + 3 * LINKED_STATE_ROWS];
       set(frame, STATE_START + row, input.start + start);
-      set(frame, STATE_SIZE + row, products[product + SOURCE_GLOBAL_LENGTH_ROW]);
+      set(frame, STATE_SIZE + row, products[product + LINKED_STATE_ROWS]);
 
       // Split signed values through the canonical writer. Division would
       // truncate a negative high word towards zero.
-      long value = products[product + SOURCE_GLOBAL_VALUE_ROW];
+      long value = products[product + 2 * LINKED_STATE_ROWS];
       assert(writeSignedLittleEndian(scratch, 0, value, 8) == 8);
-      set(globals, row, base + products[product + SOURCE_GLOBAL_NAME_ID_ROW]);
+      set(globals, row, base + products[product + SOURCE_GLOBAL_COLUMNS * LINKED_STATE_ROWS]);
       set(globals, MAX_GLOBALS + row, TYPE_SIGNED);
       set(globals, 2 * MAX_GLOBALS + row, readUnsigned(scratch, 0, 4));
       set(globals, 3 * MAX_GLOBALS + row, readUnsigned(scratch, 4, 4));
@@ -235,7 +235,10 @@ classical class ExecutableBodies {
     words offsets = allocate(scratch, MAX_SOURCE_MODULE_STRINGS);
     words widths = allocate(scratch, MAX_SOURCE_MODULE_STRINGS);
     words ids = allocate(scratch, FUNCTIONS);
-    words products = allocate(scratch, SOURCE_MODULE_NAME_ROWS);
+    words products = allocate(scratch, LINKED_MODULE_NAME_ROWS);
+
+    // The delimiter map is empty until body scanning. Its rows can hold
+    // all state fronts without borrowing the smaller function ID column.
     SourceModuleNamePlan plan = materializeSourceModuleNames(
       input.entry,
       source,
@@ -255,6 +258,8 @@ classical class ExecutableBodies {
       kinds,
       starts,
       lengths,
+      pairs,
+      LINKED_STATE_ROWS,
       local,
       offsets,
       widths,

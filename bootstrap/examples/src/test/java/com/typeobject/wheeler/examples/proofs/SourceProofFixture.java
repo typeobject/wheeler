@@ -130,9 +130,11 @@ final class SourceProofFixture {
           CAPACITY * (COLUMNS + ORIGIN_COLUMNS), CAPACITY, CAPACITY, CAPACITY);
       long scratchBytes = wordLengths.stream().mapToLong(Integer::longValue).sum() * Long.BYTES + nameCapacity;
       int scratchBuffers = wordLengths.size() + 1;
-      long stepClaims = claims.stream().filter(claim -> claim.rule() == 4).count();
-      assertEquals(before.size() + scratchBuffers + stepClaims, after.size(), "lifetime buffer identities");
-      assertEquals(prepared.regions().size() + 1 + stepClaims, machine.snapshot().regions().size());
+
+      // Even 64 step claims reuse the first header token's kind as scratch.
+      assertEquals(before.size() + scratchBuffers, after.size(), "lifetime buffer identities");
+      assertEquals(prepared.regions().size() + 1, machine.snapshot().regions().size());
+
       var scratch = machine.snapshot().regions().get(prepared.regions().size());
       assertEquals(scratchBytes, scratch.maxBytes());
       assertEquals(scratchBuffers, scratch.maxObjects());

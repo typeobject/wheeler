@@ -770,7 +770,9 @@ classical class ConstantExpressions {
 
   /// Evaluates exactly one scanner-owned scalar expression against local and counted constants.
   /// Empty local declaration windows select products only, without dependency source.
-  /// A valid result consumes the entire expression window, not merely a valid prefix.
+  /// A valid result consumes the entire expression window. Each evaluation
+  /// resets the first scratch word so a batch shares one counter without
+  /// sharing its step budget.
   public ExpressionValue evaluateScalarExpressionWithProducts(
     borrow utf8 source,
     borrow mut words tokenStarts,
@@ -780,7 +782,8 @@ classical class ConstantExpressions {
     long expressionStart,
     long expressionEnd,
     borrow byteview importedNames,
-    borrow mut words importedRows
+    borrow mut words importedRows,
+    borrow mut words steps
   ) {
     assert(-1 < firstDeclaration);
     assert(-1 < memberStart);
@@ -791,8 +794,8 @@ classical class ConstantExpressions {
     assert(expressionStart < expressionEnd);
     assert(expressionEnd < bufferLength(tokenStarts) + 1);
     assert(expressionEnd < bufferLength(tokenLengths) + 1);
-    region evaluation = new region(/* bytes= */ EVALUATION_BYTES, /* allocations= */ 1);
-    words steps = allocate(evaluation, EVALUATION_COUNTERS);
+
+    set(steps, 0, 0);
     ExpressionValue parsed = parseBinary(
       source,
       tokenStarts,
@@ -812,14 +815,7 @@ classical class ConstantExpressions {
       valid = false;
     }
 
-    ExpressionValue result = new ExpressionValue(
-      parsed.value,
-      parsed.next,
-      parsed.signed,
-      valid
-    );
-    drop(steps);
-    drop(evaluation);
-    return result;
+    set(steps, 0, 0);
+    return new ExpressionValue(parsed.value, parsed.next, parsed.signed, valid);
   }
 }

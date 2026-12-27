@@ -13,6 +13,10 @@ classical class SourceModuleNameProducts {
   /// Sizes the directory workspace and complete global publication window.
   public const long SOURCE_MODULE_NAME_ROWS = SOURCE_MODULE_GLOBAL_START
     + SOURCE_GLOBAL_PUBLICATION_ROWS;
+  /// The typed root uses a full name column for each state product column.
+  public const long LINKED_MODULE_NAME_ROWS = SOURCE_MODULE_GLOBAL_START + LINKED_STATE_ROWS * (
+    SOURCE_GLOBAL_COLUMNS + 1
+  );
   private const long MAX_CALLABLES = 64;
   private const long LIBRARY_NAME_ID = 0;
   private const long LIBRARY_NAME_BYTES = 8;
@@ -93,6 +97,7 @@ classical class SourceModuleNameProducts {
     long firstCallableName,
     long callableCount,
     long globalCount,
+    long stride,
     borrow byteview strings,
     borrow mut words stringStarts,
     borrow mut words stringLengths,
@@ -100,13 +105,15 @@ classical class SourceModuleNameProducts {
     borrow mut words products
   ) {
     long firstGlobalName = firstCallableName + callableCount;
+    assert(globalCount < MAX_SOURCE_MODULE_STRINGS - firstGlobalName + 1);
+
     long global = 0;
-    while (global < globalCount) limit MAX_SOURCE_GLOBALS {
+    while (global < globalCount) limit LINKED_STATE_ROWS {
       set(stringStarts, firstGlobalName + global, products[SOURCE_MODULE_GLOBAL_START + global]);
       set(
         stringLengths,
         firstGlobalName + global,
-        products[SOURCE_MODULE_GLOBAL_START + SOURCE_GLOBAL_LENGTH_ROW + global]
+        products[SOURCE_MODULE_GLOBAL_START + stride + global]
       );
       global += 1;
     }
@@ -126,10 +133,10 @@ classical class SourceModuleNameProducts {
     }
 
     long mappedGlobal = 0;
-    while (mappedGlobal < globalCount) limit MAX_SOURCE_GLOBALS {
+    while (mappedGlobal < globalCount) limit LINKED_STATE_ROWS {
       set(
         products,
-        SOURCE_MODULE_GLOBAL_START + SOURCE_GLOBAL_NAME_ID_ROW + mappedGlobal,
+        SOURCE_MODULE_GLOBAL_START + SOURCE_GLOBAL_COLUMNS * stride + mappedGlobal,
         products[firstGlobalName + mappedGlobal]
       );
       mappedGlobal += 1;
@@ -141,7 +148,7 @@ classical class SourceModuleNameProducts {
   /// Prepares private names and globals for either callable or callable-free publication.
   /// An empty qualifier preserves bare callable names without inventing a module identity.
   /// Every output is compiler scratch. A rejected call must not publish any of these products.
-  /// The caller lends three scanner columns and a callable-ID column for transient front indexing.
+  /// The caller lends an unused scanner or type column for the state fronts.
   public SourceModuleNamePlan materializeSourceModuleNames(
     long entryCallable,
     borrow utf8 source,
@@ -161,6 +168,8 @@ classical class SourceModuleNameProducts {
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
+    borrow mut words fronts,
+    long stride,
     borrow mut bytes strings,
     borrow mut words stringStarts,
     borrow mut words stringLengths,
@@ -178,7 +187,12 @@ classical class SourceModuleNameProducts {
     assert(-2 < entryCallable);
     assert(entryCallable < callableCount);
     assert(bufferLength(functionNameIds) == MAX_CALLABLES);
-    assert(SOURCE_MODULE_NAME_ROWS < bufferLength(products) + 1);
+    if (stride == MAX_SOURCE_GLOBALS) {
+      assert(SOURCE_MODULE_NAME_ROWS < bufferLength(products) + 1);
+    } else {
+      assert(LINKED_MODULE_NAME_ROWS < bufferLength(products) + 1);
+    }
+
     SourceGlobalPlan globals = materializeSourceGlobalProducts(
       source,
       constantNames,
@@ -186,7 +200,8 @@ classical class SourceModuleNameProducts {
       kinds,
       starts,
       lengths,
-      functionNameIds,
+      fronts,
+      stride,
       /* nameStart= */ 0,
       strings,
       SOURCE_MODULE_GLOBAL_START,
@@ -228,6 +243,7 @@ classical class SourceModuleNameProducts {
       firstCallableName,
       callableCount,
       globals.globalCount,
+      stride,
       strings,
       stringStarts,
       stringLengths,

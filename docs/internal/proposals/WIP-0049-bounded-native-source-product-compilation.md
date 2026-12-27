@@ -180,6 +180,12 @@ Source-product compilation does not set the bootstrap bit. Promotion still requi
 
 ## Implementation status
 
+- [x] Typed roots share 256 name rows across the class, methods and state.
+  `NativeCompilerSourceFrameExampleTest` compares all bytes for nine globals
+  and for 254 globals with one entry. It checks replay, a duplicate, an
+  unknown initializer and the first excess row. Source-local artifacts still
+  use the eight-global window in [WIP-0506](source/WIP-0506-native-source-global-products.md).
+
 - [x] Statement classification checks the comparison after the entire signed operand. Both local and global guards require the opening parenthesis. A leading minus moves the local in a reversed comparison. The scalar and UTF-8 copy loops share the unit update check. Tests cover the minimum signed value, an unmatched sign in the final scanner cell, mismatched cursors and the 256-local frame limit.
 
 - [x] `Linker.w` checks the two source headers and declaration windows once per scan. The constant planner, helper planner and helper writer all fit 256 locals. The helper writer checks the planned module range and insertion point against its own scan before copying bytes. These checks cover the existing source linker. Package compilation still consumes the original sources and their products.

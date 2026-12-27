@@ -369,6 +369,7 @@ classical class SourceClassicalProofs {
   // full declaration range separately so projection can erase modifiers too.
   private boolean bindClaim(
     borrow utf8 source,
+    borrow mut words steps,
     borrow mut words starts,
     borrow mut words lengths,
     long first,
@@ -403,7 +404,8 @@ classical class SourceClassicalProofs {
         name + 6,
         front.nextToken - 2,
         constantNames,
-        constants
+        constants,
+        steps
       );
       if (bound.valid == false) {
         return false;
@@ -495,9 +497,12 @@ classical class SourceClassicalProofs {
           return rejected();
         }
 
+        // Member scans never revisit the first header token. Lend its
+        // kind to the expression evaluator for the duration of this claim.
         if (
           bindClaim(
             source,
+            kinds,
             starts,
             lengths,
             cursor,
