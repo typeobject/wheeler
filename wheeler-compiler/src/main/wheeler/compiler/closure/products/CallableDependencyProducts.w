@@ -3,45 +3,116 @@
 module wheeler.compiler.closure.callable_dependency_products;
 
 classical class CallableDependencyProducts {
-  private const long DEPENDENCY_ROWS = 8192;
   private const long MAX_CALLABLES = 4096;
   private const long MAX_DIRECT_IMPORTS = 64;
   private const long MAX_EXTERNALS = 64;
   private const long MAX_IMPORTS = 3072;
   private const long MAX_MODULES = 512;
 
-  private long publicCallableCount(
-    long firstCallable,
-    long callableCount,
+  // Both passes visit exactly the same declarations. Check availability
+  // even for private callables so a bad final row invalidates the count.
+  private long append(
+    long rank,
+    long first,
+    long count,
     borrow mut words visibilities,
-    borrow mut words availableCallables
+    borrow mut words available,
+    boolean external,
+    boolean publish,
+    long next,
+    borrow mut words output
   ) {
-    assert(-1 < firstCallable);
-    assert(-1 < callableCount);
-    assert(callableCount < MAX_CALLABLES - firstCallable + 1);
-    long count = 0;
-    long offset = 0;
-    while (offset < callableCount) limit MAX_CALLABLES {
-      long visibility = visibilities[firstCallable + offset];
-      if (visibility == 0) {} else {
-        assert(visibility == 1);
-      }
+    assert(-1 < first);
+    assert(-1 < count);
+    assert(count < MAX_CALLABLES - first + 1);
 
-      long available = availableCallables[firstCallable + offset];
-      if (available == 0) {} else {
-        assert(available == 1);
-      }
-
+    long row = first;
+    while (row < first + count) limit MAX_CALLABLES {
+      long visibility = visibilities[row];
+      long ready = available[row];
+      assert(-1 < visibility);
+      assert(visibility < 2);
+      assert(-1 < ready);
+      assert(ready < 2);
       if (visibility == 1) {
-        if (available == 1) {
-          count += 1;
+        if (ready == 1) {
+          assert(next < MAX_CALLABLES);
+          if (publish) {
+            long target = row;
+            if (external) {
+              target = -1 - row;
+            }
+
+            set(output, next, rank);
+            set(output, MAX_CALLABLES + next, target);
+          }
+
+          next += 1;
         }
       }
 
-      offset += 1;
+      row += 1;
     }
 
-    return count;
+    return next;
+  }
+
+  private long pack(
+    long modules,
+    long externals,
+    long first,
+    long count,
+    borrow mut words targets,
+    borrow mut words localStarts,
+    borrow mut words localCounts,
+    borrow mut words localVisibilities,
+    borrow mut words localAvailable,
+    borrow mut words externalStarts,
+    borrow mut words externalCounts,
+    borrow mut words externalVisibilities,
+    borrow mut words externalAvailable,
+    boolean publish,
+    borrow mut words output
+  ) {
+    long next = 0;
+    long rank = 0;
+    while (rank < count) limit MAX_DIRECT_IMPORTS {
+      long target = targets[first + rank];
+      if (target < 0) {
+        // External zero is -1. Subtract from -1 so even the minimum signed
+        // value can be decoded and rejected before indexing either table.
+        long external = -1 - target;
+        assert(external < externals);
+        next = append(
+          rank,
+          externalStarts[external],
+          externalCounts[external],
+          externalVisibilities,
+          externalAvailable,
+          true,
+          publish,
+          next,
+          output
+        );
+      } else {
+        assert(target < modules);
+        next = append(
+          rank,
+          localStarts[target],
+          localCounts[target],
+          localVisibilities,
+          localAvailable,
+          false,
+          publish,
+          next,
+          output
+        );
+      }
+
+      rank += 1;
+    }
+
+    return next;
   }
 
   /// Publishes dependency rank and local or negative external callable index columns.
@@ -79,89 +150,50 @@ classical class CallableDependencyProducts {
     assert(bufferLength(externalCallableCounts) == MAX_EXTERNALS);
     assert(bufferLength(externalVisibilities) == MAX_CALLABLES);
     assert(bufferLength(externalAvailableCallables) == MAX_CALLABLES);
-    assert(bufferLength(dependencyRows) == DEPENDENCY_ROWS);
-    long firstImport = firstImports[module];
-    long directImportCount = directImportCounts[module];
-    assert(-1 < firstImport);
-    assert(-1 < directImportCount);
-    assert(directImportCount < MAX_DIRECT_IMPORTS + 1);
-    assert(directImportCount < MAX_IMPORTS - firstImport + 1);
+    assert(bufferLength(dependencyRows) == 2 * MAX_CALLABLES);
 
-    long productCount = 0;
-    long rank = 0;
-    while (rank < directImportCount) limit MAX_DIRECT_IMPORTS {
-      long target = edgeTargets[firstImport + rank];
-      if (-1 < target) {
-        assert(target < moduleCount);
-        productCount += publicCallableCount(
-          moduleFirstCallables[target],
-          moduleCallableCounts[target],
-          localVisibilities,
-          localAvailableCallables
-        );
-      } else {
-        long external = 0 - target - 1;
-        assert(-1 < external);
-        assert(external < externalCount);
-        productCount += publicCallableCount(
-          externalFirstCallables[external],
-          externalCallableCounts[external],
-          externalVisibilities,
-          externalAvailableCallables
-        );
-      }
+    long first = firstImports[module];
+    long count = directImportCounts[module];
+    assert(-1 < first);
+    assert(-1 < count);
+    assert(count < MAX_DIRECT_IMPORTS + 1);
+    assert(count < MAX_IMPORTS - first + 1);
 
-      assert(productCount < MAX_CALLABLES + 1);
-      rank += 1;
-    }
-
-    long product = 0;
-    rank = 0;
-    while (rank < directImportCount) limit MAX_DIRECT_IMPORTS {
-      long selectedTarget = edgeTargets[firstImport + rank];
-      long firstCallable = 0;
-      long callableCount = 0;
-      boolean externalProduct = false;
-      if (-1 < selectedTarget) {
-        firstCallable = moduleFirstCallables[selectedTarget];
-        callableCount = moduleCallableCounts[selectedTarget];
-      } else {
-        long selectedExternal = 0 - selectedTarget - 1;
-        firstCallable = externalFirstCallables[selectedExternal];
-        callableCount = externalCallableCounts[selectedExternal];
-        externalProduct = true;
-      }
-
-      long offset = 0;
-      while (offset < callableCount) limit MAX_CALLABLES {
-        long callable = firstCallable + offset;
-        long visibility = localVisibilities[callable];
-        long available = localAvailableCallables[callable];
-        if (externalProduct) {
-          visibility = externalVisibilities[callable];
-          available = externalAvailableCallables[callable];
-        }
-
-        if (visibility == 1) {
-          if (available == 1) {
-            set(dependencyRows, product, rank);
-            if (externalProduct) {
-              set(dependencyRows, 4096 + product, 0 - callable - 1);
-            } else {
-              set(dependencyRows, 4096 + product, callable);
-            }
-
-            product += 1;
-          }
-        }
-
-        offset += 1;
-      }
-
-      rank += 1;
-    }
-
-    assert(product == productCount);
-    return productCount;
+    long total = pack(
+      moduleCount,
+      externalCount,
+      first,
+      count,
+      edgeTargets,
+      moduleFirstCallables,
+      moduleCallableCounts,
+      localVisibilities,
+      localAvailableCallables,
+      externalFirstCallables,
+      externalCallableCounts,
+      externalVisibilities,
+      externalAvailableCallables,
+      false,
+      dependencyRows
+    );
+    long published = pack(
+      moduleCount,
+      externalCount,
+      first,
+      count,
+      edgeTargets,
+      moduleFirstCallables,
+      moduleCallableCounts,
+      localVisibilities,
+      localAvailableCallables,
+      externalFirstCallables,
+      externalCallableCounts,
+      externalVisibilities,
+      externalAvailableCallables,
+      true,
+      dependencyRows
+    );
+    assert(published == total);
+    return total;
   }
 }

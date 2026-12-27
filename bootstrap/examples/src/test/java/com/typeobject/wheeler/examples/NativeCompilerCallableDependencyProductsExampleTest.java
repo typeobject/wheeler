@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 final class NativeCompilerCallableDependencyProductsExampleTest {
   @Test
   void packsOnlyAvailablePublicLocalAndLockedExternalCallables() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(false));
+    VirtualMachine machine = new VirtualMachine(program(1, ""));
 
     machine.run();
 
@@ -31,13 +31,46 @@ final class NativeCompilerCallableDependencyProductsExampleTest {
 
   @Test
   void rejectsAnUnpublishedExternalCallableTable() throws Exception {
-    VirtualMachine machine = new VirtualMachine(program(true));
+    VirtualMachine machine = new VirtualMachine(program(0, ""));
 
     assertThrows(VmTrap.class, machine::run);
     assertEquals(0, machine.global("published"));
   }
 
-  private static Program program(boolean missingExternal) throws Exception {
+  @Test
+  void rejectsAnExtremeExternalIndexBeforeWritingEarlierLocalTargets() throws Exception {
+    var machine = new VirtualMachine(program(64, "set(edgeTargets, 1, -9223372036854775808);"));
+    var before = machine.snapshot();
+
+    var failure = assertThrows(VmTrap.class, machine::run);
+    assertEquals(VmTrap.Code.ASSERTION, failure.code());
+
+    var rows = machine.snapshot().buffers().getLast().elements();
+    assertEquals(91L, rows.getFirst());
+    assertEquals(92L, rows.get(4096));
+
+    while (machine.historySize() > 0) machine.rewindOne();
+    assertEquals(before, machine.snapshot());
+  }
+
+  @Test
+  void mapsTheLastExternalModuleAndCallableWithoutTouchingTheTail() throws Exception {
+    var machine = new VirtualMachine(program(64, """
+        set(edgeTargets, 1, -64);
+        set(externalFirstCallables, 63, 4095);
+        set(externalCallableCounts, 63, 1);
+        set(externalVisibilities, 4095, 1);
+        set(externalAvailableCallables, 4095, 1);
+        """));
+
+    machine.run();
+
+    assertEquals(3, machine.global("productCount"));
+    assertEquals(1, machine.global("thirdRank"));
+    assertEquals(-4096, machine.global("thirdTarget"));
+  }
+
+  private static Program program(int externalCount, String change) throws Exception {
     Map<String, String> sources = new LinkedHashMap<>();
     sources.putAll(CompilerSources.moduleClosure(
         "wheeler.compiler.closure.callable_dependency_products"));
@@ -86,9 +119,14 @@ final class NativeCompilerCallableDependencyProductsExampleTest {
             set(externalVisibilities, 0, 1);
             set(externalVisibilities, 1, 0);
             set(externalAvailableCallables, 0, 1);
+            set(dependencyRows, 0, 91);
+            set(dependencyRows, 4096, 92);
+            set(dependencyRows, 4099, 93);
+            %s
+
             productCount = packCallableDependencyProducts(
               /* moduleCount= */ 3,
-              /* externalCount= */ EXTERNAL_COUNT,
+              /* externalCount= */ %d,
               /* module= */ 0,
               firstImports,
               directImportCounts,
@@ -103,6 +141,7 @@ final class NativeCompilerCallableDependencyProductsExampleTest {
               externalAvailableCallables,
               dependencyRows
             );
+            assert(dependencyRows[4099] == 93);
             firstRank = dependencyRows[0];
             firstTarget = dependencyRows[4096];
             secondRank = dependencyRows[1];
@@ -125,7 +164,7 @@ final class NativeCompilerCallableDependencyProductsExampleTest {
             drop(rows);
           }
         }
-        """.replace("EXTERNAL_COUNT", missingExternal ? "0" : "1"));
+        """.formatted(change, externalCount));
     return new WheelerCompiler().compileModuleFiles(
         sources, "example.callable_dependency_products");
   }
