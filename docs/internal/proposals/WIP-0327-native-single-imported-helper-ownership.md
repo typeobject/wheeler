@@ -20,9 +20,15 @@ The one-helper graph already retained the right code and call target. Its string
 
 ## String planning
 
-`CompilerCore.w` now selects library string planning whenever imported helper owners are present. Helper count alone no longer decides whether ownership exists.
+`Core.w` uses `LibraryStrings.w` for zero through twenty-three helpers. The
+planner ranks the class, entry, helpers, global and proof once. It reads
+only the active helpers. Each imported helper and its proof use the owning
+module. A root proof keeps its source spelling.
 
-`LibraryStrings.w` accepts one through twenty-three helpers. The one-helper form plans the class, helper, and entry candidates without reading a nonexistent second helper. Local one-helper programs with no imported owners keep the focused string-table path.
+A class without a module header calls its entry `main`. The old multi-helper
+writer added `::` even when the module name was empty. This changed the sort
+order and added two bytes to the string section. The ranker and writer now
+use the same name and add the separator only for a nonempty module.
 
 ## Graph
 
@@ -56,6 +62,9 @@ The complete 376-module physical closure remains byte-identical. Its archive joi
 
 - [x] One imported helper selects canonical owner-aware string planning.
 - [x] One-helper planning does not read a second helper candidate.
+- [x] An unqualified entry sorts between `alpha` and `zulu`. The two-helper
+  artifact matches stage 0 before and after rewind. A duplicate helper
+  fails before publication.
 - [x] The physical imported function keeps its module-qualified name.
 - [x] The two-source artifact matches stage 0 byte for byte.
 - [x] The artifact executes exactly once.

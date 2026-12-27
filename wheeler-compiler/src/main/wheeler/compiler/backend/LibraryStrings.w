@@ -64,22 +64,29 @@ classical class LibraryStrings {
         return new LibraryName(absent, absent, LIBRARY_NAME, 8);
       }
 
-      return new LibraryName(rootModule, absent, MAIN_NAME, rootModule.length + 6);
+      // Only a module header adds the two separator bytes. A class
+      // compiled on its own has the same entry name at every arity.
+      long entryLength = 4;
+      if (0 < rootModule.length) {
+        entryLength += rootModule.length + 2;
+      }
+
+      return new LibraryName(rootModule, absent, MAIN_NAME, entryLength);
     }
 
-    // A proof names the first helper's module. Local helpers use the root
-    // module, which may be empty for a class without a module header.
-    long helper = candidate - FIRST_HELPER;
+    // Root proofs keep their source spelling. An imported proof follows
+    // the owner of its subject, the first helper in this source profile.
     SourceRange name = program.proofName;
+    SourceRange owner = absent;
     if (candidate == proofCandidate(program)) {
-      helper = 0;
+      owner = importedHelperModule(owners, 0);
     } else {
+      long helper = candidate - FIRST_HELPER;
       name = helperAt(program, helper).name;
-    }
-
-    SourceRange owner = importedHelperModule(owners, helper);
-    if (owner.length == 0) {
-      owner = rootModule;
+      owner = importedHelperModule(owners, helper);
+      if (owner.length == 0) {
+        owner = rootModule;
+      }
     }
 
     long length = name.length;
@@ -96,12 +103,7 @@ classical class LibraryStrings {
     }
 
     long suffix = index - value.owner.length;
-    boolean qualified = 0 < value.owner.length;
-    if (value.kind == MAIN_NAME) {
-      qualified = true;
-    }
-
-    if (qualified) {
+    if (0 < value.owner.length) {
       if (suffix < 2) {
         return 58;
       }
@@ -233,7 +235,7 @@ classical class LibraryStrings {
       return false;
     }
 
-    if (program.helperCount < 1) {
+    if (program.helperCount < program.proofCount) {
       return false;
     }
 

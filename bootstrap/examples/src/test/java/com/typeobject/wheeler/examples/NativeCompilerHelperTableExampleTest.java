@@ -44,6 +44,39 @@ final class NativeCompilerHelperTableExampleTest {
   }
 
   @Test
+  void keepsTheEntryUnqualifiedWithoutAModuleHeader() throws Exception {
+    // The entry sorts between the helpers. A stray separator would put it
+    // first and shift both the function indices and the encoded length.
+    String source = """
+        classical class Names {
+          private long zulu(long value) { return value; }
+          private long alpha(long value) { return value; }
+
+          entry void main() {
+            long x = zulu(7);
+            long y = alpha(x);
+            assert(y == 7);
+          }
+        }
+        """;
+    byte[] expected = new WheelerCompiler().compileToBytecode(source);
+    Program compiler = CompilerSources.minimalCompilerProgram();
+    var writer = CompilerMachineRunner.singleSource(
+        compiler, source.getBytes(StandardCharsets.UTF_8), expected.length);
+    var before = writer.snapshot();
+    writer.run();
+    assertArrayEquals(expected, writer.hostOutput());
+
+    while (writer.historySize() > 0) {
+      writer.rewindOne();
+    }
+    assertEquals(before, writer.snapshot());
+    writer.run();
+    assertArrayEquals(expected, writer.hostOutput());
+    assertNoPublication(compiler, source.replace("alpha", "zulu"));
+  }
+
+  @Test
   void placesHelperCodeAndTypesInDeclarationOrder() throws Exception {
     // A void helper has a return instruction and no result type. Put it
     // between two value helpers so either offset error shows up in next().
