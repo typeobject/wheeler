@@ -6,6 +6,7 @@ import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -13,7 +14,7 @@ import org.junit.jupiter.api.Test;
 final class NativeCompilerGraphSourcesExampleTest {
   @Test
   void ownsPhysicalAndLinkedSourcesInOneCountedTable() throws Exception {
-    String table = CompilerSources.read("compiler/graphs/plans/SourceTable.w");
+    String table = Files.readString(CompilerSources.FIXTURES.resolve("graphs/shared/SourceTable.w"));
     String root = """
         module example.counted_source_table;
 
@@ -117,7 +118,7 @@ final class NativeCompilerGraphSourcesExampleTest {
 
   @Test
   void rejectsAnEighthSourceBeforeTableMutation() throws Exception {
-    String table = CompilerSources.read("compiler/graphs/plans/SourceTable.w");
+    String table = Files.readString(CompilerSources.FIXTURES.resolve("graphs/shared/SourceTable.w"));
     String root = """
         module example.source_table_count;
 
@@ -164,7 +165,7 @@ final class NativeCompilerGraphSourcesExampleTest {
 
   @Test
   void exposesOneCompleteValidatedGraphPlan() throws Exception {
-    String matrix = CompilerSources.read("compiler/graphs/Matrix.w");
+    String matrix = Files.readString(CompilerSources.FIXTURES.resolve("graphs/shared/Matrix.w"));
     String root = """
         module example.graph_plan_access;
 

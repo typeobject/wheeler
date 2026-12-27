@@ -31,7 +31,7 @@ All paths below are relative to `src/main/wheeler`.
 | `compiler/closure/layouts` | Aggregate, ownership, statement, loop, and local-type products |
 | `compiler/closure/bodies` | Canonical function and instruction decoding |
 | `compiler/closure/linking` | Counted relocation and canonical container emission |
-| `compiler/graphs` | Bounded source-graph plans and differential execution |
+| `compiler/graphs` | Executable owner classification for closure planning |
 
 `compiler/Core.w` lowers and verifies a single source. `compiler/Driver.w`
 provides the library API. `MinimalCompiler.w` takes one binary input and a
@@ -548,14 +548,11 @@ back from the last declaration to recover the function ID. The string writer
 compares each pair of names once and gives the larger name one more rank.
 String order therefore leaves function IDs alone.
 
-The graph fixtures cover one through seven imports. One import links directly.
-Larger fixtures use counted plans for edges, roots, reachability, visibility,
-sharing, and leaf-first order. The source
-table owns seven fixed 32,768-byte slots plus separate synthetic-root storage.
-Replacement validates before mutation and clears stale tails. Exact repeated
-private declarations and executable owners collapse once. Collisions do not.
-These fixtures test the bounded executor. They do not replace the archive route
-or establish general multi-file compiler lowering.
+`wheeler-conformance` owns the old one through seven import frame and its
+source linker. `NativeModuleCompiler.w` reads the frame. `NativeCountedClosure.w`
+feeds the same executor from a package and its module manifest. The tests
+compare both library and executable outputs with the compiler's typed source
+windows and stage 0. Neither compiler target imports the fixture executor.
 
 ## Verification
 

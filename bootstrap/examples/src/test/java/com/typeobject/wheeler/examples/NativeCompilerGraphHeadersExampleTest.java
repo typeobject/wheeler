@@ -59,8 +59,8 @@ final class NativeCompilerGraphHeadersExampleTest {
 
   private static Program planner() throws Exception {
     var sources = new LinkedHashMap<>(
-        CompilerSources.moduleClosure("wheeler.compiler.graphs.six.plans"));
-    sources.putAll(CompilerSources.moduleClosure("wheeler.compiler.graphs.seven.plans"));
+        CompilerSources.graphClosure("wheeler.compiler.graphs.six.plans"));
+    sources.putAll(CompilerSources.graphClosure("wheeler.compiler.graphs.seven.plans"));
     sources.put("GraphHeaders.w", """
         module example.graph_headers;
         import wheeler.compiler.graphs.matrix;

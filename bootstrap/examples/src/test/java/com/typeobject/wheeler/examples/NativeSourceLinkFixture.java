@@ -44,7 +44,7 @@ final class NativeSourceLinkFixture {
     imports.add("wheeler.compiler.module_linker");
     var modules = new LinkedHashMap<String, String>();
     for (String owner : imports) {
-      modules.putAll(CompilerSources.moduleClosure(owner));
+      modules.putAll(CompilerSources.graphClosure(owner));
     }
     CoreSources.addBinaryClosure(modules);
     String importText = String.join("\n", imports.stream().map(name -> "import " + name + ";").toList());

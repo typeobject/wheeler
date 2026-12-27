@@ -11,19 +11,18 @@ import com.typeobject.wheeler.core.vm.VmTrap;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /** Shared binary-frame harness for Wheeler-native module compiler fixtures. */
 final class NativeModuleCompilerHarness {
-  private static final Path FIXTURE = Path.of(
-      "../wheeler-conformance/src/main/wheeler/compiler/NativeModuleCompiler.w");
+  private static final Path FIXTURE = CompilerSources.FIXTURES.resolve("NativeModuleCompiler.w");
   private static final int OUTPUT_CAPACITY = 32_768;
 
   private NativeModuleCompilerHarness() {}
 
   static Program program() throws Exception {
-    Map<String, String> modules = CompilerSources.compilerDriverModules();
+    var modules = new LinkedHashMap<>(CompilerSources.graphClosure("wheeler.compiler.compiler_graphs"));
     CoreSources.addBinaryClosure(modules);
     modules.put("NativeModuleCompiler.w", Files.readString(FIXTURE));
     return new WheelerCompiler().compileModuleFiles(

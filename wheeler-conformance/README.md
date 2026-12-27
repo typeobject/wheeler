@@ -9,7 +9,11 @@ The package groups source by the contract under test:
 
 - `bootstrap/` validates evidence vocabularies, closures, toolchains, and fixed-point metadata.
 - `compiler/` drives native compilation, bytecode identity, canonical re-encoding, and verification.
-  Its module frame admits zero through seven dependencies and at most 32,768 bytes per source.
+  `nativemodulecompiler` reads zero through seven dependencies and one root,
+  each at most 32,768 bytes. `nativecountedclosure` reads a package and a
+  module manifest with seven dependencies and one root. Both targets use
+  `compiler/graphs/shared` to check the scalar linker against stage 0.
+  The compiler tool and library use separate source windows for these inputs.
 - `crypto/` pins Wheeler-native SHA-256 behavior.
 - `io/` exercises lifecycle and durability contracts.
 - `packages/` validates manifests, locks, plans, archives, snapshots, and workspaces.

@@ -26,6 +26,7 @@ public final class CompilerSources {
   private static final Path PACKAGE = Path.of("../wheeler-compiler");
   private static final Path ROOT = PACKAGE.resolve("src/main/wheeler");
   private static final String SOURCE_PREFIX = "src/main/wheeler/";
+  static final Path FIXTURES = Path.of("../wheeler-conformance/src/main/wheeler/compiler");
 
   private CompilerSources() {}
 
@@ -112,11 +113,15 @@ public final class CompilerSources {
     return new PackageArchive().encode(manifest, sources);
   }
 
-  /** Returns canonical compiler target module names in manifest order. */
+  /** Returns sorted module names for the physical compiler tool. */
   static List<String> sortedModuleNames() {
+    return sortedModuleNames("compiler");
+  }
+
+  static List<String> sortedModuleNames(String target) {
     try {
       List<String> names = new ArrayList<>();
-      for (String logicalPath : minimalPaths()) {
+      for (String logicalPath : targetPaths(target)) {
         String source = read(logicalPath);
         names.add(SourceModuleInspection.inspect(
             source.getBytes(StandardCharsets.UTF_8)).name());
@@ -140,19 +145,41 @@ public final class CompilerSources {
 
   /** Returns the canonical local dependency closure rooted at one compiler module. */
   public static Map<String, String> moduleClosure(String rootModule) throws IOException {
+    return moduleClosure(rootModule, List.of());
+  }
+
+  // Only graph probes add the conformance sources. The physical compiler
+  // and library checks must fail if either one depends on a fixture.
+  static Map<String, String> graphClosure(String rootModule) throws IOException {
+    return moduleClosure(rootModule, graphFiles());
+  }
+
+  static List<Path> graphFiles() throws IOException {
+    try (var files = Files.walk(FIXTURES.resolve("graphs"))) {
+      return files.filter(p -> p.toString().endsWith(".w")).sorted().toList();
+    }
+  }
+
+  private static Map<String, String> moduleClosure(String rootModule, List<Path> fixtures)
+      throws IOException {
+    var paths = new ArrayList<>(fixtures);
+    targetPaths("library").forEach(path -> paths.add(ROOT.resolve(path)));
+
     Map<String, ModuleSource> byName = new LinkedHashMap<>();
-    for (String logicalPath : targetPaths("library")) {
-      String source = read(logicalPath);
+    for (Path path : paths) {
+      String logicalPath = path.startsWith(ROOT) ? ROOT.relativize(path).toString()
+          : FIXTURES.relativize(path).toString();
+      String source = Files.readString(path);
       SourceModuleInspection.Header header = SourceModuleInspection.inspect(
           source.getBytes(StandardCharsets.UTF_8));
       ModuleSource previous = byName.put(header.name(), new ModuleSource(
           logicalPath, source, header.imports()));
       if (previous != null) {
-        throw new IOException("Compiler library repeats module " + header.name());
+        throw new IOException("Duplicate compiler module " + header.name());
       }
     }
     if (!byName.containsKey(rootModule)) {
-      throw new IOException("Compiler library has no module " + rootModule);
+      throw new IOException("Missing compiler module " + rootModule);
     }
 
     Map<String, String> closure = new LinkedHashMap<>();

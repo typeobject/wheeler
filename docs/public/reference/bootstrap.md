@@ -148,6 +148,11 @@ Three different paths provide native evidence today:
 - The scalar AOT path executes a verified subset on x86-64 Linux. Stage 0 still
   owns that backend. Native execution does not imply self-hosted compilation.
 
+The `nativemodulecompiler` and `nativecountedclosure` conformance targets
+exercise the old scalar graph linker. The compiler library no longer exports
+one function for each import count. Use `compileSourceSet` for separate
+executable source windows or `compileInput` for a binary frame.
+
 The `compiler` target accepts binary input. A four-byte little-endian zero
 followed by a UTF-8 source selects the scalar profile. A length from 1 through
 16,777,216 gives the package archive size in bytes. Append that archive and
@@ -489,14 +494,14 @@ before selection instead of reclassifying earlier token prefixes for every name.
 The test runner checks class declarations and resolves type names before it
 filters tests by tag. A misspelled declaration such as `tetU void run() {}`
 stops the run. A valid class with no matching tests can return an empty report.
-The runner still uses the minimal compiler to execute a selected test. Tests
-that construct variants fall outside that compiler's current profile.
+For each selected test, the runner rewrites its entry and passes the root
+and its imports to `compileSourceSet` in separate windows. The typed compiler
+resolves nominal types and lowers the selected body before execution.
 
 Source aggregate products now admit `enum Flag { case Ready; }` as a nonempty,
 payload-free variant. Enum tags follow lexical case order. Ordinary variants keep
 declaration order. The unchanged 64-aggregate and 128-case bounds apply before
-caller publication. An enum's name and each case name fit at most 256 copied bytes. This does
-not complete nominal body compilation or its test-runner integration.
+caller publication. An enum's name and each case name fit at most 256 copied bytes.
 
 The evidence tests derive their graph and archive from checked-in source.
 Comparable products match stage 0 byte for byte. Every selected imported-call

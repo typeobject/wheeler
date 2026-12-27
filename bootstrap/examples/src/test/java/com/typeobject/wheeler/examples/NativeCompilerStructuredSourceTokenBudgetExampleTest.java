@@ -7,7 +7,8 @@ import com.typeobject.wheeler.compiler.SourceModuleInspection;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
-import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import org.junit.jupiter.api.Test;
 
@@ -146,10 +147,14 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
 
   @Test
   void plansAndRunsSourceGraphsInNativeFrames() throws Exception {
-    checkFrames("compiler/graphs/six/SixPlans.w", "compiler/graphs/seven/Plans.w",
-        "compiler/graphs/Matrix.w", "compiler/graphs/plans/GraphExecutionOrder.w",
-        "compiler/graphs/plans/GraphExecutor.w", "compiler/closure/SmallClosureExecutor.w",
-        "compiler/closure/ClosureSchedule.w");
+    checkFrames("compiler/closure/ClosureSchedule.w");
+
+    Path graphs = CompilerSources.FIXTURES.resolve("graphs");
+    checkFrames(NativeModuleCompilerHarness.program(), graphs,
+        "framed/SixPlans.w", "framed/seven/Plans.w", "shared/Matrix.w",
+        "shared/GraphExecutionOrder.w", "shared/GraphExecutor.w");
+    checkFrames(NativeCompilerCountedClosureExecutionExampleTest.program(), graphs,
+        "counted/SmallClosureExecutor.w");
   }
 
   @Test
@@ -412,11 +417,9 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
 
   @Test
   void keepsImportScansAndCopiesWithinTheScannerAndFrameLimits() throws Exception {
-    String modules = "compiler/frontend/modules/";
-    checkFrames(
-        modules + "Linker.w",
-        modules + "ImportedHelpers.w",
-        modules + "CanonicalHelperLinking.w");
+    checkFrames("compiler/frontend/modules/Linker.w");
+    checkFrames(NativeModuleCompilerHarness.program(), CompilerSources.FIXTURES.resolve("graphs/shared"),
+        "ImportedHelpers.w", "CanonicalHelperLinking.w");
   }
 
   @Test
@@ -430,12 +433,16 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
   }
 
   private static void checkFrames(String... owners) throws Exception {
+    checkFrames(CompilerSources.minimalCompilerProgram(), CompilerSources.path(""), owners);
+  }
+
+  private static void checkFrames(Program program, Path directory, String... owners) throws Exception {
     // The scanner sees the whole file. The interpreter needs room for the
     // largest function, including the temporaries the compiler adds to it.
-    var functions = CompilerSources.minimalCompilerProgram().functions();
+    var functions = program.functions();
     var scanner = scanner();
     for (String owner : owners) {
-      byte[] source = checkOwner(scanner, owner);
+      byte[] source = checkOwner(scanner, directory.resolve(owner));
       String prefix = SourceModuleInspection.inspect(source).name() + "::";
       var members = functions.stream().filter(f -> f.name().startsWith(prefix)).toList();
       assertFalse(members.isEmpty(), owner);
@@ -477,8 +484,8 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
     return new WheelerCompiler().compileModuleFiles(sources, "example.structured_source_tokens");
   }
 
-  private static byte[] checkOwner(Program program, String owner) throws Exception {
-    byte[] input = CompilerSources.read(owner).getBytes(StandardCharsets.UTF_8);
+  private static byte[] checkOwner(Program program, Path owner) throws Exception {
+    byte[] input = Files.readAllBytes(owner);
     int sourceBytes = 32_768;
     assertTrue(input.length <= sourceBytes, owner + " exceeds its native source window");
 

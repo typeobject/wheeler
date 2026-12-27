@@ -1,8 +1,9 @@
-//! Compiles one bounded framed scalar-constant module set with the Wheeler-native driver.
+//! Reproduces the scalar compiler's original zero to seven import fixtures.
 
 module wheeler.conformance.compiler.native_module_compiler;
 
-import wheeler.compiler.driver;
+import wheeler.compiler.compiler_core;
+import wheeler.compiler.compiler_graphs;
 
 classical class NativeModuleCompiler {
   private const long FRAME_LENGTH_WIDTH = 4;
@@ -59,7 +60,7 @@ classical class NativeModuleCompiler {
     bytes rootBytes = allocateBytes(arena, rootLength);
     copyFrame(input, rootStart, rootBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimal(rootSource, output);
+    CoreCompilation compiled = compileMinimalCore(rootSource, output);
     artifactLength = compiled.length;
     published = 1;
     drop(rootSource);
@@ -84,7 +85,11 @@ classical class NativeModuleCompiler {
     copyFrame(input, rootStart, rootBytes);
     utf8 importedSource = freezeUtf8(importedBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithConstantImport(importedSource, rootSource, output);
+    GraphCompilation compiled = compileGraphWithConstantImport(
+      importedSource,
+      rootSource,
+      output
+    );
     artifactLength = compiled.length;
     published = 1;
     drop(rootSource);
@@ -119,7 +124,7 @@ classical class NativeModuleCompiler {
     utf8 firstSource = freezeUtf8(firstBytes);
     utf8 secondSource = freezeUtf8(secondBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithConstantImports(
+    GraphCompilation compiled = compileGraphWithConstantImports(
       firstSource,
       secondSource,
       rootSource,
@@ -169,7 +174,7 @@ classical class NativeModuleCompiler {
     utf8 secondSource = freezeUtf8(secondBytes);
     utf8 thirdSource = freezeUtf8(thirdBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithThreeConstantImports(
+    GraphCompilation compiled = compileGraphWithThreeConstantImports(
       firstSource,
       secondSource,
       thirdSource,
@@ -230,7 +235,7 @@ classical class NativeModuleCompiler {
     utf8 thirdSource = freezeUtf8(thirdBytes);
     utf8 fourthSource = freezeUtf8(fourthBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithFourConstantImports(
+    GraphCompilation compiled = compileGraphWithFourConstantImports(
       firstSource,
       secondSource,
       thirdSource,
@@ -302,7 +307,7 @@ classical class NativeModuleCompiler {
     utf8 fourthSource = freezeUtf8(fourthBytes);
     utf8 fifthSource = freezeUtf8(fifthBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithFiveConstantImports(
+    GraphCompilation compiled = compileGraphWithFiveConstantImports(
       firstSource,
       secondSource,
       thirdSource,
@@ -385,7 +390,7 @@ classical class NativeModuleCompiler {
     utf8 fifthSource = freezeUtf8(fifthBytes);
     utf8 sixthSource = freezeUtf8(sixthBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithSixConstantImports(
+    GraphCompilation compiled = compileGraphWithSixConstantImports(
       firstSource,
       secondSource,
       thirdSource,
@@ -479,7 +484,7 @@ classical class NativeModuleCompiler {
     utf8 sixthSource = freezeUtf8(sixthBytes);
     utf8 seventhSource = freezeUtf8(seventhBytes);
     utf8 rootSource = freezeUtf8(rootBytes);
-    Compilation compiled = compileMinimalWithSevenConstantImports(
+    GraphCompilation compiled = compileGraphWithSevenConstantImports(
       firstSource,
       secondSource,
       thirdSource,
