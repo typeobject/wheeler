@@ -61,7 +61,6 @@ import wheeler.compiler.program_codegen;
 import wheeler.compiler.resolved_long_operations;
 import wheeler.compiler.result_slot_codegen;
 import wheeler.compiler.statement_opcodes;
-import wheeler.compiler.string_table;
 import wheeler.compiler.tokens;
 import wheeler.compiler.type_codes;
 import wheeler.compiler.verifier;
@@ -423,8 +422,7 @@ classical class CompilerCore {
     long cursor,
     MinimalProgram program,
     FunctionLayout layout,
-    StringTablePlan names,
-    LibraryStringPlan library
+    LibraryStringPlan names
   ) {
     cursor = writeUnsignedLittleEndian(
       output,
@@ -439,10 +437,7 @@ classical class CompilerCore {
     while (index < program.helperCount) limit MAX_SCALAR_HELPERS {
       HelperBody body = helperAt(program, index);
       HelperLayout helper = measureHelper(body);
-      long name = names.helperIndex;
-      if (1 < program.helperCount) {
-        name = library.helperIndices[index];
-      }
+      long name = names.helperIndices[index];
 
       long inverse = NO_INVERSE;
       if (0 < helper.inverseLength) {
@@ -472,7 +467,7 @@ classical class CompilerCore {
       output,
       cursor,
       program.helperCount,
-      names.mainIndex,
+      names.entryIndex,
       code,
       layout.entryLength,
       0,
@@ -570,29 +565,11 @@ classical class CompilerCore {
     SourceRange moduleName,
     MinimalProgram program
   ) {
-    // Imported helpers need qualified names even when there is only one.
-    // Give both string writers the same view of the indices used elsewhere.
-    boolean useLibrary = 1 < program.helperCount;
-    if (0 < owners.ownerCount) {
-      useLibrary = true;
-    }
-
-    LibraryStringPlan library = planLibraryStrings(source, program, moduleName, owners);
-    StringTablePlan names = planStringTable(source, program, moduleName);
-    if (useLibrary) {
-      names = new StringTablePlan(
-        library.nameIndex,
-        library.globalIndex,
-        library.helperIndices[0],
-        library.proofIndex,
-        library.entryIndex,
-        library.stringCount,
-        library.encodedLength,
-        library.valid
-      );
-    }
-
+    // Rank the names once. Descriptors and proof subjects must use the
+    // same spelling and order as the string section at every helper count.
+    LibraryStringPlan names = planLibraryStrings(source, program, moduleName, owners);
     assert(names.valid == 1);
+
     FunctionLayout layout = measureFunctions(program);
     long arrayTypes = programArrayTypeCount(program);
     Sections sections = planSections(program, names.encodedLength, arrayTypes, layout);
@@ -600,22 +577,9 @@ classical class CompilerCore {
 
     writeHeader(output, sections, names.encodedLength, layout);
     long cursor = writeManifest(output, sections.manifest, names.nameIndex, program.helperCount);
-    if (useLibrary) {
-      cursor = writeLibraryStrings(
-        output,
-        cursor,
-        source,
-        program,
-        moduleName,
-        owners,
-        library
-      );
-    } else {
-      cursor = writeStringTable(output, cursor, source, program, moduleName, names);
-    }
-
+    cursor = writeLibraryStrings(output, cursor, source, program, moduleName, owners, names);
     cursor = writeTypes(output, align8(cursor), program, names.globalIndex, arrayTypes);
-    cursor = writeDescriptors(output, cursor, program, layout, names, library);
+    cursor = writeDescriptors(output, cursor, program, layout, names);
     cursor = writeFunctionTypes(output, cursor, program, layout.resultSlot);
     cursor = align8(cursor);
     assert(cursor == sections.code);

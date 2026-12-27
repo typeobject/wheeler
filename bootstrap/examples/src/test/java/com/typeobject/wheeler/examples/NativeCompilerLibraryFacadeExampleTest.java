@@ -31,7 +31,7 @@ final class NativeCompilerLibraryFacadeExampleTest {
     var header = SourceModuleInspection.inspect(source.getBytes(StandardCharsets.UTF_8));
     assertEquals(NativeLibraryFacadeFixture.MODULE, header.name());
     assertEquals(List.of("wheeler.compiler.codec", "wheeler.compiler.codegen",
-        "wheeler.compiler.driver", "wheeler.compiler.parser", "wheeler.compiler.string_table",
+        "wheeler.compiler.driver", "wheeler.compiler.library_strings", "wheeler.compiler.parser",
         "wheeler.compiler.verifier"), header.imports());
     var referenceSources = new LinkedHashMap<>(
         CompilerSources.moduleClosure(NativeLibraryFacadeFixture.MODULE));
