@@ -130,6 +130,46 @@ stage 0 or the runtime package. It uses the digest of the preceding build
 and publishes `recovered.wbc`. This checks recovery of that revision on the
 Java VM. It does not attest to the seed's origin or promote a successor.
 
+### Rebuild a changed compiler
+
+Use the new source tree and its recovery script. Start with the previous
+`stage3.wbc` and both cold builds' `fixed-point.json` files. Ask reviewers
+for both evidence digests through a separate channel. You need no copy of
+the new compiler. Choose a new output directory under an existing parent.
+
+```bash
+python3 -I bootstrap/compiler/reproduce.py --successor parent/stage3.wbc \
+  --parent-evidence parent/fixed-point.json \
+  --parent-evidence-sha256 "$PARENT_EVIDENCE_SHA256" \
+  --evidence fixed-point/fixed-point.json --evidence-sha256 "$EVIDENCE_SHA256" \
+  --output transition
+cmp transition/successor.wbc transition/rebuilt.wbc
+```
+
+The script checks both pins and both five-stage comparisons. The revisions,
+compiler archives, locked frames and compiler bytes must differ. The old
+record identifies the only compiler that can start the build. The new record
+identifies the script, VM sources, locked input, policy and expected output.
+Both runs use the same isolated Java host as offline recovery.
+
+The prior compiler reads the new headers and builds `successor.wbc`. The
+host checks its digest, length, diagnostics and input and output reports
+before running it. The successor must produce `rebuilt.wbc` byte for byte
+and match the new cold build's complete execution report. The prior compiler
+can take a different number of steps. Each VM invocation keeps the same
+4,000,000,000-transition ceiling.
+
+The command publishes both files together with `successor.json`, the host
+inventories and the JDK release file. The record binds the two evidence
+digests, both revisions, the host build and both compiler runs. `$WORKSPACE`
+means the new source root. Keep both cold builds for review.
+
+CI recreates the prior compiler at `d48ca0c99a5d7849439d4ec83d422407c159bb6e`
+and checks its pinned digest. It runs the transition from the same minimal
+export as `--recover` and compares both outputs with the new stage 1.
+The CI pins for the two reports come from those builds. A release still
+needs independent review of the inputs, host origins and rebuild evidence.
+
 ### Compare all example targets
 
 `examples/stage0/` holds the reference artifacts for all 52 targets in

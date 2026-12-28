@@ -279,6 +279,46 @@ final class BootstrapCompilerCommandTest {
   }
 
   @Test
+  void checksTheSuccessorBeforePublishingWithoutAReferenceFile() throws Exception {
+    Path output = workspace();
+    var inputs = BootstrapCompilerCommand.Inputs.load(temporary, output);
+    String frame = PhysicalEvidenceFile.sha256(inputs.frame(BootstrapStageZero::headers));
+    byte[] successor = artifact(ROOT, INPUT);
+
+    // Use a tiny compiler that writes a known, valid program. The isolated
+    // command receives only the digest of the expected successor.
+    var body = new StringBuilder();
+    for (int i = 0; i < successor.length; i++) {
+      if (successor[i] != 0) {
+        body.append("setByte(output, ").append(i).append(", ")
+            .append(Byte.toUnsignedInt(successor[i])).append(");");
+      }
+    }
+    body.append("verification = 1; finalCursor = ").append(successor.length)
+        .append("; setOutputLength(output, finalCursor);");
+    byte[] prior = headerSeed(body.toString());
+    Path seed = Files.write(temporary.resolve("prior.wbc"), prior);
+    String[] args = {"--successor", temporary.toString(), output.toString(), seed.toString(),
+        PhysicalEvidenceFile.sha256(prior), frame, inputs.lock().identity(), "0".repeat(64)};
+    IOException mismatch = assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(args));
+    assertTrue(mismatch.getMessage().contains("successor digest"), mismatch.getMessage());
+    assertFalse(Files.exists(output));
+
+    for (String invalid : List.of(args[4], "1".repeat(63), "A".repeat(64))) {
+      args[7] = invalid;
+      IOException failure = assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(args));
+      assertTrue(failure.getMessage().contains("different compiler"));
+      assertFalse(Files.exists(output));
+    }
+
+    args[7] = PhysicalEvidenceFile.sha256(successor);
+    BootstrapCompilerCommand.main(args);
+    assertArrayEquals(successor, Files.readAllBytes(output));
+    assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(args));
+    assertArrayEquals(prior, Files.readAllBytes(seed));
+  }
+
+  @Test
   void checksImportsAgainstTheOnlyLockedProvider() throws Exception {
     Path output = workspace();
     var inputs = BootstrapCompilerCommand.Inputs.load(temporary, output);
