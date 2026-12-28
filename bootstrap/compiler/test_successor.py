@@ -1,4 +1,4 @@
-"""Check the two-generation recovery path without a copy of the new compiler."""
+"""Check development and recovery without a copy of the new compiler."""
 
 import hashlib
 import json
@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import reproduce as build
+import test_reproduce
 
 
 def sha(data):
@@ -40,6 +41,97 @@ def generation(revision, artifact, frame, archive, script, sources):
     return {"schema": 1, "script": script, "revision": revision, "runs": runs,
             "builder": {name: {"recovery-source": sources} for name in ("ecj", "javac")},
             "environment": build.ENVIRONMENT}
+
+
+class DevelopmentTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.output = self.root / "candidate.wbc"
+        self.seed = self.root / "seed.wbc"
+        self.seed.write_bytes(b"installed")
+        self.evidence = self.root / "fixed-point.json"
+        self.original = generation("a" * 40, b"installed", sha(b"base"), sha(b"archive"),
+                                   build.digest(Path(build.__file__)), sha(b"host"))
+        self.evidence.write_bytes(build.canonical(self.original))
+        self.pin = build.digest(self.evidence)
+
+        self.data = test_reproduce.ExampleReportTest.artifact("CLASSICAL")
+        self.report = ["transitions=13 limit=4000000000 output-capacity=4194304",
+                       "headers tool=20 core=12 output-capacity=14848",
+                       f"seed {sha(b'installed')} comparison=none",
+                       f"input {sha(b'edit')} layout=packed options={sha(b'options')} limits={sha(b'limits')}",
+                       f"compiler {sha(self.data)} bytes={len(self.data)} functions=1 "
+                       f"archive={sha(b'edited archive')} lock={sha(b'lock')}"]
+        self.calls = 0
+
+    def run_build(self, race=False):
+        def java(work, home, args):
+            self.calls += 1
+            self.assertFalse(self.output.exists())
+            self.assertEqual(args, [*build.JAVA, "-cp", "../recovery", build.RECOVERY, "--develop",
+                                    str(build.ROOT), "../candidate.wbc", "../seed.wbc",
+                                    sha(b"installed"), sha(b"lock")])
+            self.assertEqual((work / "seed.wbc").read_bytes(), b"installed")
+            (work / "candidate.wbc").write_bytes(self.data)
+            if race:
+                self.output.write_bytes(b"other")
+            return self.report
+
+        with patch.object(build, "recovery_host") as host, patch.object(build, "invoke_recovery", java):
+            build.develop(self.output, self.root, self.seed, self.evidence, self.pin)
+            self.assertEqual(host.call_args.args[2], sha(b"host"))
+
+    def test_builds_the_edit_once_without_running_the_result(self):
+        self.run_build()
+        self.assertEqual(self.output.read_bytes(), self.data)
+        with self.assertRaises(FileExistsError):
+            self.run_build()
+        self.assertEqual(self.calls, 1)
+
+    def test_never_replaces_a_dangling_link_or_a_racing_publisher(self):
+        self.output.symlink_to(self.root / "missing")
+        with self.assertRaises(FileExistsError):
+            self.run_build()
+        self.assertTrue(self.output.is_symlink())
+        self.assertEqual(self.calls, 0)
+
+        self.output.unlink()
+        with self.assertRaises(FileExistsError):
+            self.run_build(race=True)
+        self.assertEqual(self.output.read_bytes(), b"other")
+        self.assertEqual(self.calls, 1)
+
+    def test_checks_the_reviewed_seed_and_host_before_compilation(self):
+        with patch.object(self, "pin", sha(b"other")), self.assertRaises(ValueError):
+            self.run_build()
+        with patch.object(build, "digest", return_value=sha(b"edited script")), self.assertRaisesRegex(
+                ValueError, "recovery script"):
+            self.run_build()
+
+        self.seed.write_bytes(b"different")
+        with self.assertRaises(ValueError):
+            self.run_build()
+        self.seed.unlink()
+        self.seed.symlink_to(self.evidence)
+        with self.assertRaises(ValueError):
+            self.run_build()
+        self.assertEqual(self.calls, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_rejects_drift_without_publishing_an_uncompared_compiler(self):
+        for index, field, replacement in [
+                (0, "13", "4000000001"), (2, "none", "identical"), (2, sha(b"installed"), sha(b"other")),
+                (3, sha(b"options"), sha(b"other")), (3, sha(b"limits"), sha(b"other")),
+                (4, sha(b"lock"), sha(b"other")), (4, sha(self.data), sha(b"other")),
+                (4, "functions=1", "functions=2")]:
+            with self.subTest(field=field), patch.object(self, "report", self.report.copy()):
+                self.report[index] = self.report[index].replace(field, replacement)
+                with self.assertRaises(ValueError):
+                    self.run_build()
+                self.assertFalse(self.output.exists())
+                self.assertEqual({p.name for p in self.root.iterdir()}, {"seed.wbc", "fixed-point.json"})
 
 
 class SuccessorTest(unittest.TestCase):

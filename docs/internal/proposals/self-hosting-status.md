@@ -16,7 +16,9 @@ hybrid workflows recover each pending job and replay without a target.
 [Offline recovery](../../public/reference/bootstrap.md#recover-the-compiler-offline)
 rebuilds the same compiler from a pinned seed. The seed reads the headers
 of both packages and compiles the locked sources on the standalone Java VM.
-The recovery host excludes stage 0 and the runtime package.
+The recovery host excludes stage 0 and the runtime package. It can also
+[compile local edits](../../public/reference/bootstrap.md#compile-working-tree-edits)
+with the pinned compiler. This command never executes the new compiler.
 [Successor recovery](../../public/reference/bootstrap.md#rebuild-a-changed-compiler)
 starts with the previous compiler and the new sources. It checks the result
 against the new cold build before running it to reproduce its own bytes.

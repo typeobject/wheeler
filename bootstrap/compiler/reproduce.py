@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the locked compiler from HEAD, a matching seed or a pinned prior compiler."""
+"""Compile working tree edits, reproduce HEAD or recover a reviewed compiler."""
 
 import argparse
 from collections import Counter
@@ -151,8 +151,9 @@ def validate_report(report, seed, artifact, length, *, comparison="identical"):
         raise ValueError("wrong compiler report length")
     if not re.fullmatch(f"input {SHA} layout=packed options={SHA} limits={SHA}", report[-2]):
         raise ValueError("invalid compiler input report")
-    expected = f"compiler {artifact} bytes={length} functions=[1-9][0-9]* archive={SHA} lock={SHA}"
-    if not re.fullmatch(expected, report[-1]):
+    expected = f"compiler {artifact} bytes={length} functions=([1-9][0-9]*) archive={SHA} lock={SHA}"
+    output = re.fullmatch(expected, report[-1])
+    if not output or int(output[1]) > 4096 or not 1 <= length <= 4_194_304:
         raise ValueError("invalid compiler output report")
     if seed:
         steps = re.fullmatch(r"transitions=([1-9][0-9]*) limit=4000000000 output-capacity=4194304",
@@ -196,25 +197,25 @@ def execution(name, fields):
             "output-hex": output, "output-capacity": len(output) // 2}
 
 
-def example_sections(data, kind):
+def artifact_sections(data, kind):
     # BytecodeReader checks the program. Read the directory independently so
     # a wrong program kind or execution count cannot pass by repetition.
     if len(data) < 40 or data[:8] != b"WHEELBC\0":
-        raise ValueError("missing example header")
+        raise ValueError("missing artifact header")
     size, count, stride, offset = struct.unpack_from("<QIIQ", data, 16)
-    same((size, stride, offset), (len(data), 32, 40), "example header")
+    same((size, stride, offset), (len(data), 32, 40), "artifact header")
     if not 6 <= count <= 64 or offset + count * stride > size:
-        raise ValueError("invalid example directory")
+        raise ValueError("invalid artifact directory")
 
     sections = {}
     for code, _, start, length, _, _ in struct.iter_unpack("<IIQQII", data[offset:offset + stride * count]):
         if code in sections or length < 4 or start + length > size:
-            raise ValueError("invalid example section")
+            raise ValueError("invalid artifact section")
         sections[code] = data[start:start + length]
     if len(sections.get(1, b"")) != 24:
-        raise ValueError("missing example manifest")
+        raise ValueError("missing artifact manifest")
     same(struct.unpack_from("<IIQ", sections[1], 8),
-         (4_000_000, ("CLASSICAL", "QUANTUM", "HYBRID").index(kind), 4_000_000), "example policy")
+         (4_000_000, ("CLASSICAL", "QUANTUM", "HYBRID").index(kind), 4_000_000), "artifact policy")
     same({7, 8} & sections.keys(), set() if kind == "CLASSICAL" else {7, 8}, "workflow sections")
     return sections
 
@@ -359,7 +360,7 @@ def validate_examples(output, report, diagnostics, seed, sources):
         else:
             same(steps, "0", name + " unexpected compiler transitions")
 
-        sections = example_sections(reference, kind)
+        sections = artifact_sections(reference, kind)
         result = execution(name, details) if kind == "CLASSICAL" else workflow(name, details, sections)
         targets[name] = {"kind": kind, "input": source, "reference": identity, "execution": result}
 
@@ -556,6 +557,48 @@ def recover(output, home, seed, evidence, expected):
         print(*report, sep="\n")
 
 
+def checked_seed(seed, run):
+    data = physical(seed, run["bytes"])
+    same(hashlib.sha256(data).hexdigest(), run["sha256"], "parent compiler")
+    return data
+
+
+def develop(output, home, seed, evidence, expected):
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    record = fixed_point(evidence, expected)
+    source_hash = current_host(record)
+    original = record["runs"][-1]
+    data = checked_seed(seed, original)
+    identity, _, lock = pins(original["sha256"], original["report"])
+
+    # The developer has no trusted digest for a fresh edit. Compile it once
+    # with the installed seed. Never run the resulting compiler here.
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        work = Path(directory).resolve()
+        (work / "seed.wbc").write_bytes(data)
+        recovery_host(work, home, source_hash)
+        arguments = [*JAVA, "-cp", "../recovery", RECOVERY, "--develop", str(ROOT),
+                     "../candidate.wbc", "../seed.wbc", identity, lock]
+        report = invoke_recovery(work, home, arguments)
+        artifact = work / "candidate.wbc"
+        candidate = physical(artifact)
+        result = hashlib.sha256(candidate).hexdigest()
+        validate_report(report, identity, result, len(candidate), comparison="none")
+
+        # Only the source and the result can change. Check the reported
+        # policy against the installed build and the count against the WBC.
+        same(report[-2].split()[2:], original["report"][-2].split()[2:], "compiler policy")
+        same(pins(identity, report)[2], lock, "compiler lock")
+        sections = artifact_sections(candidate, "CLASSICAL")
+        if 5 not in sections:
+            raise ValueError("missing compiler functions")
+        functions = struct.unpack_from("<I", sections[5])[0]
+        same(report[-1].split()[3], f"functions={functions}", "compiler function count")
+        os.link(artifact, output)
+        print(*report, sep="\n")
+
+
 def successor(output, home, seed, parent_evidence, parent_pin, evidence, expected):
     if output.exists() or output.is_symlink():
         raise FileExistsError(output)
@@ -577,8 +620,7 @@ def successor(output, home, seed, parent_evidence, parent_pin, evidence, expecte
             or archives[0] == archives[1]):
         raise ValueError("expected a changed compiler and source archive")
 
-    data = physical(seed, old["bytes"])
-    same(hashlib.sha256(data).hexdigest(), prior, "parent compiler")
+    data = checked_seed(seed, old)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory).resolve()
         (work / "parent.wbc").write_bytes(data)
@@ -707,6 +749,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--ecj", type=Path)
+    mode.add_argument("--develop", type=Path, metavar="SEED",
+                      help="compile working tree edits once without running the result")
     mode.add_argument("--recover", type=Path, metavar="SEED")
     mode.add_argument("--successor", type=Path, metavar="PRIOR_SEED")
     parser.add_argument("--parent-evidence", type=Path)
@@ -719,10 +763,12 @@ def main():
     home = Path(os.environ["JAVA_HOME"]).resolve(strict=True)
     if not args.successor and (args.parent_evidence or args.parent_evidence_sha256 is not None):
         parser.error("parent evidence requires --successor")
-    if args.recover or args.successor:
+    if args.develop or args.recover or args.successor:
         if args.alternate_jdk or not args.evidence or not args.evidence_sha256:
-            parser.error("recovery needs --evidence and --evidence-sha256 and only one JDK")
-        if args.successor:
+            parser.error("seeded builds need --evidence and --evidence-sha256 and only one JDK")
+        if args.develop:
+            develop(args.output.absolute(), home, args.develop, args.evidence, args.evidence_sha256)
+        elif args.successor:
             if not args.parent_evidence or not args.parent_evidence_sha256:
                 parser.error("--successor needs --parent-evidence and --parent-evidence-sha256")
             successor(args.output.absolute(), home, args.successor, args.parent_evidence,

@@ -315,6 +315,9 @@ close this WIP's whole-compiler acceptance gate.
 - [x] [Offline recovery](../../public/reference/bootstrap.md#recover-the-compiler-offline)
   rebuilds the same revision from a pinned compiler on the Java VM. The seed
   reads package headers and compiles the source without Java stage 0.
+- [x] A pinned Wheeler compiler [builds local edits](../../public/reference/bootstrap.md#compile-working-tree-edits)
+  with no stage 0 or reference file. The host verifies the resulting compiler
+  and never runs it. CI compares the edit with a separate cold build.
 - [x] The [prior Wheeler seed](../../public/reference/bootstrap.md#rebuild-a-changed-compiler)
   compiles a changed compiler from a clean export. The host checks the result
   against the new cold build before it runs the successor. The successor

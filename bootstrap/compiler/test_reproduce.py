@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from reproduce import (canonical, check, digest, example_frame, example_sections, inventory, stage_arguments,
+from reproduce import (artifact_sections, canonical, check, digest, example_frame, inventory, stage_arguments,
                        recovery_files, recovery_record, reproduce, stage_host, validate_examples,
                        validate_report, verify_host, workflow)
 
@@ -87,7 +87,17 @@ class ReproductionTest(unittest.TestCase):
         validate_report(report, seed, artifact, 32)
         validate_report(report[-2:], None, artifact, 32)
 
-        for index, bad in [(0, "transitions=0"), (0, report[0].replace("17", "4000000001")),
+        validate_report([report[3], report[4].replace("functions=1", "functions=4096")], None, artifact, 32)
+        for size in (0, 4_194_304, 4_194_305):
+            output = [report[3], report[4].replace("bytes=32", f"bytes={size}")]
+            if size == 4_194_304:
+                validate_report(output, None, artifact, size)
+            else:
+                with self.assertRaises(ValueError):
+                    validate_report(output, None, artifact, size)
+
+        for index, bad in [(4, report[4].replace("functions=1", "functions=4097")),
+                           (0, "transitions=0"), (0, report[0].replace("17", "4000000001")),
                            (0, report[0].replace("4194304", "32")), (1, report[1].replace("25", "0")),
                            (1, report[1].replace("12", "4000000001")), (1, report[1].replace("14848", "1")),
                            (2, report[2].replace(seed, artifact)), (2, report[2].replace("identical", "different")),
@@ -214,6 +224,7 @@ class ExampleReportTest(unittest.TestCase):
         # The Java tests exercise complete programs through the verifier.
         code = ("CLASSICAL", "QUANTUM", "HYBRID").index(kind)
         parts = [struct.pack("<IIIIQ", 0, 0, 4_000_000, code, 4_000_000)] + [bytes(8)] * 5
+        parts[4] = struct.pack("<II", 1, 0)
         if code:
             parts.append(struct.pack("<I", len(edges)) + b"".join(
                 struct.pack("<QQQQ", op, 0, 0, 0) for op in edges))
@@ -303,7 +314,7 @@ class ExampleReportTest(unittest.TestCase):
         first, second = "a" * 64, "b" * 64
         details = f"12 0 wheeler-state-vector committed 0,1 accepted=1,bestCost=1,sample=1 {first},{second}"
         data = self.artifact("HYBRID", (0, 3, 6, 0, 1, 3, 6, 4, 6, 6, 7, 8))
-        sections = example_sections(data, "HYBRID")
+        sections = artifact_sections(data, "HYBRID")
         record = workflow("quantumoptimizer", details, sections)
         self.assertEqual(record["measurements"], [0, 1])
         self.assertEqual(record["submissions"], [first, second])
@@ -315,12 +326,12 @@ class ExampleReportTest(unittest.TestCase):
     def test_rejects_inconsistent_example_sections(self):
         data = self.artifact("QUANTUM")
         with self.assertRaises(ValueError):
-            example_sections(data, "HYBRID")
+            artifact_sections(data, "HYBRID")
         for bad in (data[:32], data[:-1], data[:72] + data[40:72] + data[104:]):
             with self.assertRaises(ValueError):
-                example_sections(bad, "QUANTUM")
+                artifact_sections(bad, "QUANTUM")
 
-        sections = example_sections(data, "QUANTUM")
+        sections = artifact_sections(data, "QUANTUM")
         row = f"3 0 wheeler-state-vector discarded 1 sample=1 {'5' * 64}"
         for key, offset, value in [(7, 0, 4), (7, 44, 1), (8, 0, 2), (8, 12, 0), (8, 12, 63)]:
             changed = bytearray(sections[key])

@@ -39,6 +39,11 @@ from `stage3.wbc`. It needs Python and one local JDK. The Wheeler seed reads
 both package headers and compiles the locked sources. The VM class path has
 no Java source compiler for Wheeler, Gradle or runtime package.
 
+Use [`--develop`](../docs/public/reference/bootstrap.md#compile-working-tree-edits)
+with the same seed and evidence to compile local edits without stage 0.
+The command verifies the new compiler and stops before running it. Only a
+separate cold build can compare it with the other derivations.
+
 [Successor recovery](../docs/public/reference/bootstrap.md#rebuild-a-changed-compiler)
 uses the prior compiler and separate pins for the old and new cold builds.
 It builds the changed source, checks the new compiler against its reviewed
