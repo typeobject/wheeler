@@ -7,7 +7,6 @@ import java.util.List;
 
 /** Encodes the source and package frames read by the Wheeler compiler entry. */
 public final class BootstrapCompilerInput {
-  private static final int MAX_ARCHIVE = 16 * 1024 * 1024;
   private static final int MAX_GRAPH = 262_144;
   private static final int HEADER = 5 * Integer.BYTES + 3 * 32;
 
@@ -92,7 +91,7 @@ public final class BootstrapCompilerInput {
   }
 
   private static void checkLengths(int archive, int graph) {
-    if (archive < 1 || archive > MAX_ARCHIVE || graph < 1 || graph > MAX_GRAPH) {
+    if (archive < 1 || archive > PackageArchive.MAX_ARCHIVE_BYTES || graph < 1 || graph > MAX_GRAPH) {
       throw new IllegalArgumentException("Invalid compiler archive or module graph length");
     }
   }

@@ -41,10 +41,15 @@ snapshot. Both roots must match their target paths. The compiler tool cannot
 be a test target. The core package must have exactly one modular library
 and no dependencies.
 
-The host checks the binary entry, verifies the original container and
-requires a byte-identical round trip. With `--seed`, the VM sees only the
-locked frame and a fixed output buffer. The host compares the complete
-output against `--compare` and reports the first differing byte. It uses
+The host checks the binary entry, its three zeroed publication globals and
+the original container. It requires a byte-identical round trip. With `--seed`,
+the Wheeler compiler reads the tool and core headers in separate VM runs.
+The host binds the reported byte ranges to the original archive entries and
+checks both module graphs. A third VM reads the locked frame and writes into
+a fixed buffer. Each run has a limit of 4,000,000,000 committed transitions.
+Each header buffer holds 14,848 bytes. Compilation gets 4,194,304 bytes.
+The host compares the complete output against `--compare` and reports the
+first differing byte. It uses
 the reference directory to locate the section. Publication links a complete
 temporary file to a new path in the same directory. The command fails if
 the path already exists or the filesystem cannot create hard links.
@@ -81,8 +86,11 @@ run with `LC_ALL=C` and `TZ=UTC`. Each JDK runs its own verifier and VM.
 The script compares both stage-0 outputs, runs the alternate seed and
 compares its output with stage 1 before it runs stage 1. Each comparison
 covers the original bytes, input and output reports, and diagnostics.
-The last three runs must also agree on the seed identity, transition count
-and host limits. A mismatch stops the build before the next seed runs.
+The last three runs use a separate class path. Each builder compiles the VM,
+package codecs and seven host files before it builds stage 0. The script checks
+that only these classes enter the recovery host. The three runs must agree on
+the seed identity, both header counts, compilation transitions and host limits.
+A mismatch stops the build before the next seed runs.
 
 After all five compiler builds agree, the script checks the example package.
 On success the `compiler-fixed-point` CI job publishes the five compilers,
@@ -90,11 +98,37 @@ On success the `compiler-fixed-point` CI job publishes the five compilers,
 revision, commands, working directories, environment, parent identities,
 reports and diagnostics. The `ecj` and `javac` directories list hashes by
 logical path for the package inputs, Java sources, host files and generated
-classes. Each includes the JDK release file. Both JDKs and the ECJ jar
-remain opaque inputs. The two paths share the Java stage-0 sources. Review
-the host origins before trusting either path. Running stage 3 tests reuse of
-the compiler as a seed on the bootstrap VM. A native recovery release has
-separate [ancestry requirements](#seed-ancestry).
+classes. Each includes the JDK release file. `recovery-source.json` and
+`recovery.json` list the isolated host sources and classes. Both JDKs and the
+ECJ jar remain opaque inputs. The two paths share the Java stage-0 sources.
+Review the host origins before trusting either path. A native recovery release
+has separate [ancestry requirements](#seed-ancestry).
+
+### Recover the compiler offline
+
+Start with the matching source tree, a local JDK for Java 26, Python 3.11 or
+later and a reviewed cold build. Set `JAVA_HOME` and `EVIDENCE_SHA256`.
+Obtain the SHA-256 digest of `fixed-point.json` from the reviewer through a
+separate channel. A digest from the same untrusted directory as the seed
+cannot establish trust. Choose a new output file under an existing directory.
+
+```bash
+python3 -I bootstrap/compiler/reproduce.py --recover fixed-point/stage3.wbc \
+  --evidence fixed-point/fixed-point.json --evidence-sha256 "$EVIDENCE_SHA256" \
+  --output recovered.wbc
+cmp fixed-point/stage3.wbc recovered.wbc
+```
+
+The script checks the pinned record, five compiler results, parent links,
+diagnostics and its own hash. It copies and checks the host sources before
+running `javac`. The host checks the seed and lock before the first header
+query. It checks the entire locked input before compiling. The script requires
+the same compiler bytes and execution report before linking the output.
+
+CI repeats this command from an export without Git metadata, Gradle, Java
+stage 0 or the runtime package. It uses the digest of the preceding build
+and publishes `recovered.wbc`. This checks recovery of that revision on the
+Java VM. It does not attest to the seed's origin or promote a successor.
 
 ### Compare all example targets
 

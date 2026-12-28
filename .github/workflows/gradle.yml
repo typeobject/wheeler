@@ -51,6 +51,21 @@ jobs:
       run: |
         python3 bootstrap/compiler/reproduce.py --ecj "$RUNNER_TEMP/ecj.jar" \
           --alternate-jdk "$ALTERNATE_JDK" --output "$RUNNER_TEMP/fixed-point"
+    - name: Recover the compiler without stage 0, Gradle or the runtime package
+      run: |
+        results="$RUNNER_TEMP/fixed-point"
+        pin=$(sha256sum "$results/fixed-point.json" | cut -d' ' -f1)
+        source="$RUNNER_TEMP/recovery"
+        mkdir "$source"
+        git archive HEAD wheeler-compiler wheeler-core bootstrap/compiler \
+          bootstrap/{core,package}/src/main/java \
+          bootstrap/tools/src/main/java/com/typeobject/wheeler/tools/{BootstrapCompilerCommand,BootstrapCompilerPolicy,BootstrapHeaders,BootstrapModuleSources,PackageFiles,PhysicalEvidenceFile,TargetSourceSet}.java \
+          | tar -xf - -C "$source"
+        cd "$source"
+        python3 -I bootstrap/compiler/reproduce.py --recover "$results/stage3.wbc" \
+          --evidence "$results/fixed-point.json" --evidence-sha256 "$pin" \
+          --output "$results/recovered.wbc"
+        cmp "$results/stage1.wbc" "$results/recovered.wbc"
     - name: Publish the comparison, host identities and original artifacts
       uses: actions/upload-artifact@v4
       with:

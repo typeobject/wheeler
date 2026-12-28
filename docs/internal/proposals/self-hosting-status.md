@@ -13,6 +13,11 @@ stages 1, 2 and 3. All artifacts must match stage 0 byte for byte. The VM
 executes, rewinds and replays the 35 classical programs. The 17 quantum and
 hybrid workflows recover each pending job and replay without a target.
 
+[Offline recovery](../../public/reference/bootstrap.md#recover-the-compiler-offline)
+rebuilds the same compiler from a pinned seed. The seed reads the headers
+of both packages and compiles the locked sources on the standalone Java VM.
+The recovery host excludes stage 0 and the runtime package.
+
 Ordinary builds still use Java stage 0. Diagnostic parity, review of the
 opaque host inputs and native recovery remain open.
 See the [reproduction procedure](../../public/reference/bootstrap.md#reproduce-the-compiler-from-source).

@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from reproduce import (canonical, check, digest, example_frame, example_sections, inventory,
-                       reproduce, validate_examples, validate_report, workflow)
+                       recovery_files, recovery_record, reproduce, stage_host, validate_examples,
+                       validate_report, verify_host, workflow)
 
 
 class ReproductionTest(unittest.TestCase):
@@ -79,6 +80,7 @@ class ReproductionTest(unittest.TestCase):
         seed = "1" * 64
         artifact = "2" * 64
         report = ["transitions=17 limit=4000000000 output-capacity=4194304",
+                  "headers tool=25 core=12 output-capacity=14848",
                   f"seed {seed} comparison=identical",
                   f"input {seed} layout=packed options={seed} limits={seed}",
                   f"compiler {artifact} bytes=32 functions=1 archive={seed} lock={seed}"]
@@ -86,13 +88,110 @@ class ReproductionTest(unittest.TestCase):
         validate_report(report[-2:], None, artifact, 32)
 
         for index, bad in [(0, "transitions=0"), (0, report[0].replace("17", "4000000001")),
-                           (0, report[0].replace("4194304", "32")), (1, report[1].replace(seed, artifact)),
-                           (1, report[1].replace("identical", "different")), (2, "input "),
-                           (3, report[3].replace("bytes=32", "bytes=31"))]:
+                           (0, report[0].replace("4194304", "32")), (1, report[1].replace("25", "0")),
+                           (1, report[1].replace("12", "4000000001")), (1, report[1].replace("14848", "1")),
+                           (2, report[2].replace(seed, artifact)), (2, report[2].replace("identical", "different")),
+                           (3, "input "), (4, report[4].replace("bytes=32", "bytes=31"))]:
             changed = report.copy()
             changed[index] = bad
             with self.subTest(line=bad), self.assertRaises(ValueError):
                 validate_report(changed, seed, artifact, 32)
+
+    def test_excludes_stage_zero_and_the_runtime_from_the_recovery_host(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory)
+            for module in ("core", "package", "runtime", "stage0", "tools"):
+                folder = source / "bootstrap" / module / "src/main/java"
+                folder.mkdir(parents=True)
+                (folder / (module + ".java")).touch()
+            files = {path.name for path in recovery_files(source)}
+            self.assertEqual(files, {"core.java", "package.java", "BootstrapCompilerCommand.java",
+                                     "BootstrapCompilerPolicy.java", "BootstrapHeaders.java",
+                                     "BootstrapModuleSources.java", "PackageFiles.java",
+                                     "PhysicalEvidenceFile.java", "TargetSourceSet.java"})
+
+            classes = source / "classes"
+            base = classes / "com/typeobject/wheeler"
+            for name in ("tools/BootstrapCompilerCommand", "tools/BootstrapCompilerCommand$Inputs",
+                         "core/vm/VirtualMachine", "packageformat/PackageArchive"):
+                path = base / (name + ".class")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            verify_host(classes)
+            for name in ("compiler/WheelerCompiler", "tools/BootstrapStageZero", "runtime/Target"):
+                path = base / (name + ".class")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                with self.assertRaises(ValueError):
+                    verify_host(classes)
+                path.unlink()
+
+    def test_only_compiles_the_host_sources_that_matched_the_pinned_inventory(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = recovery_files(root)
+            for path in files:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(path.name)
+            expected = inventory(root, files, root / "inventory.json")
+            work = root / "private"
+            work.mkdir()
+            staged = stage_host(root, work, expected)
+            self.assertEqual([p.name for p in files], [p.name for p in staged])
+            files[0].write_text("changed after staging")
+            self.assertEqual(staged[0].read_text(), files[0].name)
+
+            other = root / "retry"
+            other.mkdir()
+            with self.assertRaisesRegex(ValueError, "recovery source"):
+                stage_host(root, other, expected)
+            files[0].unlink()
+            files[0].symlink_to(staged[0])
+            with self.assertRaisesRegex(ValueError, "physical file"):
+                stage_host(root, other, expected)
+
+    def test_recovery_requires_an_independent_pin_and_a_complete_fixed_point(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fixed-point.json"
+            seed, frame, lock = [c * 64 for c in "123"]
+            report = ["transitions=17 limit=4000000000 output-capacity=4194304",
+                      "headers tool=25 core=12 output-capacity=14848",
+                      f"seed {seed} comparison=identical",
+                      f"input {frame} layout=packed options={seed} limits={seed}",
+                      f"compiler {seed} bytes=32 functions=1 archive={seed} lock={lock}"]
+            names = ("trusted", "stage1", "diverse", "stage2", "stage3")
+            runs = [{"name": name, "sha256": seed, "bytes": 32, "diagnostics": "",
+                     "seed": parent, "parent": seed if parent else None,
+                     "builder": "ecj" if index in (0, 2) else "javac",
+                     "report": report if parent else report[-2:]}
+                    for index, (name, parent) in enumerate(zip(names, (None, None, *names[:2], "stage2")))]
+            builder = {name: {"recovery-source": lock} for name in ("ecj", "javac")}
+            script = digest(Path(__file__).with_name("reproduce.py"))
+            record = {"schema": 1, "runs": runs, "builder": builder, "script": script,
+                      "environment": {"LC_ALL": "C", "TZ": "UTC"}}
+            path.write_bytes(canonical(record))
+            self.assertEqual(recovery_record(path, digest(path)), ((seed, frame, lock), report, lock))
+            with self.assertRaises(ValueError):
+                recovery_record(path, frame)
+            for bad in ({"script": seed}, {"schema": True}, {"environment": {"TZ": "UTC"}},
+                        {"builder": {name: {"recovery-source": ""} for name in builder}},
+                        {"builder": {**builder, "javac": {"recovery-source": seed}}}):
+                path.write_bytes(canonical({**record, **bad}))
+                with self.assertRaises(ValueError):
+                    recovery_record(path, digest(path))
+
+            for field, value in [("name", "trusted"), ("seed", "stage1"), ("sha256", frame),
+                                 ("diagnostics", "warning"), ("parent", lock), ("bytes", 31), ("bytes", 32.0),
+                                 ("report", [report[0].replace("17", "18"), *report[1:]])]:
+                bad = [*runs[:-1], {**runs[-1], field: value}]
+                path.write_bytes(canonical({**record, "runs": bad}))
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    recovery_record(path, digest(path))
+
+            for data in (canonical(record) + b"\n", canonical({**record, "runs": runs[:4]})):
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    recovery_record(path, digest(path))
 
     def test_checks_the_host_compiler_before_creating_outputs(self):
         with TemporaryDirectory() as directory:

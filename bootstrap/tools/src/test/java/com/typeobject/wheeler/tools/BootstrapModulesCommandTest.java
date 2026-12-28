@@ -64,7 +64,7 @@ final class BootstrapModulesCommandTest {
         "src/Library.w", source("wheeler.compiler.library", List.of())));
     var decoded = new PackageArchive().decode(Files.readAllBytes(path));
 
-    assertThrows(IOException.class, () -> BootstrapModuleSources.derive(decoded));
+    assertThrows(IOException.class, () -> BootstrapStageZero.derive(decoded));
   }
 
   @Test

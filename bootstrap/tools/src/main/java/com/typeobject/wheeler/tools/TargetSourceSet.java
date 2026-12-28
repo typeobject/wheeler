@@ -61,7 +61,7 @@ final class TargetSourceSet {
     return Map.copyOf(result);
   }
 
-  private static SortedMap<String, byte[]> selectedEntries(
+  static SortedMap<String, byte[]> selectedEntries(
       PackageManifest.Target target, Map<String, byte[]> entries) {
     SortedMap<String, byte[]> selected = new TreeMap<>();
     for (String selector : target.sources()) {

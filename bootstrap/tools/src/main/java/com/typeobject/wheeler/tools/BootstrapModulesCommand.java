@@ -32,7 +32,7 @@ final class BootstrapModulesCommand {
     }
     BootstrapModuleManifest manifest;
     try {
-      manifest = BootstrapModuleSources.derive(decoded);
+      manifest = BootstrapStageZero.derive(decoded);
     } catch (RuntimeException exception) {
       throw new IOException("Cannot derive bootstrap module graph", exception);
     }

@@ -1,9 +1,11 @@
 package com.typeobject.wheeler.tools;
 
-import com.typeobject.wheeler.compiler.WheelerCompiler;
+import static com.typeobject.wheeler.tools.PhysicalEvidenceFile.sha256;
+
 import com.typeobject.wheeler.core.bytecode.BytecodeFormat;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
+import com.typeobject.wheeler.core.bytecode.Global;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.bytecode.ProgramKind;
 import com.typeobject.wheeler.core.bytecode.ValueType;
@@ -13,8 +15,11 @@ import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
 import com.typeobject.wheeler.packageformat.BootstrapCompilerLimits.HostExecution;
 import com.typeobject.wheeler.packageformat.PackageArchive;
 import com.typeobject.wheeler.packageformat.PackageArchive.DecodedPackage;
+import com.typeobject.wheeler.packageformat.PackageLock;
+import com.typeobject.wheeler.packageformat.PackageLockParser;
 import com.typeobject.wheeler.packageformat.PackageManifest.Dependency;
 import com.typeobject.wheeler.packageformat.PackageManifest.DependencyKind;
+import com.typeobject.wheeler.packageformat.PackageManifest.Target;
 import com.typeobject.wheeler.packageformat.PackageManifest.TargetKind;
 import java.io.IOException;
 import java.io.PrintStream;
@@ -24,8 +29,8 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 
 /** Builds the compiler target from a single snapshot of each locked package. */
 final class BootstrapCompilerCommand {
@@ -33,58 +38,56 @@ final class BootstrapCompilerCommand {
 
   private BootstrapCompilerCommand() {}
 
-  static int execute(String[] args, PrintStream out, PrintStream error) throws IOException {
-    if ((args.length != 4 && args.length != 8) || !args[2].equals("--output")
-        || (args.length == 8 && (!args[4].equals("--seed") || !args[6].equals("--compare")))) {
-      error.println("Usage: wheeler bootstrap-compiler <workspace> --output <new.wbc>"
-          + " [--seed <compiler.wbc> --compare <expected.wbc>]");
-      return 2;
+  // The isolated launcher always pins the seed, the entire locked frame
+  // and the lock itself. The frame omits repository and snapshot identities.
+  record Pins(String seed, String input, String lock) {}
+
+  public static void main(String[] args) throws IOException {
+    if (args.length != 7) {
+      throw new IOException("Expected workspace, output, seed, reference and three identities");
     }
 
-    // Never overwrite the seed, the comparison artifact or any source input.
-    Path output = Path.of(args[3]);
-    if (Files.exists(output, LinkOption.NOFOLLOW_LINKS)) {
-      throw new IOException("Bootstrap output already exists: " + output);
-    }
-
-    Path workspace = Path.of(args[1]);
-    BootstrapCompilerPolicy policy = BootstrapCompilerPolicy.load(workspace);
-    Inputs inputs = Inputs.load(workspace, policy);
-    byte[] frame = inputs.frame(policy.options().packedFrames());
-    byte[] artifact;
-    if (args.length == 4) {
-      artifact = inputs.stageZero();
-    } else {
-      byte[] bytes = read(args[5]);
-      Program seed = compiler(bytes);
-      byte[] expected = read(args[7]);
-      compiler(expected);
-
-      // The VM sees neither the expected artifact nor its length. Compare
-      // the complete host output before opening a publication path.
-      HostExecution host = policy.limits().host();
-      Compilation compiled = rebuild(seed, frame, host);
-      artifact = compiled.artifact();
-      out.println("transitions=" + compiled.transitions() + " limit=" + host.committedTransitions()
-          + " output-capacity=" + host.outputBytes());
-
-      compare(expected, artifact);
-      out.println("seed " + PackageProject.sha256(bytes) + " comparison=identical");
-    }
-
-    Program result = compiler(artifact);
-    PackageProject.writeNewAtomically(output, artifact);
-    out.println("input " + PackageProject.sha256(frame) + " layout=packed"
-        + " options=" + policy.options().identity() + " limits=" + policy.limits().identity());
-    out.println("compiler " + PackageProject.sha256(artifact) + " bytes=" + artifact.length
-        + " functions=" + result.functions().size() + " archive=" + inputs.tool().identity()
-        + " lock=" + inputs.dependencies().lock().identity());
-    return 0;
+    recover(Path.of(args[0]), Path.of(args[1]), Path.of(args[2]), Path.of(args[3]),
+        new Pins(args[4], args[5], args[6]), System.out);
   }
 
-  private static byte[] read(String file) throws IOException {
-    return PhysicalEvidenceFile.read(Path.of(file), false, BytecodeFormat.MAX_ARTIFACT_BYTES,
-        "Compiler artifact").bytes();
+  static void recover(Path workspace, Path output, Path file, Path reference, Pins pins,
+      PrintStream out) throws IOException {
+    Inputs inputs = Inputs.load(workspace, output);
+    var bytes = PhysicalEvidenceFile.read(file, false, BytecodeFormat.MAX_ARTIFACT_BYTES,
+        "Compiler seed");
+    if (pins != null && (!bytes.identity().equals(pins.seed())
+        || !inputs.lock().identity().equals(pins.lock()))) {
+      throw new IOException("Compiler seed or lock changed before execution");
+    }
+
+    Program seed = compiler(bytes.bytes());
+    var comparison = PhysicalEvidenceFile.read(reference, false, BytecodeFormat.MAX_ARTIFACT_BYTES,
+        "Compiler reference");
+    if (pins != null && !comparison.identity().equals(pins.seed())) {
+      throw new IOException("Compiler reference changed before execution");
+    }
+
+    byte[] expected = comparison.bytes();
+    compiler(expected);
+
+    HostExecution host = inputs.policy().limits().host();
+    var headers = new BootstrapHeaders(seed, host.committedTransitions());
+    byte[] frame = inputs.frame(headers);
+    if (pins != null && !sha256(frame).equals(pins.input())) {
+      throw new IOException("Locked compiler input changed before compilation");
+    }
+
+    // The VM sees neither the expected artifact nor its length. Compare
+    // the complete host output before opening a publication path.
+    Compilation compiled = rebuild(seed, frame, host);
+    compare(expected, compiled.artifact());
+    out.println("transitions=" + compiled.transitions() + " limit=" + host.committedTransitions()
+        + " output-capacity=" + host.outputBytes());
+    out.println("headers tool=" + headers.transitions(0) + " core=" + headers.transitions(1)
+        + " output-capacity=" + BootstrapHeaders.REPORT_BYTES);
+    out.println("seed " + bytes.identity() + " comparison=identical");
+    inputs.publish(output, frame, compiled.artifact(), out);
   }
 
   static Program compiler(byte[] bytes) throws IOException {
@@ -95,6 +98,14 @@ final class BootstrapCompilerCommand {
         || !entry.localType(0).equals(ValueType.BYTE_VIEW)
         || !entry.localType(1).equals(ValueType.BYTES_BORROW)) {
       throw new IOException("Expected the binary compiler entry " + ENTRY);
+    }
+
+    // Each query starts with fresh state. A preset flag could otherwise
+    // make an entry that never verified its output look successful.
+    for (String name : List.of("finalCursor", "codeStart", "verification")) {
+      if (!program.globals().contains(new Global(name, 0))) {
+        throw new IOException("Expected zero compiler publication state: " + name);
+      }
     }
 
     // Check the original container. A round trip must never repair the bytes
@@ -111,9 +122,19 @@ final class BootstrapCompilerCommand {
 
   static Compilation rebuild(Program seed, byte[] input, HostExecution host) throws IOException {
     VirtualMachine machine = VirtualMachine.withBinaryInput(seed, input, host.outputBytes());
+    long transitions = run(machine, host.committedTransitions());
+    byte[] artifact = machine.hostOutput();
+    if (machine.global("verification") != 1 || artifact.length == 0
+        || machine.global("finalCursor") != artifact.length) {
+      throw new IOException("Compiler did not publish a verified artifact");
+    }
+    return new Compilation(artifact, transitions);
+  }
+
+  static long run(VirtualMachine machine, long limit) throws IOException {
     long transitions = 0;
     while (machine.status() != MachineStatus.HALTED) {
-      if (transitions == host.committedTransitions() || Thread.currentThread().isInterrupted()) {
+      if (transitions == limit || Thread.currentThread().isInterrupted()) {
         throw new IOException("Compiler stopped after " + transitions + " committed transitions");
       }
 
@@ -121,7 +142,7 @@ final class BootstrapCompilerCommand {
       transitions++;
     }
 
-    return new Compilation(machine.hostOutput(), transitions);
+    return transitions;
   }
 
   // Only the already verified reference can tell us where a difference
@@ -149,12 +170,17 @@ final class BootstrapCompilerCommand {
     throw new IOException("Compiler artifacts differ at byte " + offset + " (" + location + ")");
   }
 
-  private record Inputs(byte[] source, DecodedPackage tool, byte[] core, DecodedPackage library,
-      LockedPackageSet dependencies) {
-    static Inputs load(Path workspace, BootstrapCompilerPolicy policy) throws IOException {
-      PackageProject project = PackageProject.load(workspace.resolve("wheeler-compiler"));
+  record Inputs(byte[] source, DecodedPackage tool, Target target, byte[] core,
+      DecodedPackage library, Target coreTarget, PackageLock lock, BootstrapCompilerPolicy policy) {
+    static Inputs load(Path workspace, Path output) throws IOException {
+      if (Files.exists(output, LinkOption.NOFOLLOW_LINKS)) {
+        throw new IOException("Bootstrap output already exists: " + output);
+      }
+
+      var policy = BootstrapCompilerPolicy.load(workspace);
+      var project = PackageFiles.load(workspace.resolve("wheeler-compiler"));
       byte[] source = project.archive();
-      byte[] core = PackageProject.load(workspace.resolve("wheeler-core")).archive();
+      byte[] core = PackageFiles.load(workspace.resolve("wheeler-core")).archive();
       PackageArchive codec = new PackageArchive();
       DecodedPackage tool = codec.decode(source);
       DecodedPackage library = codec.decode(core);
@@ -172,23 +198,15 @@ final class BootstrapCompilerCommand {
         throw new IOException("Expected the compiler and its core library");
       }
 
-      var dependencies = LockedPackageSet.loadWorkspaceMembers(project.root(), tool.manifest(),
-          Map.of(library.manifest().name(), library));
+      var file = PhysicalEvidenceFile.read(project.root().resolve(PackageLock.FILE_NAME),
+          false, 4 * 1024 * 1024, "Compiler lock");
+      var lock = new PackageLockParser().parse(file.bytes());
+      if (!lock.rootManifestIdentity().equals(tool.manifest().identity())
+          || lock.entries().size() != 1 || !lock.entries().getFirst().dependencies().isEmpty()) {
+        throw new IOException("Expected one locked core release for the compiler");
+      }
+      PackageFiles.requireLockedPackage(tool.manifest(), lock.entries().getFirst(), library);
 
-      return new Inputs(source, tool, core, library, dependencies);
-    }
-
-    byte[] stageZero() throws IOException {
-      var target = BootstrapModuleSources.compilerTarget(tool);
-      var sources = TargetSourceSet.strictText(target, tool.entries());
-      var compiler = new WheelerCompiler(WheelerCompiler.FrameLayout.PACKED);
-      compiler.validateDirectPackageImports(sources, dependencies.directModuleSources());
-      var program = compiler.compilePackageModuleFiles(sources, dependencies.moduleSources(),
-          target.module());
-      return new BytecodeWriter().write(program);
-    }
-
-    byte[] frame(boolean packed) throws IOException {
       // Count libraries before looking at their roots. Otherwise the host
       // could admit two libraries and expose extra modules to stage 0.
       var libraries = library.manifest().targets().stream()
@@ -197,10 +215,33 @@ final class BootstrapCompilerCommand {
         throw new IOException("Expected one modular core library");
       }
 
-      byte[] graph = BootstrapModuleSources.derive(tool).canonicalBytes();
-      byte[] imports = BootstrapModuleSources.derive(library, libraries.getFirst()).canonicalBytes();
+      return new Inputs(source, tool, BootstrapModuleSources.compilerTarget(tool), core, library,
+          libraries.getFirst(), lock, policy);
+    }
 
-      return BootstrapCompilerInput.locked(dependencies.lock(), source, graph, core, imports, packed);
+    byte[] frame(BootstrapModuleSources.Inspector inspector) throws IOException {
+      var graph = BootstrapModuleSources.derive(tool, target, inspector);
+      var imports = BootstrapModuleSources.derive(library, coreTarget, inspector);
+      var providers = new HashSet<String>();
+      imports.modules().forEach(module -> providers.add(module.name()));
+      if (!imports.externals().isEmpty() || graph.externals().size() > 64
+          || !providers.containsAll(graph.externals())
+          || graph.modules().stream().anyMatch(module -> providers.contains(module.name()))) {
+        throw new IOException("Compiler imports do not match the locked core library");
+      }
+
+      return BootstrapCompilerInput.locked(lock, source, graph.canonicalBytes(), core,
+          imports.canonicalBytes(), policy.options().packedFrames());
+    }
+
+    void publish(Path output, byte[] frame, byte[] artifact, PrintStream out) throws IOException {
+      Program result = compiler(artifact);
+      PackageFiles.writeAtomically(output, artifact, /* executable= */ false, /* replace= */ false);
+      out.println("input " + sha256(frame) + " layout=packed"
+          + " options=" + policy.options().identity() + " limits=" + policy.limits().identity());
+      out.println("compiler " + sha256(artifact) + " bytes=" + artifact.length
+          + " functions=" + result.functions().size() + " archive=" + tool.identity()
+          + " lock=" + lock.identity());
     }
   }
 }

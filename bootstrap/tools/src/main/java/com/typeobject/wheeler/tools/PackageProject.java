@@ -17,17 +17,11 @@ import com.typeobject.wheeler.packageformat.PackageArchive;
 import com.typeobject.wheeler.packageformat.PackageFormatException;
 import com.typeobject.wheeler.packageformat.PackageLock;
 import com.typeobject.wheeler.packageformat.PackageManifest;
-import com.typeobject.wheeler.packageformat.PackageManifestParser;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.PosixFilePermission;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,8 +32,7 @@ import java.util.stream.Stream;
 /** Capability-minimal host adapter for one local Wheeler package directory. */
 final class PackageProject {
   static final String BUILD_DIRECTORY_NAME = "build";
-  static final String MANIFEST_NAME = "wheeler.package.yaml";
-  private static final int MAX_EXPANDED_SOURCES = 1_024;
+  static final String MANIFEST_NAME = PackageFiles.MANIFEST_NAME;
 
   record TestOutput(
       TestReport report,
@@ -68,26 +61,18 @@ final class PackageProject {
     }
   }
 
+  private final PackageFiles files;
   private final Path root;
   private final PackageManifest manifest;
 
-  private PackageProject(Path root, PackageManifest manifest) {
-    this.root = root;
-    this.manifest = manifest;
+  private PackageProject(PackageFiles files) {
+    this.files = files;
+    this.root = files.root();
+    this.manifest = files.manifest();
   }
 
   static PackageProject load(Path requestedRoot) throws IOException {
-    Path root = requestedRoot.toRealPath(LinkOption.NOFOLLOW_LINKS);
-    if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(root)) {
-      throw new IOException("Package root is not a physical directory: " + requestedRoot);
-    }
-    Path manifestPath = root.resolve(MANIFEST_NAME);
-    if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)
-        || Files.isSymbolicLink(manifestPath)) {
-      throw new IOException("Missing physical " + MANIFEST_NAME + " in " + root);
-    }
-    PackageManifest manifest = new PackageManifestParser().parse(Files.readAllBytes(manifestPath));
-    return new PackageProject(root, manifest);
+    return new PackageProject(PackageFiles.load(requestedRoot));
   }
 
   PackageManifest manifest() {
@@ -379,11 +364,7 @@ final class PackageProject {
   }
 
   byte[] archive() throws IOException {
-    Map<String, byte[]> entries = new TreeMap<>();
-    for (PackageManifest.Target target : manifest.targets()) {
-      entries.putAll(targetEntries(target, false));
-    }
-    return new PackageArchive().encode(manifest, entries);
+    return files.archive();
   }
 
   void clean() throws IOException {
@@ -429,12 +410,12 @@ final class PackageProject {
     List<WheelerCompiler.TestCase> declarations;
     if (target.modular()) {
       Map<String, String> sources = TargetSourceSet.strictText(
-          target, targetEntries(target, false));
+          target, files.targetEntries(target, false));
       compiler.validateDirectPackageImports(sources, directModules);
       declarations = compiler.compilePackageTests(
           sources, linkedModules, target.module());
     } else {
-      declarations = compiler.compileTests(source(target.root()));
+      declarations = compiler.compileTests(files.source(target.root()));
     }
     if (!declarations.isEmpty()) {
       return declarations.stream()
@@ -459,10 +440,10 @@ final class PackageProject {
         throw new PackageFormatException(
             "Library target must declare an exact module source set: " + target.name());
       }
-      return compiler.compile(source(target.root()));
+      return compiler.compile(files.source(target.root()));
     }
     Map<String, String> sources = TargetSourceSet.strictText(
-        target, targetEntries(target, false));
+        target, files.targetEntries(target, false));
     compiler.validateDirectPackageImports(sources, directModules);
     return target.kind() == TargetKind.LIBRARY
         ? compiler.compilePackageLibraryModuleFiles(sources, linkedModules, target.module())
@@ -492,7 +473,7 @@ final class PackageProject {
   }
 
   private byte[] readPlanInput(PackageManifest.Target target) throws IOException {
-    byte[] input = TargetSourceSet.canonicalInput(target, targetEntries(target, true));
+    byte[] input = TargetSourceSet.canonicalInput(target, files.targetEntries(target, true));
     if (input.length > BuildPlan.ExecutionLimits.DEFAULT.maxInputBytes()) {
       throw new PackageFormatException("Target module sources exceed the build input limit: "
           + target.name());
@@ -500,100 +481,8 @@ final class PackageProject {
     return input;
   }
 
-  private Map<String, byte[]> targetEntries(
-      PackageManifest.Target target, boolean enforcePlanLimit) throws IOException {
-    Map<String, byte[]> entries = new TreeMap<>();
-    for (String selector : target.sources()) {
-      Path selected = sourceSelection(selector);
-      if (Files.isRegularFile(selected, LinkOption.NOFOLLOW_LINKS)) {
-        addSource(entries, selector, selected, enforcePlanLimit);
-      } else {
-        int before = entries.size();
-        try (Stream<Path> paths = Files.walk(selected)) {
-          for (Path path : paths.toList()) {
-            if (Files.isSymbolicLink(path)) {
-              throw new IOException("Source directory contains a symbolic link: " + selector);
-            }
-            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
-              continue;
-            }
-            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-              throw new IOException("Source directory contains a special file: " + selector);
-            }
-            if (!path.getFileName().toString().endsWith(".w")) {
-              continue;
-            }
-            String separator = path.getFileSystem().getSeparator();
-            String logicalPath = root.relativize(path).toString().replace(separator, "/");
-            addSource(entries, logicalPath, path, enforcePlanLimit);
-          }
-        }
-        if (entries.size() == before) {
-          throw new PackageFormatException(
-              "Source directory contains no Wheeler files: " + selector);
-        }
-      }
-      if (entries.size() > MAX_EXPANDED_SOURCES) {
-        throw new PackageFormatException(
-            "Target source expansion exceeds " + MAX_EXPANDED_SOURCES + " files");
-      }
-    }
-    if (!entries.containsKey(target.root())) {
-      throw new PackageFormatException("Target source selectors omit root " + target.root());
-    }
-    return Map.copyOf(entries);
-  }
-
-  private void addSource(
-      Map<String, byte[]> entries,
-      String logicalPath,
-      Path path,
-      boolean enforcePlanLimit) throws IOException {
-    byte[] source = Files.readAllBytes(path);
-    if (enforcePlanLimit
-        && source.length > BuildPlan.ExecutionLimits.DEFAULT.maxInputBytes()) {
-      throw new PackageFormatException(
-          "Target source exceeds the build input limit: " + logicalPath);
-    }
-    entries.put(logicalPath, source);
-  }
-
-  private byte[] readSource(String logicalPath) throws IOException {
-    return Files.readAllBytes(source(logicalPath));
-  }
-
-  private Path source(String logicalPath) throws IOException {
-    Path source = sourceSelection(logicalPath);
-    if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) {
-      throw new IOException("Target root is not a physical package file: " + logicalPath);
-    }
-    return source;
-  }
-
-  private Path sourceSelection(String logicalPath) throws IOException {
-    Path current = root;
-    for (String component : logicalPath.split("/")) {
-      current = current.resolve(component);
-      if (Files.isSymbolicLink(current)) {
-        throw new IOException("Target source crosses a symbolic link: " + logicalPath);
-      }
-    }
-    Path source = current.toRealPath(LinkOption.NOFOLLOW_LINKS);
-    if (!source.startsWith(root)
-        || Files.isSymbolicLink(source)
-        || (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
-            && !Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS))) {
-      throw new IOException("Target source is not a physical package input: " + logicalPath);
-    }
-    return source;
-  }
-
   static String sha256(byte[] bytes) {
-    try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-    } catch (NoSuchAlgorithmException exception) {
-      throw new IllegalStateException("SHA-256 is unavailable", exception);
-    }
+    return PhysicalEvidenceFile.sha256(bytes);
   }
 
   static void cleanOutput(Path output) throws IOException {
@@ -620,72 +509,14 @@ final class PackageProject {
   }
 
   static void writeAtomically(Path destination, byte[] bytes) throws IOException {
-    writeAtomically(destination, bytes, /* executable= */ false, /* replace= */ true);
+    PackageFiles.writeAtomically(destination, bytes, /* executable= */ false, /* replace= */ true);
   }
 
   static void writeNewAtomically(Path destination, byte[] bytes) throws IOException {
-    writeAtomically(destination, bytes, /* executable= */ false, /* replace= */ false);
+    PackageFiles.writeAtomically(destination, bytes, /* executable= */ false, /* replace= */ false);
   }
 
   static void writeExecutableAtomically(Path destination, byte[] bytes) throws IOException {
-    writeAtomically(destination, bytes, /* executable= */ true, /* replace= */ true);
-  }
-
-  private static void writeAtomically(
-      Path destination, byte[] bytes, boolean executable, boolean replace) throws IOException {
-    Path absolute = destination.toAbsolutePath().normalize();
-    Path parent = absolute.getParent();
-    if (parent == null) {
-      throw new IOException("Output has no parent: " + destination);
-    }
-    Files.createDirectories(parent);
-    if (Files.exists(absolute, LinkOption.NOFOLLOW_LINKS)
-        && (!Files.isRegularFile(absolute, LinkOption.NOFOLLOW_LINKS)
-            || Files.isSymbolicLink(absolute))) {
-      throw new IOException("Output must be a physical file or absent: " + destination);
-    }
-    Path temporary = Files.createTempFile(parent, ".wheeler-", ".tmp");
-    try {
-      Files.write(temporary, bytes);
-      if (executable) {
-        setExecutable(temporary);
-      }
-
-      // An atomic move may overwrite a destination created after preflight.
-      // A new bootstrap artifact must never replace an input or prior stage.
-      if (!replace) {
-        Files.createLink(absolute, temporary);
-        return;
-      }
-
-      try {
-        Files.move(
-            temporary,
-            absolute,
-            StandardCopyOption.ATOMIC_MOVE,
-            StandardCopyOption.REPLACE_EXISTING);
-      } catch (java.nio.file.AtomicMoveNotSupportedException exception) {
-        Files.move(temporary, absolute, StandardCopyOption.REPLACE_EXISTING);
-      }
-    } finally {
-      Files.deleteIfExists(temporary);
-    }
-  }
-
-  private static void setExecutable(Path path) throws IOException {
-    try {
-      Files.setPosixFilePermissions(path, Set.of(
-          PosixFilePermission.OWNER_READ,
-          PosixFilePermission.OWNER_WRITE,
-          PosixFilePermission.OWNER_EXECUTE,
-          PosixFilePermission.GROUP_READ,
-          PosixFilePermission.GROUP_EXECUTE,
-          PosixFilePermission.OTHERS_READ,
-          PosixFilePermission.OTHERS_EXECUTE));
-    } catch (UnsupportedOperationException exception) {
-      if (!path.toFile().setExecutable(true, false)) {
-        throw new IOException("Cannot make native image executable: " + path, exception);
-      }
-    }
+    PackageFiles.writeAtomically(destination, bytes, /* executable= */ true, /* replace= */ true);
   }
 }

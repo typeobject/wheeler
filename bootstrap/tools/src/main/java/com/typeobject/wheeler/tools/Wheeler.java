@@ -80,7 +80,7 @@ public final class Wheeler {
       case "verify-plan" -> verifyPlan(args, out, error);
       case "execute-plan" -> executePlan(args, out, error);
       case "manifest-artifacts" -> ArtifactSetManifest.execute(args, out, error);
-      case "bootstrap-compiler" -> BootstrapCompilerCommand.execute(args, out, error);
+      case "bootstrap-compiler" -> bootstrapCompiler(args, out, error);
       case "bootstrap-features" -> BootstrapFeaturesCommand.execute(args, out, error);
       case "bootstrap-modules" -> BootstrapModulesCommand.execute(args, out, error);
       case "bootstrap-manifest" -> BootstrapManifestCommand.execute(args, out, error);
@@ -90,6 +90,26 @@ public final class Wheeler {
         yield 2;
       }
     };
+  }
+
+  private static int bootstrapCompiler(String[] args, PrintStream out, PrintStream error)
+      throws IOException {
+    if ((args.length != 4 && args.length != 8) || !args[2].equals("--output")
+        || (args.length == 8 && (!args[4].equals("--seed") || !args[6].equals("--compare")))) {
+      error.println("Usage: wheeler bootstrap-compiler <workspace> --output <new.wbc>"
+          + " [--seed <compiler.wbc> --compare <expected.wbc>]");
+      return 2;
+    }
+
+    Path workspace = Path.of(args[1]);
+    Path output = Path.of(args[3]);
+    if (args.length == 4) {
+      return BootstrapStageZero.compile(workspace, output, out);
+    }
+
+    BootstrapCompilerCommand.recover(workspace, output, Path.of(args[5]), Path.of(args[7]),
+        /* pins= */ null, out);
+    return 0;
   }
 
   private static int run(String[] args, PrintStream out, PrintStream error) throws Exception {
