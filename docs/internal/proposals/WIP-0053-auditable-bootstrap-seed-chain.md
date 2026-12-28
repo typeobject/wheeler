@@ -113,6 +113,10 @@ Publication fails before replacing any release pointer when:
 - [x] `RecoveryDriverBootstrap` admits a bounded immutable input closure only when it contains the exact driver source identity, fits declared build-plan input and output ceilings, and names no network or `current-wheeler` command dependency. One explicit `PreviousDriver` boundary produces the first current driver. Output length and SHA-256 identity validate before the result publishes. Missing source and stale output fail before acceptance.
 - [x] `BootstrapRecoveryEvidence` binds the complete seed-chain identity and count, exact sorted opaque-root identities, opaque byte total, source archive, lock, compiler options and limits, fixed-point evidence, diverse-compilation evidence, acceptance artifact set, and parent recovery release. Its strict parser and chain validator reject changed inventories or evidence fields.
 - [x] Recovery-release validation rejects a lone attestation. A promoted record must carry at least two attestations that reproduce the same source and output under builders distinct from the release builder and from each other. Unpromoted witness records carry no attestations.
+- [x] [Successor recovery](../../public/reference/bootstrap.md#rebuild-a-changed-compiler)
+  links two pinned cold builds. The record identifies the prior Wheeler compiler,
+  changed source, Java VM, commands and both successor outputs. Native release
+  attestations still require independent builders.
 - [ ] Two independent builders reproduce the first native recovery release and supply its accepted attestation records.
 
 ## Acceptance

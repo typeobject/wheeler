@@ -17,6 +17,9 @@ hybrid workflows recover each pending job and replay without a target.
 rebuilds the same compiler from a pinned seed. The seed reads the headers
 of both packages and compiles the locked sources on the standalone Java VM.
 The recovery host excludes stage 0 and the runtime package.
+[Successor recovery](../../public/reference/bootstrap.md#rebuild-a-changed-compiler)
+starts with the previous compiler and the new sources. It checks the result
+against the new cold build before running it to reproduce its own bytes.
 
 Ordinary builds still use Java stage 0. Diagnostic parity, review of the
 opaque host inputs and native recovery remain open.

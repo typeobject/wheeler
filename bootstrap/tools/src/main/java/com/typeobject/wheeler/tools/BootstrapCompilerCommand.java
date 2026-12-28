@@ -43,6 +43,21 @@ final class BootstrapCompilerCommand {
   record Pins(String seed, String input, String lock) {}
 
   public static void main(String[] args) throws IOException {
+    if (args.length == 8 && args[0].equals("--successor")) {
+      var pins = new Pins(args[4], args[5], args[6]);
+      String successor = args[7];
+      if (!successor.matches("[0-9a-f]{64}") || successor.equals(pins.seed())) {
+        throw new IOException("Expected the digest of a different compiler");
+      }
+
+      build(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]), pins, actual -> {
+        if (!sha256(actual).equals(successor)) {
+          throw new IOException("Wrong successor digest");
+        }
+      }, "sha256", System.out);
+      return;
+    }
+
     if (args.length != 7) {
       throw new IOException("Expected workspace, output, seed, reference and three identities");
     }
@@ -53,6 +68,26 @@ final class BootstrapCompilerCommand {
 
   static void recover(Path workspace, Path output, Path file, Path reference, Pins pins,
       PrintStream out) throws IOException {
+    var comparison = PhysicalEvidenceFile.read(reference, false, BytecodeFormat.MAX_ARTIFACT_BYTES,
+        "Compiler reference");
+    if (pins != null && !comparison.identity().equals(pins.seed())) {
+      throw new IOException("Compiler reference changed before execution");
+    }
+
+    byte[] expected = comparison.bytes();
+    compiler(expected);
+    build(workspace, output, file, pins, actual -> compare(expected, actual), "identical", out);
+  }
+
+  // Only the first build from a prior seed lacks a reference file. Once
+  // it passes the pinned digest, all rebuilds compare complete artifacts.
+  @FunctionalInterface
+  private interface Comparison {
+    void check(byte[] actual) throws IOException;
+  }
+
+  private static void build(Path workspace, Path output, Path file, Pins pins,
+      Comparison comparison, String method, PrintStream out) throws IOException {
     Inputs inputs = Inputs.load(workspace, output);
     var bytes = PhysicalEvidenceFile.read(file, false, BytecodeFormat.MAX_ARTIFACT_BYTES,
         "Compiler seed");
@@ -62,15 +97,6 @@ final class BootstrapCompilerCommand {
     }
 
     Program seed = compiler(bytes.bytes());
-    var comparison = PhysicalEvidenceFile.read(reference, false, BytecodeFormat.MAX_ARTIFACT_BYTES,
-        "Compiler reference");
-    if (pins != null && !comparison.identity().equals(pins.seed())) {
-      throw new IOException("Compiler reference changed before execution");
-    }
-
-    byte[] expected = comparison.bytes();
-    compiler(expected);
-
     HostExecution host = inputs.policy().limits().host();
     var headers = new BootstrapHeaders(seed, host.committedTransitions());
     byte[] frame = inputs.frame(headers);
@@ -81,12 +107,12 @@ final class BootstrapCompilerCommand {
     // The VM sees neither the expected artifact nor its length. Compare
     // the complete host output before opening a publication path.
     Compilation compiled = rebuild(seed, frame, host);
-    compare(expected, compiled.artifact());
+    comparison.check(compiled.artifact());
     out.println("transitions=" + compiled.transitions() + " limit=" + host.committedTransitions()
         + " output-capacity=" + host.outputBytes());
     out.println("headers tool=" + headers.transitions(0) + " core=" + headers.transitions(1)
         + " output-capacity=" + BootstrapHeaders.REPORT_BYTES);
-    out.println("seed " + bytes.identity() + " comparison=identical");
+    out.println("seed " + bytes.identity() + " comparison=" + method);
     inputs.publish(output, frame, compiled.artifact(), out);
   }
 

@@ -66,6 +66,34 @@ jobs:
           --evidence "$results/fixed-point.json" --evidence-sha256 "$pin" \
           --output "$results/recovered.wbc"
         cmp "$results/stage1.wbc" "$results/recovered.wbc"
+    # Recreate the prior seed from its own checkout. CI artifacts expire.
+    # Only the checked compiler and the two build records enter recovery.
+    - uses: actions/checkout@v4
+      with:
+        ref: d48ca0c99a5d7849439d4ec83d422407c159bb6e
+        path: prior
+        persist-credentials: false
+    - name: Reproduce the prior compiler and verify its reviewed identity
+      working-directory: prior
+      run: |
+        parent="$RUNNER_TEMP/fixed-point/parent"
+        python3 bootstrap/compiler/reproduce.py --ecj "$RUNNER_TEMP/ecj.jar" \
+          --alternate-jdk "$ALTERNATE_JDK" --output "$parent"
+        cd "$parent"
+        echo '601544864d6fc611974c5826d7ca756fc0d293c53b8e8f198634a571445a4696  stage3.wbc' | sha256sum -c -
+    - name: Build the successor from the prior seed and rebuild it with itself
+      run: |
+        results="$RUNNER_TEMP/fixed-point"
+        parent="$results/parent"
+        cd "$RUNNER_TEMP/recovery"
+        python3 -I bootstrap/compiler/reproduce.py --successor "$parent/stage3.wbc" \
+          --parent-evidence "$parent/fixed-point.json" \
+          --parent-evidence-sha256 "$(sha256sum "$parent/fixed-point.json" | cut -d' ' -f1)" \
+          --evidence "$results/fixed-point.json" \
+          --evidence-sha256 "$(sha256sum "$results/fixed-point.json" | cut -d' ' -f1)" \
+          --output "$results/transition"
+        cmp "$results/stage1.wbc" "$results/transition/successor.wbc"
+        cmp "$results/stage1.wbc" "$results/transition/rebuilt.wbc"
     - name: Publish the comparison, host identities and original artifacts
       uses: actions/upload-artifact@v4
       with:

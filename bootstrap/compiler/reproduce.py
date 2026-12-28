@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the locked Wheeler compiler from HEAD or recover it from a pinned seed."""
+"""Build the locked compiler from HEAD, a matching seed or a pinned prior compiler."""
 
 import argparse
 from collections import Counter
@@ -145,7 +145,7 @@ def same(left, right, description):
         raise ValueError(f"different {description}")
 
 
-def validate_report(report, seed, artifact, length):
+def validate_report(report, seed, artifact, length, *, comparison="identical"):
     # A repeated malformed report must fail even when all stages agree.
     if len(report) != (5 if seed else 2):
         raise ValueError("wrong compiler report length")
@@ -163,13 +163,18 @@ def validate_report(report, seed, artifact, length):
                                report[1])
         if not headers or any(int(count) > 4_000_000_000 for count in headers.groups()):
             raise ValueError("invalid header execution report")
-        same(report[2], f"seed {seed} comparison=identical", "seed report")
+        same(report[2], f"seed {seed} comparison={comparison}", "seed report")
 
 
-def physical(path):
+def physical(path, length=None):
     if path.is_symlink() or not path.is_file():
         raise ValueError(f"expected a physical file: {path}")
-    return path.read_bytes()
+    with path.open("rb") as stream:
+        if length is None:
+            return stream.read()
+        data = stream.read(length + 1)
+        same(len(data), length, "physical file length")
+        return data
 
 
 def execution(name, fields):
@@ -426,7 +431,7 @@ def pins(seed, report):
     return seed, report[-2].split()[1], report[-1].split(" lock=")[1]
 
 
-def recovery_record(evidence, expected):
+def fixed_point(evidence, expected):
     # The reviewer chooses the digest through a separate trusted channel.
     # A seed next to an unpinned report could authorize its own execution.
     data = physical(evidence)
@@ -435,7 +440,8 @@ def recovery_record(evidence, expected):
     same(canonical(record), data, "fixed-point evidence encoding")
     if type(record["schema"]) is not int or record["schema"] != 1:
         raise ValueError("invalid fixed-point schema")
-    same(record["script"], digest(Path(__file__)), "recovery script")
+    if not isinstance(record["script"], str) or not re.fullmatch(SHA, record["script"]):
+        raise ValueError("invalid bootstrap script identity")
     same(record["environment"], ENVIRONMENT, "compiler environment")
     source = record["builder"]["javac"]["recovery-source"]
     if not isinstance(source, str) or not re.fullmatch(SHA, source):
@@ -447,7 +453,8 @@ def recovery_record(evidence, expected):
               ("javac", "stage2", "stage1"), ("javac", "stage3", "stage2")]
     same(len(runs), len(stages), "compiler stage count")
     seed, size = runs[0]["sha256"], runs[0]["bytes"]
-    if not re.fullmatch(SHA, seed) or type(size) is not int or not 1 <= size <= 4_194_304:
+    if (not isinstance(seed, str) or not re.fullmatch(SHA, seed)
+            or type(size) is not int or not 1 <= size <= 4_194_304):
         raise ValueError("invalid recovery seed identity or length")
 
     for run, stage in zip(runs, stages):
@@ -461,7 +468,26 @@ def recovery_record(evidence, expected):
         same(run["report"][-2:], runs[0]["report"], "compiler inputs and output")
         if parent:
             same(run["report"], runs[2]["report"], "VM execution records")
-    return pins(seed, runs[0]["report"]), runs[-1]["report"], source
+
+        # Check the command as well as the parent label. A diverse run
+        # that actually loaded stage 1 cannot establish independence.
+        arguments = stage_arguments(stage[1], stage[2], pins(seed, run["report"]))
+        same((run.get("cwd"), run.get("command")), (stage[0] + "/source", ["$JDK/bin/java", *arguments]),
+             "compiler invocation")
+    return record
+
+
+def current_host(record):
+    # Only the new script and host run during recovery. An older build may
+    # have used different sources for both.
+    same(record["script"], digest(Path(__file__)), "recovery script")
+    return record["builder"]["javac"]["recovery-source"]
+
+
+def recovery_record(evidence, expected):
+    record = fixed_point(evidence, expected)
+    final = record["runs"][-1]
+    return pins(final["sha256"], final["report"]), final["report"], current_host(record)
 
 
 def stage_host(root, work, expected):
@@ -484,6 +510,31 @@ def recovery_arguments(output, seed, reference, identities, workspace="."):
             str(reference), *identities]
 
 
+def stage_arguments(name, seed, identities):
+    destination = f"../../results/{name}.wbc"
+    if seed:
+        return recovery_arguments(destination, f"../../results/{seed}.wbc",
+                                  "../../results/stage1.wbc", identities)
+    return [*JAVA, "-cp", "../classes", MAIN, "bootstrap-compiler", ".", "--output", destination]
+
+
+def recovery_host(work, home, source_hash):
+    files = stage_host(ROOT, work, source_hash)
+    classes = work / "recovery"
+    recipe = compile_java(work / "source", home, None, classes, files)
+    verify_host(classes)
+    return recipe
+
+
+def invoke_recovery(work, home, arguments):
+    result = subprocess.run([home / "bin/java", *arguments], cwd=work / "source", env=ENVIRONMENT,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise ValueError(result.stderr.decode(errors="replace"))
+    same(result.stderr, b"", "recovery diagnostics")
+    return result.stdout.decode().splitlines()
+
+
 def recover(output, home, seed, evidence, expected):
     identities, original, source_hash = recovery_record(evidence, expected)
     if output.exists() or output.is_symlink():
@@ -493,26 +544,84 @@ def recover(output, home, seed, evidence, expected):
     # Keep the result private until the independent file and report checks pass.
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory).resolve()
-        classes = work / "recovery"
         artifact = work / "recovered.wbc"
-        files = stage_host(ROOT, work, source_hash)
-        compile_java(work / "source", home, None, classes, files)
-        verify_host(classes)
-
+        recovery_host(work, home, source_hash)
         arguments = recovery_arguments(artifact, seed, seed, identities, ROOT)
-        result = subprocess.run([home / "bin/java", *arguments], cwd=work / "source", env=ENVIRONMENT,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if result.returncode:
-            raise ValueError(result.stderr.decode(errors="replace"))
-
-        same(result.stderr, b"", "recovery diagnostics")
-        report = result.stdout.decode().splitlines()
+        report = invoke_recovery(work, home, arguments)
         data = physical(artifact)
         same(hashlib.sha256(data).hexdigest(), identities[0], "recovered compiler")
         validate_report(report, identities[0], identities[0], len(data))
         same(report, original, "recovered compiler execution record")
         os.link(artifact, output)
         print(*report, sep="\n")
+
+
+def successor(output, home, seed, parent_evidence, parent_pin, evidence, expected):
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    parent = fixed_point(parent_evidence, parent_pin)
+    current = fixed_point(evidence, expected)
+    source_hash = current_host(current)
+
+    # A second run of the same compiler would only test --recover. Require
+    # a change to both the compiler package and the executable it produces.
+    old, new = (record["runs"][-1] for record in (parent, current))
+    before, after = old["report"], new["report"]
+    prior = old["sha256"]
+    identity, frame, lock = pins(new["sha256"], after)
+    revisions = [record["revision"] for record in (parent, current)]
+    if not all(isinstance(r, str) and re.fullmatch("[0-9a-f]{40}", r) for r in revisions):
+        raise ValueError("invalid compiler revision")
+    archives = [report[-1].split(" archive=")[1].split()[0] for report in (before, after)]
+    if (revisions[0] == revisions[1] or prior == identity or pins(prior, before)[1] == frame
+            or archives[0] == archives[1]):
+        raise ValueError("expected a changed compiler and source archive")
+
+    data = physical(seed, old["bytes"])
+    same(hashlib.sha256(data).hexdigest(), prior, "parent compiler")
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        work = Path(directory).resolve()
+        (work / "parent.wbc").write_bytes(data)
+        results = work / "results"
+        results.mkdir()
+        recipe = recovery_host(work, home, source_hash)
+        classes = work / "recovery"
+        builder = {"command": recipe, "cwd": "source", "recovery-source": source_hash,
+                   "recovery": inventory(classes, classes.rglob("*.class"), results / "recovery.json"),
+                   "jdk": jdk(home, results)}
+        (work / "sources.json").rename(results / "recovery-source.json")
+        runs = []
+
+        def run(name, arguments, parent_id, comparison):
+            report = invoke_recovery(work, home, arguments)
+            artifact = physical(results / (name + ".wbc"), new["bytes"])
+            same(hashlib.sha256(artifact).hexdigest(), identity, name + " compiler")
+            validate_report(report, parent_id, identity, len(artifact), comparison=comparison)
+            same(report[-2:], after[-2:], name + " input, policy and output")
+            command = ["$JDK/bin/java", *("$WORKSPACE" if arg == str(ROOT) else arg for arg in arguments)]
+            runs.append({"name": name, "sha256": identity, "bytes": len(artifact), "parent": parent_id,
+                         "command": command, "cwd": "source", "report": report, "diagnostics": ""})
+            print(*report, sep="\n", flush=True)
+            return artifact
+
+        # The first VM can take a different number of steps. It has only
+        # the old compiler and the new source. Check its result against the
+        # reviewed diverse build before using that result as a compiler.
+        first = "../results/successor.wbc"
+        arguments = [*JAVA, "-cp", "../recovery", RECOVERY, "--successor", str(ROOT), first,
+                     "../parent.wbc", prior, frame, lock, identity]
+        candidate = run("successor", arguments, prior, "sha256")
+        rebuild = recovery_arguments("../results/rebuilt.wbc", first, first, (identity, frame, lock), ROOT)
+        same(run("rebuilt", rebuild, identity, "identical"), candidate, "successor bytes")
+        same(runs[-1]["report"], after, "successor execution record")
+        same(physical(results / "successor.wbc"), candidate, "published successor")
+
+        record = {"schema": 1, "parent-evidence": parent_pin, "evidence": expected,
+                  "parent-revision": revisions[0], "revision": revisions[1], "script": current["script"],
+                  "environment": ENVIRONMENT, "builder": builder, "runs": runs}
+        (results / "successor.json").write_bytes(canonical(record))
+        output.mkdir()
+        results.replace(output)
 
 
 def check(output, ecj, ordinary, alternate):
@@ -540,16 +649,14 @@ def check(output, ecj, ordinary, alternate):
 
         def run(builder, name, seed=None):
             artifact = results / (name + ".wbc")
-            destination = "../../results/" + artifact.name
             parent = None
+            identities = None
             if seed:
                 parent = next(stage["sha256"] for stage in runs if stage["name"] == seed)
                 same(digest(results / (seed + ".wbc")), parent, "seed before execution")
-                arguments = recovery_arguments(destination, f"../../results/{seed}.wbc",
-                                               "../../results/stage1.wbc", pins(parent, runs[0]["report"]))
-            else:
-                arguments = [*JAVA, "-cp", "../classes", MAIN, "bootstrap-compiler", ".",
-                             "--output", destination]
+                identities = pins(parent, runs[0]["report"])
+
+            arguments = stage_arguments(name, seed, identities)
 
             print(f"{builder}: {name}", flush=True)
             result = subprocess.run([homes[builder] / "bin/java", *arguments],
@@ -601,16 +708,27 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--ecj", type=Path)
     mode.add_argument("--recover", type=Path, metavar="SEED")
+    mode.add_argument("--successor", type=Path, metavar="PRIOR_SEED")
+    parser.add_argument("--parent-evidence", type=Path)
+    parser.add_argument("--parent-evidence-sha256")
     parser.add_argument("--alternate-jdk", type=Path)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--evidence-sha256")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     home = Path(os.environ["JAVA_HOME"]).resolve(strict=True)
-    if args.recover:
+    if not args.successor and (args.parent_evidence or args.parent_evidence_sha256 is not None):
+        parser.error("parent evidence requires --successor")
+    if args.recover or args.successor:
         if args.alternate_jdk or not args.evidence or not args.evidence_sha256:
             parser.error("recovery needs --evidence and --evidence-sha256 and only one JDK")
-        recover(args.output.absolute(), home, args.recover.absolute(), args.evidence, args.evidence_sha256)
+        if args.successor:
+            if not args.parent_evidence or not args.parent_evidence_sha256:
+                parser.error("--successor needs --parent-evidence and --parent-evidence-sha256")
+            successor(args.output.absolute(), home, args.successor, args.parent_evidence,
+                      args.parent_evidence_sha256, args.evidence, args.evidence_sha256)
+        else:
+            recover(args.output.absolute(), home, args.recover.absolute(), args.evidence, args.evidence_sha256)
     else:
         if not args.alternate_jdk or args.evidence or args.evidence_sha256 is not None:
             parser.error("the cold build needs --alternate-jdk and no prior evidence")

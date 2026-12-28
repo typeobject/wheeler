@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from reproduce import (canonical, check, digest, example_frame, example_sections, inventory,
+from reproduce import (canonical, check, digest, example_frame, example_sections, inventory, stage_arguments,
                        recovery_files, recovery_record, reproduce, stage_host, validate_examples,
                        validate_report, verify_host, workflow)
 
@@ -165,6 +165,10 @@ class ReproductionTest(unittest.TestCase):
                      "builder": "ecj" if index in (0, 2) else "javac",
                      "report": report if parent else report[-2:]}
                     for index, (name, parent) in enumerate(zip(names, (None, None, *names[:2], "stage2")))]
+            for run in runs:
+                args = stage_arguments(run["name"], run["seed"], (seed, frame, lock))
+                run.update(cwd=run["builder"] + "/source", command=["$JDK/bin/java", *args])
+
             builder = {name: {"recovery-source": lock} for name in ("ecj", "javac")}
             script = digest(Path(__file__).with_name("reproduce.py"))
             record = {"schema": 1, "runs": runs, "builder": builder, "script": script,
