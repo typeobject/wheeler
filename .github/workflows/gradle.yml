@@ -94,6 +94,21 @@ jobs:
           --output "$results/transition"
         cmp "$results/stage1.wbc" "$results/transition/successor.wbc"
         cmp "$results/stage1.wbc" "$results/transition/rebuilt.wbc"
+    # Use the prior source as a known edit. The installed compiler must
+    # produce different bytes without access to a reference or stage 0.
+    - name: Compile a working tree edit with the installed Wheeler compiler
+      run: |
+        results="$RUNNER_TEMP/fixed-point"
+        edit="$RUNNER_TEMP/edit"
+        mkdir "$edit"
+        cp -R "$RUNNER_TEMP/recovery/bootstrap" "$edit/"
+        git -C prior archive HEAD wheeler-compiler wheeler-core | tar -xf - -C "$edit"
+        cd "$edit"
+        python3 -I bootstrap/compiler/reproduce.py --develop "$results/stage1.wbc" \
+          --evidence "$results/fixed-point.json" \
+          --evidence-sha256 "$(sha256sum "$results/fixed-point.json" | cut -d' ' -f1)" \
+          --output candidate.wbc
+        cmp candidate.wbc "$results/parent/stage1.wbc"
     - name: Publish the comparison, host identities and original artifacts
       uses: actions/upload-artifact@v4
       with:

@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 
 /** Builds the compiler target from a single snapshot of each locked package. */
 final class BootstrapCompilerCommand {
@@ -38,11 +39,23 @@ final class BootstrapCompilerCommand {
 
   private BootstrapCompilerCommand() {}
 
-  // The isolated launcher always pins the seed, the entire locked frame
-  // and the lock itself. The frame omits repository and snapshot identities.
-  record Pins(String seed, String input, String lock) {}
+  // A developer can pin the seed and lock before editing the compiler.
+  // Recovery also knows the complete frame from a reviewed build.
+  record Pins(String seed, Optional<String> input, String lock) {
+    Pins(String seed, String input, String lock) {
+      this(seed, Optional.of(input), lock);
+    }
+  }
 
   public static void main(String[] args) throws IOException {
+    if (args.length == 6 && "--develop".equals(args[0])) {
+      var pins = new Pins(args[4], Optional.empty(), args[5]);
+      Path output = Path.of(args[2]);
+      var candidate = build(Path.of(args[1]), output, Path.of(args[3]), pins);
+      candidate.publish(output, "none", System.out);
+      return;
+    }
+
     if (args.length == 8 && args[0].equals("--successor")) {
       var pins = new Pins(args[4], args[5], args[6]);
       String successor = args[7];
@@ -50,11 +63,13 @@ final class BootstrapCompilerCommand {
         throw new IOException("Expected the digest of a different compiler");
       }
 
-      build(Path.of(args[1]), Path.of(args[2]), Path.of(args[3]), pins, actual -> {
-        if (!sha256(actual).equals(successor)) {
-          throw new IOException("Wrong successor digest");
-        }
-      }, "sha256", System.out);
+      Path output = Path.of(args[2]);
+      var candidate = build(Path.of(args[1]), output, Path.of(args[3]), pins);
+      if (!sha256(candidate.compilation().artifact()).equals(successor)) {
+        throw new IOException("Wrong successor digest");
+      }
+
+      candidate.publish(output, "sha256", System.out);
       return;
     }
 
@@ -76,18 +91,12 @@ final class BootstrapCompilerCommand {
 
     byte[] expected = comparison.bytes();
     compiler(expected);
-    build(workspace, output, file, pins, actual -> compare(expected, actual), "identical", out);
+    var candidate = build(workspace, output, file, pins);
+    compare(expected, candidate.compilation().artifact());
+    candidate.publish(output, "identical", out);
   }
 
-  // Only the first build from a prior seed lacks a reference file. Once
-  // it passes the pinned digest, all rebuilds compare complete artifacts.
-  @FunctionalInterface
-  private interface Comparison {
-    void check(byte[] actual) throws IOException;
-  }
-
-  private static void build(Path workspace, Path output, Path file, Pins pins,
-      Comparison comparison, String method, PrintStream out) throws IOException {
+  private static Candidate build(Path workspace, Path output, Path file, Pins pins) throws IOException {
     Inputs inputs = Inputs.load(workspace, output);
     var bytes = PhysicalEvidenceFile.read(file, false, BytecodeFormat.MAX_ARTIFACT_BYTES,
         "Compiler seed");
@@ -100,20 +109,26 @@ final class BootstrapCompilerCommand {
     HostExecution host = inputs.policy().limits().host();
     var headers = new BootstrapHeaders(seed, host.committedTransitions());
     byte[] frame = inputs.frame(headers);
-    if (pins != null && !sha256(frame).equals(pins.input())) {
+    if (pins != null && pins.input().isPresent() && !sha256(frame).equals(pins.input().get())) {
       throw new IOException("Locked compiler input changed before compilation");
     }
 
-    // The VM sees neither the expected artifact nor its length. Compare
-    // the complete host output before opening a publication path.
-    Compilation compiled = rebuild(seed, frame, host);
-    comparison.check(compiled.artifact());
-    out.println("transitions=" + compiled.transitions() + " limit=" + host.committedTransitions()
-        + " output-capacity=" + host.outputBytes());
-    out.println("headers tool=" + headers.transitions(0) + " core=" + headers.transitions(1)
-        + " output-capacity=" + BootstrapHeaders.REPORT_BYTES);
-    out.println("seed " + bytes.identity() + " comparison=" + method);
-    inputs.publish(output, frame, compiled.artifact(), out);
+    // The VM sees neither the expected artifact nor its length. Give the
+    // caller the complete result for comparison before opening any output.
+    return new Candidate(inputs, bytes.identity(), headers, frame, rebuild(seed, frame, host));
+  }
+
+  private record Candidate(Inputs inputs, String seed, BootstrapHeaders headers, byte[] frame,
+      Compilation compilation) {
+    void publish(Path output, String method, PrintStream out) throws IOException {
+      HostExecution host = inputs.policy().limits().host();
+      out.println("transitions=" + compilation.transitions() + " limit=" + host.committedTransitions()
+          + " output-capacity=" + host.outputBytes());
+      out.println("headers tool=" + headers.transitions(0) + " core=" + headers.transitions(1)
+          + " output-capacity=" + BootstrapHeaders.REPORT_BYTES);
+      out.println("seed " + seed + " comparison=" + method);
+      inputs.publish(output, frame, compilation.artifact(), out);
+    }
   }
 
   static Program compiler(byte[] bytes) throws IOException {

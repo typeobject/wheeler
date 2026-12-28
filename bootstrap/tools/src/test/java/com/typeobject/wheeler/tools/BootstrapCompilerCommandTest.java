@@ -285,18 +285,7 @@ final class BootstrapCompilerCommandTest {
     String frame = PhysicalEvidenceFile.sha256(inputs.frame(BootstrapStageZero::headers));
     byte[] successor = artifact(ROOT, INPUT);
 
-    // Use a tiny compiler that writes a known, valid program. The isolated
-    // command receives only the digest of the expected successor.
-    var body = new StringBuilder();
-    for (int i = 0; i < successor.length; i++) {
-      if (successor[i] != 0) {
-        body.append("setByte(output, ").append(i).append(", ")
-            .append(Byte.toUnsignedInt(successor[i])).append(");");
-      }
-    }
-    body.append("verification = 1; finalCursor = ").append(successor.length)
-        .append("; setOutputLength(output, finalCursor);");
-    byte[] prior = headerSeed(body.toString());
+    byte[] prior = writingSeed(successor);
     Path seed = Files.write(temporary.resolve("prior.wbc"), prior);
     String[] args = {"--successor", temporary.toString(), output.toString(), seed.toString(),
         PhysicalEvidenceFile.sha256(prior), frame, inputs.lock().identity(), "0".repeat(64)};
@@ -316,6 +305,61 @@ final class BootstrapCompilerCommandTest {
     assertArrayEquals(successor, Files.readAllBytes(output));
     assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(args));
     assertArrayEquals(prior, Files.readAllBytes(seed));
+  }
+
+  @Test
+  void developsAnEditedCompilerWithOnlyTheSeedAndLockPinned() throws Exception {
+    Path output = workspace();
+    var inputs = BootstrapCompilerCommand.Inputs.load(temporary, output);
+    String lock = inputs.lock().identity();
+    byte[] candidate = artifact(ROOT, INPUT);
+    Path seed = Files.write(temporary.resolve("seed.wbc"), writingSeed(candidate));
+    String digest = PhysicalEvidenceFile.sha256(Files.readAllBytes(seed));
+    String[] args = {"--develop", temporary.toString(), output.toString(), seed.toString(), digest, lock};
+
+    // A compiler edit changes the input frame. The installed compiler
+    // and its locked dependency must still match the reviewed build.
+    Path tool = temporary.resolve("wheeler-compiler/Tool.w");
+    Files.writeString(tool, Files.readString(tool) + "\n");
+    for (int index : List.of(4, 5)) {
+      String[] bad = args.clone();
+      bad[index] = "0".repeat(64);
+      IOException error = assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(bad));
+      assertTrue(error.getMessage().contains("changed before execution"), error.getMessage());
+      assertFalse(Files.exists(output));
+    }
+
+    BootstrapCompilerCommand.main(args);
+    assertArrayEquals(candidate, Files.readAllBytes(output));
+    assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(args));
+    assertArrayEquals(candidate, Files.readAllBytes(output));
+  }
+
+  @Test
+  void refusesAnInvalidDevelopmentCompilerBeforePublication() throws Exception {
+    Path output = workspace();
+    var inputs = BootstrapCompilerCommand.Inputs.load(temporary, output);
+    byte[] prior = headerSeed(COPY);
+    Path seed = Files.write(temporary.resolve("seed.wbc"), prior);
+    String[] args = {"--develop", temporary.toString(), output.toString(), seed.toString(),
+        PhysicalEvidenceFile.sha256(prior), inputs.lock().identity()};
+    assertThrows(BytecodeException.class, () -> BootstrapCompilerCommand.main(args));
+    assertFalse(Files.exists(output));
+  }
+
+  // This tiny compiler emits a known program without reading a reference file.
+  private static byte[] writingSeed(byte[] successor) {
+    var body = new StringBuilder();
+    for (int i = 0; i < successor.length; i++) {
+      if (successor[i] != 0) {
+        body.append("setByte(output, ").append(i).append(", ")
+            .append(Byte.toUnsignedInt(successor[i])).append(");");
+      }
+    }
+
+    body.append("verification = 1; finalCursor = ").append(successor.length)
+        .append("; setOutputLength(output, finalCursor);");
+    return headerSeed(body.toString());
   }
 
   @Test

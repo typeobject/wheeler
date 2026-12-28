@@ -130,6 +130,31 @@ stage 0 or the runtime package. It uses the digest of the preceding build
 and publishes `recovered.wbc`. This checks recovery of that revision on the
 Java VM. It does not attest to the seed's origin or promote a successor.
 
+### Compile working tree edits
+
+Use `--develop` to compile edits under `wheeler-compiler` before you have
+reference bytes. Start from the reviewed source and seed for `--recover`.
+Keep the recovery script, host sources, package manifest, core dependency,
+lock and compiler policy unchanged. Use a new output path.
+
+```bash
+python3 -I bootstrap/compiler/reproduce.py --develop fixed-point/stage3.wbc \
+  --evidence fixed-point/fixed-point.json --evidence-sha256 "$EVIDENCE_SHA256" \
+  --output candidate.wbc
+```
+
+The pinned Wheeler seed reads the current files, including uncommitted edits.
+It reads both package headers and compiles the resulting frame once. The
+isolated host verifies the program, compiler entry and canonical encoding.
+The script checks the report against the seed, policy, lock and output file.
+It prints the new input and compiler identities with `comparison=none`.
+It never runs the candidate.
+
+The result has no independent comparison. Commit the edit and run the cold
+build before using the candidate as a seed. CI tests the development command
+by compiling a previous version of the sources with the current seed. It
+compares every byte to the previous cold build after the command exits.
+
 ### Rebuild a changed compiler
 
 Use the new source tree and its recovery script. Start with the previous
