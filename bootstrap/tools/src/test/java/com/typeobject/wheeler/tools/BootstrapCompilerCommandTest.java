@@ -40,7 +40,10 @@ import org.junit.jupiter.api.io.TempDir;
 final class BootstrapCompilerCommandTest {
   private static final String ROOT = "wheeler.compiler.main";
   private static final String INPUT = "borrow byteview input, borrow mut bytes output";
-  private static final String COPY = "setByte(output, 0, input[0]); setOutputLength(output, 1);";
+  private static final String COPY = "setByte(output, 0, input[0]); setOutputLength(output, 1);"
+      + " verification = 1; finalCursor = 1;";
+  private static final String STATE = "state long finalCursor = 0; state long codeStart = 0;"
+      + " state long verification = 0;";
   private final ByteArrayOutputStream log = new ByteArrayOutputStream();
   private final PrintStream messages = new PrintStream(log);
 
@@ -65,7 +68,7 @@ final class BootstrapCompilerCommandTest {
   @Test
   void failsBeforeOpeningAnOutputOnMismatchedBytesOrSeeds() throws Exception {
     Path output = workspace();
-    Path seed = Files.write(temporary.resolve("seed.wbc"), artifact(ROOT, INPUT));
+    Path seed = Files.write(temporary.resolve("seed.wbc"), headerSeed(COPY));
     Path expected = Files.copy(seed, temporary.resolve("expected.wbc"));
     String[] args = {"bootstrap-compiler", temporary.toString(), "--output", output.toString(),
         "--seed", seed.toString(), "--compare", expected.toString()};
@@ -83,7 +86,7 @@ final class BootstrapCompilerCommandTest {
     Files.createSymbolicLink(expected, seed);
     assertThrows(IOException.class, () -> Wheeler.execute(args, messages, messages));
     assertFalse(Files.exists(output));
-    assertArrayEquals(artifact(ROOT, INPUT), Files.readAllBytes(seed));
+    assertArrayEquals(headerSeed(COPY), Files.readAllBytes(seed));
   }
 
   @Test
@@ -165,6 +168,41 @@ final class BootstrapCompilerCommandTest {
   }
 
   @Test
+  void requiresFreshPublicationStateBeforeCallingTheSeed() {
+    var compiler = new WheelerCompiler(WheelerCompiler.FrameLayout.PACKED);
+    String text = source(ROOT, INPUT).replace(COPY, "assert(false);");
+    for (String state : List.of("", STATE.replace("verification = 0", "verification = 1"),
+        STATE.replace("codeStart", "unknown"), STATE.replace("finalCursor", "other"))) {
+      byte[] bad = new BytecodeWriter().write(compiler.compileModuleFiles(
+          Map.of("Tool.w", text.replace(STATE, state)), ROOT));
+      IOException error = assertThrows(IOException.class, () -> BootstrapCompilerCommand.compiler(bad));
+      assertTrue(error.getMessage().contains("publication state"));
+    }
+  }
+
+  @Test
+  void refusesMissingPinsAndChangedPhysicalInputs() throws Exception {
+    assertThrows(IOException.class, () -> BootstrapCompilerCommand.main(new String[6]));
+    Path output = workspace();
+    Path tool = temporary.resolve("wheeler-compiler");
+    Path lock = tool.resolve(PackageLock.FILE_NAME);
+    String original = Files.readString(lock);
+    String identity = PackageFiles.load(tool).manifest().identity();
+    Files.writeString(lock, original.replace(identity, "0".repeat(64)));
+    rejectWorkspace(output);
+
+    Files.writeString(lock, original);
+    Path path = tool.resolve("Tool.w");
+    Files.createSymbolicLink(path, Files.move(path, temporary.resolve("saved.w")));
+    rejectWorkspace(output);
+    Files.delete(path);
+    Files.createDirectory(path);
+    assertThrows(IOException.class, () -> PhysicalEvidenceFile.read(path, false, 64, "seed"));
+    assertThrows(IOException.class, () -> PhysicalEvidenceFile.read(lock, false, 64, "lock"));
+    assertFalse(Files.exists(output));
+  }
+
+  @Test
   void reportsSectionOffsetsFromTheReferenceEvenForShortOutput() throws Exception {
     byte[] reference = artifact(ROOT, INPUT);
     var header = ByteBuffer.wrap(reference).order(ByteOrder.LITTLE_ENDIAN);
@@ -205,8 +243,89 @@ final class BootstrapCompilerCommandTest {
     }
   }
 
+  @Test
+  void checksAllRecoveryPinsBeforeRebuilding() throws Exception {
+    Path output = workspace();
+    var inputs = BootstrapCompilerCommand.Inputs.load(temporary, output);
+    var seed = Files.write(temporary.resolve("seed.wbc"), headerSeed("assert(false);"));
+    String digest = PackageProject.sha256(Files.readAllBytes(seed));
+    String frame = PackageProject.sha256(inputs.frame(BootstrapStageZero::headers));
+    String lock = inputs.lock().identity();
+    String changed = "0".repeat(64);
+
+    for (var pins : List.of(new BootstrapCompilerCommand.Pins(changed, frame, lock),
+        new BootstrapCompilerCommand.Pins(digest, frame, changed),
+        new BootstrapCompilerCommand.Pins(digest, changed, lock))) {
+      IOException failure = assertThrows(IOException.class, () -> BootstrapCompilerCommand.recover(
+          temporary, output, seed, seed, pins, messages));
+      assertTrue(failure.getMessage().contains("changed before"));
+      assertFalse(Files.exists(output));
+    }
+
+    var original = new BootstrapCompilerCommand.Pins(digest, frame, lock);
+    Path changedReference = Files.write(temporary.resolve("changed.wbc"), artifact(ROOT, INPUT));
+    IOException mismatch = assertThrows(IOException.class, () -> BootstrapCompilerCommand.recover(
+        temporary, output, seed, changedReference, original, messages));
+    assertTrue(mismatch.getMessage().contains("reference changed"));
+    assertFalse(Files.exists(output));
+
+    // A fresh tool archive can still satisfy a lock on the same manifest.
+    Path source = temporary.resolve("wheeler-compiler/Tool.w");
+    Files.writeString(source, Files.readString(source) + "\n");
+    IOException failure = assertThrows(IOException.class, () -> BootstrapCompilerCommand.recover(
+        temporary, output, seed, seed, original, messages));
+    assertTrue(failure.getMessage().contains("input changed"));
+    assertFalse(Files.exists(output));
+  }
+
+  @Test
+  void checksImportsAgainstTheOnlyLockedProvider() throws Exception {
+    Path output = workspace();
+    var inputs = BootstrapCompilerCommand.Inputs.load(temporary, output);
+    byte[] original = inputs.frame(BootstrapStageZero::headers);
+    Files.writeString(temporary.resolve("wheeler-compiler/Tool.w"), "changed");
+    assertArrayEquals(original, inputs.frame(BootstrapStageZero::headers));
+
+    for (String external : List.of("tool", "library")) {
+      IOException failure = assertThrows(IOException.class, () -> inputs.frame(files -> {
+        var header = BootstrapStageZero.headers(files).getFirst();
+        boolean tool = files.containsKey("Tool.w");
+        if (tool == external.equals("tool")) {
+          return List.of(new BootstrapModuleSources.Header(header.name(), List.of("missing")));
+        }
+        return List.of(header);
+      }));
+      assertTrue(failure.getMessage().contains("locked core library"));
+    }
+    assertFalse(Files.exists(output));
+  }
+
+  @Test
+  void rejectsAnArtifactInPlaceOfAHeaderAndUnverifiedOutput() throws Exception {
+    var seed = BootstrapCompilerCommand.compiler(artifact(ROOT, INPUT));
+    var headers = new BootstrapHeaders(seed, 1000);
+    var files = new java.util.TreeMap<>(
+        Map.of("Tool.w", source(ROOT, INPUT).getBytes(StandardCharsets.UTF_8)));
+    assertThrows(IOException.class, () -> headers.inspect(files));
+
+    var silent = BootstrapCompilerCommand.compiler(headerSeed("setOutputLength(output, 1);"));
+    assertThrows(IOException.class, () -> BootstrapCompilerCommand.rebuild(
+        silent, new byte[] {42}, new HostExecution(1, 1000)));
+  }
+
+  // Each package in this fixture has one source. Both names start after
+  // "module ". Only the tool starts with 'w' at byte 8 + 7 of the frame.
+  private static byte[] headerSeed(String compile) {
+    String body = "if (input[0] == 252) { setByte(output, 1, 7);"
+        + " if (input[15] == 119) { setByte(output, 3, 21); } else { setByte(output, 3, 4); }"
+        + " finalCursor = 5; setOutputLength(output, 5); } else { " + compile + " }";
+    var compiler = new WheelerCompiler(WheelerCompiler.FrameLayout.PACKED);
+    return new BytecodeWriter().write(compiler.compileModuleFiles(
+        Map.of("Tool.w", source(ROOT, INPUT).replace(COPY, body)), ROOT));
+  }
+
   private static String source(String name, String arguments) {
-    return "module " + name + "; classical class Tool { entry void main(" + arguments + ") {"
+    return "module " + name + "; classical class Tool { " + STATE + " entry void main(" + arguments + ") {"
         + (arguments.equals(INPUT) ? COPY : "") + "} }";
   }
 

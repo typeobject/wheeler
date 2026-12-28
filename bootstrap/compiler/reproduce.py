@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the locked Wheeler compiler from HEAD without Gradle or a prior WBC."""
+"""Rebuild the locked Wheeler compiler from HEAD or recover it from a pinned seed."""
 
 import argparse
 from collections import Counter
@@ -22,6 +22,9 @@ MAIN = "com.typeobject.wheeler.tools.Wheeler"
 EXAMPLES = "com.typeobject.wheeler.tools.BootstrapExamples"
 SHA = "[0-9a-f]{64}"
 MODULES = ("core", "package", "runtime", "stage0", "tools")
+HOST_TOOLS = ("BootstrapCompilerCommand", "BootstrapCompilerPolicy", "BootstrapHeaders",
+              "BootstrapModuleSources", "PackageFiles", "PhysicalEvidenceFile", "TargetSourceSet")
+RECOVERY = "com.typeobject.wheeler.tools.BootstrapCompilerCommand"
 
 
 def digest(path):
@@ -61,37 +64,76 @@ def export(revision, target):
         raise ValueError("the running bootstrap script differs from HEAD")
 
 
+def recovery_files(source):
+    tools = source / "bootstrap/tools/src/main/java/com/typeobject/wheeler/tools"
+    files = [tools / (name + ".java") for name in HOST_TOOLS]
+    for module in ("core", "package"):
+        files.extend((source / "bootstrap" / module / "src/main/java").rglob("*.java"))
+    return sorted(files)
+
+
+def verify_host(classes):
+    # Check what the Java compiler actually wrote. A new source dependency
+    # must not silently put stage 0 or the full tools CLI back on the path.
+    base = classes / "com/typeobject/wheeler"
+    required = {"tools/BootstrapCompilerCommand", "core/vm/VirtualMachine", "packageformat/PackageArchive"}
+    for file in classes.rglob("*.class"):
+        name = file.relative_to(base).with_suffix("").as_posix()
+        if not name.startswith(("core/", "packageformat/")):
+            if not name.startswith("tools/") or name[6:].split("$")[0] not in HOST_TOOLS:
+                raise ValueError(f"unexpected recovery class: {name}")
+        required.discard(name)
+    if required:
+        raise ValueError(f"missing recovery classes: {sorted(required)}")
+
+
+def compile_java(source, home, ecj, classes, files):
+    classes.mkdir()
+    target = os.path.relpath(classes, source)
+    arguments = ["--release", "26", "-proc:none", "-encoding", "UTF-8", "-d", target,
+                 "-classpath", target, "-sourcepath", target]
+    if ecj is None:
+        command = [home / "bin/javac", "-J-XX:ActiveProcessorCount=2"]
+    else:
+        command = [home / "bin/java", *JAVA, "-jar", ecj, "-nowarn"]
+
+    # The empty output directory hides ambient classes and source trees.
+    # Keep the exact argument order without embedding runner-specific paths.
+    argv = [*command, *arguments, *(path.relative_to(source) for path in files)]
+    subprocess.run(argv, cwd=source, env=ENVIRONMENT, check=True)
+    return ["$ECJ" if arg == ecj else str(arg).replace(str(home), "$JDK") for arg in argv]
+
+
 def build(work, revision, home, ecj, evidence):
     source = work / "source"
     classes = work / "classes"
     work.mkdir()
     evidence.mkdir()
     export(revision, source)
-    classes.mkdir()
 
     files = sorted(path for module in MODULES
                    for path in (source / "bootstrap" / module / "src/main/java").rglob("*.java"))
-    arguments = ["--release", "26", "-proc:none", "-encoding", "UTF-8", "-d", "../classes"]
-    if ecj is None:
-        command = [home / "bin/javac", "-J-XX:ActiveProcessorCount=2"]
-    else:
-        command = [home / "bin/java", *JAVA, "-jar", ecj, "-nowarn"]
-
-    # Keep the exact argument order without embedding runner-specific paths.
-    argv = [*command, *arguments, *(path.relative_to(source) for path in files)]
-    recipe = ["$ECJ" if arg == ecj else str(arg).replace(str(home), "$JDK") for arg in argv]
     host = jdk(home, evidence)
     sources = inventory(source, files, evidence / "java-source.json")
     packages = (path for name in ("wheeler-compiler", "wheeler-core", "wheeler-examples", "bootstrap/compiler")
                 for path in (source / name).rglob("*") if path.is_file())
     inputs = inventory(source, packages, evidence / "source.json")
-    subprocess.run(argv, cwd=source, env=ENVIRONMENT, check=True)
+
+    # Compile the stand-alone host before any stage-0 classes exist.
+    recovery = work / "recovery"
+    selected = recovery_files(source)
+    minimal = compile_java(source, home, ecj, recovery, selected)
+    verify_host(recovery)
+    recipe = compile_java(source, home, ecj, classes, files)
 
     def classes_for(name, directory):
         return inventory(classes, (classes / directory).rglob("*.class"), evidence / (name + ".json"))
 
     return {"java-source": sources, "source": inputs, "jdk": host,
             "command": recipe, "cwd": work.name + "/source",
+            "recovery-command": minimal,
+            "recovery-source": inventory(source, selected, evidence / "recovery-source.json"),
+            "recovery": inventory(recovery, recovery.rglob("*.class"), evidence / "recovery.json"),
             "classes": classes_for("classes", "."),
             "compiler": classes_for("compiler", "com/typeobject/wheeler/compiler"),
             "verifier": classes_for("verifier", "com/typeobject/wheeler/core/bytecode"),
@@ -105,7 +147,7 @@ def same(left, right, description):
 
 def validate_report(report, seed, artifact, length):
     # A repeated malformed report must fail even when all stages agree.
-    if len(report) != (4 if seed else 2):
+    if len(report) != (5 if seed else 2):
         raise ValueError("wrong compiler report length")
     if not re.fullmatch(f"input {SHA} layout=packed options={SHA} limits={SHA}", report[-2]):
         raise ValueError("invalid compiler input report")
@@ -117,7 +159,11 @@ def validate_report(report, seed, artifact, length):
                              report[0])
         if not steps or int(steps[1]) > 4_000_000_000:
             raise ValueError("invalid compiler execution report")
-        same(report[1], f"seed {seed} comparison=identical", "seed report")
+        headers = re.fullmatch(r"headers tool=([1-9][0-9]*) core=([1-9][0-9]*) output-capacity=14848",
+                               report[1])
+        if not headers or any(int(count) > 4_000_000_000 for count in headers.groups()):
+            raise ValueError("invalid header execution report")
+        same(report[2], f"seed {seed} comparison=identical", "seed report")
 
 
 def physical(path):
@@ -376,6 +422,99 @@ def reproduce(run, accept):
     return accept()
 
 
+def pins(seed, report):
+    return seed, report[-2].split()[1], report[-1].split(" lock=")[1]
+
+
+def recovery_record(evidence, expected):
+    # The reviewer chooses the digest through a separate trusted channel.
+    # A seed next to an unpinned report could authorize its own execution.
+    data = physical(evidence)
+    same(hashlib.sha256(data).hexdigest(), expected, "fixed-point evidence identity")
+    record = json.loads(data)
+    same(canonical(record), data, "fixed-point evidence encoding")
+    if type(record["schema"]) is not int or record["schema"] != 1:
+        raise ValueError("invalid fixed-point schema")
+    same(record["script"], digest(Path(__file__)), "recovery script")
+    same(record["environment"], ENVIRONMENT, "compiler environment")
+    source = record["builder"]["javac"]["recovery-source"]
+    if not isinstance(source, str) or not re.fullmatch(SHA, source):
+        raise ValueError("invalid recovery source inventory")
+    same(source, record["builder"]["ecj"]["recovery-source"], "recovery source inventories")
+
+    runs = record["runs"]
+    stages = [("ecj", "trusted", None), ("javac", "stage1", None), ("ecj", "diverse", "trusted"),
+              ("javac", "stage2", "stage1"), ("javac", "stage3", "stage2")]
+    same(len(runs), len(stages), "compiler stage count")
+    seed, size = runs[0]["sha256"], runs[0]["bytes"]
+    if not re.fullmatch(SHA, seed) or type(size) is not int or not 1 <= size <= 4_194_304:
+        raise ValueError("invalid recovery seed identity or length")
+
+    for run, stage in zip(runs, stages):
+        same((run["builder"], run["name"], run["seed"]), stage, "compiler ancestry")
+        if type(run["bytes"]) is not int:
+            raise ValueError("invalid compiler length")
+        parent = seed if stage[2] else None
+        same((run["sha256"], run["bytes"], run["parent"], run["diagnostics"]),
+             (seed, size, parent, ""), "compiler result")
+        validate_report(run["report"], parent, seed, size)
+        same(run["report"][-2:], runs[0]["report"], "compiler inputs and output")
+        if parent:
+            same(run["report"], runs[2]["report"], "VM execution records")
+    return pins(seed, runs[0]["report"]), runs[-1]["report"], source
+
+
+def stage_host(root, work, expected):
+    # Compile the copies we hashed. An edit in the checkout after the
+    # inventory check cannot change what javac reads.
+    source = work / "source"
+    files = []
+    for original in recovery_files(root):
+        copy = source / original.relative_to(root)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(physical(original))
+        files.append(copy)
+
+    same(inventory(source, files, work / "sources.json"), expected, "recovery source inventory")
+    return files
+
+
+def recovery_arguments(output, seed, reference, identities, workspace="."):
+    return [*JAVA, "-cp", "../recovery", RECOVERY, str(workspace), str(output), str(seed),
+            str(reference), *identities]
+
+
+def recover(output, home, seed, evidence, expected):
+    identities, original, source_hash = recovery_record(evidence, expected)
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+
+    # No Git, ECJ, Gradle or Java source compiler for Wheeler is needed here.
+    # Keep the result private until the independent file and report checks pass.
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        work = Path(directory).resolve()
+        classes = work / "recovery"
+        artifact = work / "recovered.wbc"
+        files = stage_host(ROOT, work, source_hash)
+        compile_java(work / "source", home, None, classes, files)
+        verify_host(classes)
+
+        arguments = recovery_arguments(artifact, seed, seed, identities, ROOT)
+        result = subprocess.run([home / "bin/java", *arguments], cwd=work / "source", env=ENVIRONMENT,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode:
+            raise ValueError(result.stderr.decode(errors="replace"))
+
+        same(result.stderr, b"", "recovery diagnostics")
+        report = result.stdout.decode().splitlines()
+        data = physical(artifact)
+        same(hashlib.sha256(data).hexdigest(), identities[0], "recovered compiler")
+        validate_report(report, identities[0], identities[0], len(data))
+        same(report, original, "recovered compiler execution record")
+        os.link(artifact, output)
+        print(*report, sep="\n")
+
+
 def check(output, ecj, ordinary, alternate):
     same(digest(ecj), ECJ, "ECJ 3.47.0 checksum")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -391,9 +530,9 @@ def check(output, ecj, ordinary, alternate):
         homes = {"ecj": alternate, "javac": ordinary}
         builders = {name: build(work / name, revision, home, ecj if name == "ecj" else None,
                                 results / name) for name, home in homes.items()}
-        for key in ("source", "java-source"):
+        for key in ("source", "java-source", "recovery-source"):
             same(builders["ecj"][key], builders["javac"][key], key + " inputs")
-        for key in ("jdk", "compiler", "verifier", "vm"):
+        for key in ("jdk", "compiler", "verifier", "vm", "recovery"):
             if builders["ecj"][key] == builders["javac"][key]:
                 raise ValueError(f"identical ordinary and diverse {key}")
 
@@ -401,14 +540,16 @@ def check(output, ecj, ordinary, alternate):
 
         def run(builder, name, seed=None):
             artifact = results / (name + ".wbc")
-            arguments = [*JAVA, "-cp", "../classes", MAIN, "bootstrap-compiler", ".",
-                         "--output", "../../results/" + artifact.name]
+            destination = "../../results/" + artifact.name
             parent = None
             if seed:
                 parent = next(stage["sha256"] for stage in runs if stage["name"] == seed)
                 same(digest(results / (seed + ".wbc")), parent, "seed before execution")
-                arguments.extend(["--seed", f"../../results/{seed}.wbc",
-                                  "--compare", "../../results/stage1.wbc"])
+                arguments = recovery_arguments(destination, f"../../results/{seed}.wbc",
+                                               "../../results/stage1.wbc", pins(parent, runs[0]["report"]))
+            else:
+                arguments = [*JAVA, "-cp", "../classes", MAIN, "bootstrap-compiler", ".",
+                             "--output", destination]
 
             print(f"{builder}: {name}", flush=True)
             result = subprocess.run([homes[builder] / "bin/java", *arguments],
@@ -457,12 +598,23 @@ def check(output, ecj, ordinary, alternate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ecj", required=True, type=Path)
-    parser.add_argument("--alternate-jdk", required=True, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--ecj", type=Path)
+    mode.add_argument("--recover", type=Path, metavar="SEED")
+    parser.add_argument("--alternate-jdk", type=Path)
+    parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--evidence-sha256")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    check(args.output.absolute(), args.ecj.resolve(strict=True),
-          Path(os.environ["JAVA_HOME"]).resolve(strict=True), args.alternate_jdk.resolve(strict=True))
+    home = Path(os.environ["JAVA_HOME"]).resolve(strict=True)
+    if args.recover:
+        if args.alternate_jdk or not args.evidence or not args.evidence_sha256:
+            parser.error("recovery needs --evidence and --evidence-sha256 and only one JDK")
+        recover(args.output.absolute(), home, args.recover.absolute(), args.evidence, args.evidence_sha256)
+    else:
+        if not args.alternate_jdk or args.evidence or args.evidence_sha256 is not None:
+            parser.error("the cold build needs --alternate-jdk and no prior evidence")
+        check(args.output.absolute(), args.ecj.resolve(strict=True), home, args.alternate_jdk.resolve(strict=True))
 
 
 if __name__ == "__main__":

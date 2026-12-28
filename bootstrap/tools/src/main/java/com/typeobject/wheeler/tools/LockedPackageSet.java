@@ -1,5 +1,7 @@
 package com.typeobject.wheeler.tools;
 
+import static com.typeobject.wheeler.tools.PackageFiles.requireLockedPackage;
+
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
 import com.typeobject.wheeler.core.bytecode.Program;
@@ -146,21 +148,6 @@ final class LockedPackageSet {
         topologicalOrder(root, lock, includeDevelopment),
         root.dependencies(),
         includeDevelopment);
-  }
-
-  private static void requireLockedPackage(
-      PackageManifest root,
-      PackageLock.Entry entry,
-      DecodedPackage decoded) {
-    if (!decoded.identity().equals(entry.archiveIdentity())
-        || !decoded.manifest().identity().equals(entry.manifestIdentity())
-        || !decoded.manifest().name().equals(entry.name())
-        || !decoded.manifest().version().equals(entry.version())) {
-      throw new PackageFormatException("Locked package identity mismatch for " + entry.name());
-    }
-    if (!decoded.manifest().profile().equals(root.profile())) {
-      throw new PackageFormatException("Dependency profile mismatch for " + entry.name());
-    }
   }
 
   void check() {
@@ -536,7 +523,7 @@ final class LockedPackageSet {
         : compiler.compilePackageModuleFiles(sources, linkedModules, target.module());
   }
 
-  private static void addLibrarySources(
+  static void addLibrarySources(
       String packageName,
       DecodedPackage dependency,
       Map<String, String> destination) {

@@ -33,6 +33,12 @@ pending jobs and checks target-free replay for 17 quantum and hybrid workflows.
 `fixed-point/examples/` includes the source frames and per-stage artifact
 sets. `fixed-point.json` records the compiler and program results.
 
+The [offline recovery command](../docs/public/reference/bootstrap.md#recover-the-compiler-offline)
+checks a separately pinned `fixed-point.json` and rebuilds the same revision
+from `stage3.wbc`. It needs Python and one local JDK. The Wheeler seed reads
+both package headers and compiles the locked sources. The VM class path has
+no Java source compiler for Wheeler, Gradle or runtime package.
+
 ## Running the bootstrap gate
 
 From the repository root:

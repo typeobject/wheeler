@@ -18,7 +18,7 @@ import java.util.TreeMap;
 public final class PackageArchive {
   private static final byte[] MAGIC = {'W', 'P', 'K', 'G', 0, 0, 0, 1};
   private static final int DIGEST_BYTES = 32;
-  private static final int MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
+  public static final int MAX_ARCHIVE_BYTES = 16 * 1024 * 1024;
   private static final int MAX_ENTRIES = 10_000;
   private static final int MAX_PATH_BYTES = 4096;
 

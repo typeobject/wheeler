@@ -26,17 +26,32 @@ record PhysicalEvidenceFile(Path path, byte[] bytes, String identity) {
   static PhysicalEvidenceFile read(
       Path requested, boolean allowEmpty, long maximumBytes, String description)
       throws IOException {
-    if (!Files.isRegularFile(requested, LinkOption.NOFOLLOW_LINKS)
-        || Files.isSymbolicLink(requested)) {
-      throw new IOException(description + " is not a physical file: " + requested);
-    }
+    byte[] bytes = readBytes(requested, allowEmpty, maximumBytes, description);
+    return new PhysicalEvidenceFile(requested, bytes, sha256(bytes));
+  }
+
+  static byte[] readBytes(Path requested, boolean allowEmpty, long maximumBytes, String description)
+      throws IOException {
     BasicFileAttributes before = Files.readAttributes(
         requested, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!before.isRegularFile()) {
+      throw new IOException(description + " is not a physical file: " + requested);
+    }
     if (before.size() > maximumBytes || (!allowEmpty && before.size() == 0)) {
       throw new IOException(description + " is empty or exceeds " + maximumBytes
           + " bytes: " + requested);
     }
-    byte[] bytes = Files.readAllBytes(requested);
+
+    // Open the final component without following links. Read only the size
+    // we checked, even if another process appends data while we read it.
+    byte[] bytes;
+    try (var input = Files.newInputStream(requested, LinkOption.NOFOLLOW_LINKS)) {
+      bytes = input.readNBytes(Math.toIntExact(before.size()));
+      if (input.read() != -1) {
+        throw new IOException(description + " changed while being read: " + requested);
+      }
+    }
+
     BasicFileAttributes after = Files.readAttributes(
         requested, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     if (!after.isRegularFile()
@@ -45,7 +60,7 @@ record PhysicalEvidenceFile(Path path, byte[] bytes, String identity) {
         || !sameFile(before, after)) {
       throw new IOException(description + " changed while being read: " + requested);
     }
-    return new PhysicalEvidenceFile(requested, bytes, sha256(bytes));
+    return bytes;
   }
 
   private static boolean sameFile(BasicFileAttributes before, BasicFileAttributes after) {
@@ -56,7 +71,7 @@ record PhysicalEvidenceFile(Path path, byte[] bytes, String identity) {
     return before.lastModifiedTime().equals(after.lastModifiedTime());
   }
 
-  private static String sha256(byte[] bytes) {
+  static String sha256(byte[] bytes) {
     try {
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
     } catch (NoSuchAlgorithmException exception) {

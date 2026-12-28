@@ -109,7 +109,9 @@ final class BootstrapManifestCommand {
         evidence.get("--module-manifest"), modules.canonicalBytes(), "bootstrap modules");
     verifyProfile(sourcePackage, features.profile(), "feature manifest");
     verifyProfile(sourcePackage, modules.profile(), "module manifest");
-    BootstrapModuleSources.verify(sourcePackage, modules);
+
+    BootstrapModuleSources.verify(BootstrapStageZero.derive(sourcePackage), modules);
+
     BootstrapCompilerOptions options = new BootstrapCompilerOptionsParser().parse(
         evidence.get("--options-manifest").bytes());
     requireCanonical(

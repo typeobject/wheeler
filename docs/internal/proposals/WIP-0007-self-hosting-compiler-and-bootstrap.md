@@ -312,6 +312,9 @@ close this WIP's whole-compiler acceptance gate.
 - [x] The independent verifier accepts the compiler's classical, coherent,
   quantum and hybrid examples. The 17 workflows recover each waiting job,
   replay without a target and check the transaction boundary.
+- [x] [Offline recovery](../../public/reference/bootstrap.md#recover-the-compiler-offline)
+  rebuilds the same revision from a pinned compiler on the Java VM. The seed
+  reads package headers and compiles the source without Java stage 0.
 - [ ] The recovery seed can rebuild its successor from a clean checkout.
 - [ ] Diverse double compilation reproduces the candidate artifact without executing candidate-produced code before comparison.
 - [ ] The bootstrap manifest binds both derivation paths, source trees, tools, options, limits, verifiers, and complete output identities.
