@@ -22,12 +22,15 @@ classical class SourceModuleNameProducts {
   private const long LIBRARY_NAME_BYTES = 8;
   private const long QUALIFIER_BYTES = 2;
 
-  /// Reports canonical private names, the class ID, and the declaration-ordered global count.
+  /// Keep the member scan with the names it produced. The linker can use
+  /// the same token coordinates until it releases this source window.
   public record SourceModuleNamePlan(
     long stringBytes,
     long stringCount,
     long classNameId,
-    long globalCount
+    long globalCount,
+    long tokenCount,
+    boolean hasClaims
   ) {}
 
   private long copyName(
@@ -255,7 +258,9 @@ classical class SourceModuleNameProducts {
       cursor,
       stringCount,
       products[classNameId],
-      globals.globalCount
+      globals.globalCount,
+      globals.tokenCount,
+      globals.hasClaims
     );
   }
 }

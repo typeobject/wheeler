@@ -136,6 +136,8 @@ final class NativeCompilerStructuredSourceTokenBudgetExampleTest {
     checkFrames(
         "compiler/closure/emission/SourceModuleProductArtifact.w",
         "compiler/closure/emission/SourceProductArtifact.w",
+        source + "globals/SourceGlobalProducts.w",
+        source + "strings/SourceModuleNameProducts.w",
         source + "proofs/SourceClassicalCoverage.w",
         source + "proofs/SourceClassicalProofs.w",
         source + "coordinates/SourceGeneratedInverseProofs.w",

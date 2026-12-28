@@ -24,8 +24,17 @@ classical class SourceGlobalProducts {
   public const long SOURCE_GLOBAL_FRONT_ROWS = MODULE_RANGE_WORDS + MAX_SOURCE_GLOBALS
     * FRONT_COLUMNS;
 
-  /// Reports one complete declaration-ordered state window and its copied name extent.
-  public record SourceGlobalPlan(long globalCount, long nameBytes, boolean valid) {}
+  /// A linked module keeps the scanner rows for proofs and bodies. A local
+  /// product returns zero live tokens because its caller needs empty columns.
+  public record SourceGlobalPlan(
+    long globalCount,
+    long nameBytes,
+    long tokenCount,
+    boolean hasClaims,
+    boolean valid
+  ) {}
+
+  private record StateFronts(long count, boolean hasClaims) {}
 
   private void clearScratch(
     borrow mut words kinds,
@@ -49,37 +58,41 @@ classical class SourceGlobalProducts {
     }
   }
 
-  private long collectGlobals(
+  private StateFronts collectGlobals(
     borrow utf8 source,
+    long tokenCount,
     borrow mut words kinds,
     borrow mut words starts,
     borrow mut words lengths,
     borrow mut words fronts,
     long stride
   ) {
-    long tokenCount = scanSemanticTokens(source, kinds, starts, lengths);
+    StateFronts invalid = new StateFronts(-1, false);
     if (tokenCount < 1) {
-      return -1;
+      return invalid;
     }
 
     long body = moduleBodyStart(source, kinds, starts, lengths, fronts, tokenCount);
     if (body < 0) {
-      return -1;
+      return invalid;
     }
 
     if (classPrefixValid(source, kinds, starts, lengths, body, tokenCount) == false) {
-      return -1;
+      return invalid;
     }
 
+    // Only a member front can start a theorem. A local with that name
+    // belongs to the body that the front skips.
+    boolean claims = false;
     long cursor = body + CLASS_PREFIX_TOKENS;
     long count = 0;
     while (cursor < tokenCount) limit MAX_COMPILER_TOKENS {
       if (punctuationAt(source, kinds, starts, cursor, PUNCTUATION_CLOSE_BRACE)) {
         if (cursor + 1 == tokenCount) {
-          return count;
+          return new StateFronts(count, claims);
         }
 
-        return -1;
+        return invalid;
       }
 
       SourceMemberFront front = sourceMemberFront(
@@ -91,16 +104,20 @@ classical class SourceGlobalProducts {
         cursor
       );
       if (front.valid == false) {
-        return -1;
+        return invalid;
+      }
+
+      if (front.kind == TOKEN_THEOREM) {
+        claims = true;
       }
 
       if (front.kind == TOKEN_STATE) {
         if (count == stride) {
-          return -1;
+          return invalid;
         }
 
         if (SOURCE_GLOBAL_NAME_BYTES < lengths[front.nameToken]) {
-          return -1;
+          return invalid;
         }
 
         set(fronts, FRONT_NAME_ROW + count, front.nameToken);
@@ -111,7 +128,7 @@ classical class SourceGlobalProducts {
       cursor = front.nextToken;
     }
 
-    return -1;
+    return invalid;
   }
 
   // The scanner restricts value names to ASCII. Keep their token indices
@@ -209,8 +226,8 @@ classical class SourceGlobalProducts {
 
   /// Bind every state front against the visible local and imported constants.
   /// Source-local artifacts and linked roots use separate column widths.
-  /// Effects: clear the selected scanner and front rows on return. Publish
-  /// only a valid batch and preserve all caller prefixes and unused tails.
+  /// Effects: clear scratch on rejection and for local products. On linked
+  /// success the caller owns the token rows and can overwrite the fronts.
   public SourceGlobalPlan materializeSourceGlobalProducts(
     borrow utf8 source,
     borrow byteview constantNames,
@@ -240,7 +257,17 @@ classical class SourceGlobalProducts {
     assert(productStart < bufferLength(products) + 1);
     assert(stride * SOURCE_GLOBAL_COLUMNS < bufferLength(products) - productStart + 1);
 
-    long count = collectGlobals(source, kinds, starts, lengths, fronts, stride);
+    long tokens = scanSemanticTokens(source, kinds, starts, lengths);
+    StateFronts members = collectGlobals(
+      source,
+      tokens,
+      kinds,
+      starts,
+      lengths,
+      fronts,
+      stride
+    );
+    long count = members.count;
     long size = -1;
     if (-1 < count) {
       size = bindGlobals(
@@ -260,12 +287,22 @@ classical class SourceGlobalProducts {
 
     if (size < 0) {
       clearScratch(kinds, starts, lengths, fronts, rows);
-      return new SourceGlobalPlan(0, 0, false);
+      return new SourceGlobalPlan(0, 0, 0, false, false);
+    }
+
+    if (stride == MAX_SOURCE_GLOBALS) {
+      tokens = 0;
     }
 
     // Allocate the result before the first caller write. Only checked
     // scanner coordinates and preflighted destination windows remain.
-    SourceGlobalPlan result = new SourceGlobalPlan(count, size, true);
+    SourceGlobalPlan result = new SourceGlobalPlan(
+      count,
+      size,
+      tokens,
+      members.hasClaims,
+      true
+    );
     publishGlobals(
       source,
       starts,
@@ -278,7 +315,10 @@ classical class SourceGlobalProducts {
       productStart,
       products
     );
-    clearScratch(kinds, starts, lengths, fronts, rows);
+    if (tokens == 0) {
+      clearScratch(kinds, starts, lengths, fronts, rows);
+    }
+
     return result;
   }
 }

@@ -13,7 +13,6 @@ import wheeler.compiler.compiler_token_limits;
 import wheeler.compiler.instruction_encoding;
 import wheeler.compiler.keyword_tokens;
 import wheeler.compiler.module_headers;
-import wheeler.compiler.module_linker;
 import wheeler.compiler.opcodes;
 import wheeler.compiler.source_member_names;
 import wheeler.compiler.source_scalars;
@@ -83,9 +82,9 @@ classical class BodyFrame {
     return 127 < symbol;
   }
 
-  /// Save numeric bits and absolute source coordinates before reusing the
-  /// scanner's three columns. Every method shares the same delimiter map.
-  public void scanBodyTokens(
+  /// Read the token rows that produced the state and proof tables. Pairing
+  /// rewrites every active cell, including the former state front rows.
+  public void indexBodyTokens(
     borrow utf8 source,
     long base,
     borrow mut words kinds,
@@ -97,10 +96,10 @@ classical class BodyFrame {
     borrow byteview strings,
     long owner
   ) {
-    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    long count = frame[TOKEN_END];
     assert(0 < count);
     assert(pairSourceGroups(source, kinds, starts, count, pairs));
-    set(frame, TOKEN_END, count);
+
     long slotEnd = -1;
     long token = 0;
     while (token < count) limit MAX_COMPILER_TOKENS {

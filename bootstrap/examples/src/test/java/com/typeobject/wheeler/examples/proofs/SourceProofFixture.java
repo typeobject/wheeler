@@ -131,7 +131,7 @@ final class SourceProofFixture {
       long scratchBytes = wordLengths.stream().mapToLong(Integer::longValue).sum() * Long.BYTES + nameCapacity;
       int scratchBuffers = wordLengths.size() + 1;
 
-      // Even 64 step claims reuse the first header token's kind as scratch.
+      // Even 64 step claims reuse the module range as the expression counter.
       assertEquals(before.size() + scratchBuffers, after.size(), "lifetime buffer identities");
       assertEquals(prepared.regions().size() + 1, machine.snapshot().regions().size());
 

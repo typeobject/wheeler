@@ -280,9 +280,10 @@ classical class ExecutableBodies {
       }
     }
 
+    set(frame, TOKEN_END, plan.tokenCount);
     bytes proofNames = allocateBytes(scratch, SOURCE_PROOF_NAMES);
     words claims = allocate(scratch, SOURCE_PROOF_ROWS);
-    SourceClassicalCoveragePlan coverage = materializeSourceClassicalCoverage(
+    SourceClassicalCoveragePlan coverage = bindScannedClassicalCoverage(
       input.entry,
       source,
       input.first,
@@ -299,7 +300,8 @@ classical class ExecutableBodies {
       kinds,
       starts,
       lengths,
-      pairs,
+      plan.tokenCount,
+      plan.hasClaims,
       proofNames,
       claims
     );
@@ -759,7 +761,8 @@ classical class ExecutableBodies {
       globals,
       proofs
     );
-    scanBodyTokens(
+
+    indexBodyTokens(
       source,
       input.start,
       kinds,

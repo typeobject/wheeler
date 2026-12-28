@@ -63,7 +63,9 @@ front and module words. The typed driver lends its delimiter map for 514
 words. The binder saves name tokens and expression ends, then replaces each
 end with the signed value once it resolves the initializer. The evaluator
 reuses the first module coordinate as its step counter. The binder clears
-the selected scratch cells on return and preserves their tails.
+scratch on rejection and after source-local publication. A successful linked
+pass keeps the token count and columns for proof binding and body lowering.
+Delimiter pairing overwrites every active front cell it reads.
 
 The binder checks all fronts, initializers, duplicate names and capacities
 before copying a caller byte or product cell. Result-record allocation also precedes publication.
