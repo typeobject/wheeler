@@ -11,8 +11,10 @@ import com.typeobject.wheeler.compiler.CompilerException;
 import com.typeobject.wheeler.compiler.WheelerCompiler;
 import com.typeobject.wheeler.core.bytecode.BytecodeReader;
 import com.typeobject.wheeler.core.bytecode.BytecodeWriter;
+import com.typeobject.wheeler.core.bytecode.Opcode;
 import com.typeobject.wheeler.core.bytecode.Program;
 import com.typeobject.wheeler.core.vm.MachineStatus;
+import com.typeobject.wheeler.core.vm.TransitionObserver;
 import com.typeobject.wheeler.core.vm.VirtualMachine;
 import com.typeobject.wheeler.core.vm.VmTrap;
 import com.typeobject.wheeler.packageformat.BootstrapCompilerInput;
@@ -20,6 +22,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -499,6 +502,74 @@ final class NativeCompilerSourceFrameExampleTest {
     var machine = new VirtualMachine(compare(serializedCompiler(), reference, input));
     machine.run();
     assertEquals(42, machine.global("result"));
+  }
+
+  @Test
+  void scansEachOwnerOnceWhileLinkingStateClaimsAndBodies() throws Exception {
+    var compiler = serializedCompiler();
+    var modules = new LinkedHashMap<String, String>();
+    modules.put("Base.w", """
+        module p.base;
+        classical class Base { public long get() { long theorem = 42; return theorem; } }
+        """);
+    modules.put("Read.w", """
+        module p.read;
+        classical class Read {
+          public long read(long n) { return n + 1; }
+          theorem Cost proves steps(read, 8);
+        }
+        """);
+    modules.put("Main.w", """
+        module p.main;
+        import p.base;
+        import p.read;
+        classical class Main {
+          state long value = -1;
+          theorem Cost proves steps(tick, 2);
+          rev void tick() { value += 1; }
+          theorem Undo proves inverse(tick);
+          entry void main() { tick(); value = read(get()); }
+        }
+        """);
+    var reference = new WheelerCompiler().compileModuleFiles(modules, "p.main");
+    var expected = new BytecodeWriter().write(reference);
+    var files = modules.values().stream().map(text -> text.getBytes(UTF_8)).toList();
+    var frame = BootstrapCompilerInput.sources(files, 2);
+
+    // Headers and declaration indexing have their own passes. Count only
+    // scanner entries within each call that appends a typed module.
+    var scans = new ArrayList<Integer>();
+    var observer = new TransitionObserver() {
+      private int active = -1;
+
+      @Override
+      public void observe(Observation event) {
+        if (event.instructionIndex() != 0 && event.opcode() != Opcode.RETURN_VALUE) {
+          return;
+        }
+
+        String name = compiler.function(event.functionId()).name();
+        if (name.equals("wheeler.compiler.closure.executable_bodies::appendTypedModule")) {
+          if (event.instructionIndex() == 0) {
+            active = 0;
+          } else {
+            scans.add(active);
+            active = -1;
+          }
+        } else if (active >= 0 && event.instructionIndex() == 0
+            && name.equals("wheeler.lexer.scanner::scan")) {
+          active++;
+        }
+      }
+    };
+    var machine = VirtualMachine.withBinaryInput(compiler, frame, expected.length, observer);
+    CompilerMachineRunner.runWithoutRewindHistory(machine);
+    assertArrayEquals(expected, machine.hostOutput());
+    assertEquals(List.of(1, 1, 1), scans);
+
+    var bad = modules.get("Read.w").replace("read, 8", "read, 1").getBytes(UTF_8);
+    var invalid = BootstrapCompilerInput.sources(List.of(files.getFirst(), bad, files.getLast()), 2);
+    assertRejected(compiler, invalid, expected.length);
   }
 
   @Test

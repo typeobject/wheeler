@@ -42,8 +42,11 @@ classical class SourceClassicalProofs {
   private const long MAX_STRINGS = 256;
   private const long MAX_FUNCTION_NAME_BYTES = MAX_QUALIFIED_NAME_BYTES * 2 + 2;
   private const long STAGED_ROWS = SOURCE_PROOF_ROWS + SOURCE_PROOF_ORIGIN_ROWS;
-  private const long SCRATCH_WORDS = MAX_COMPILER_TOKENS * 3 + 2 + STAGED_ROWS + MAX_CALLABLES * 3;
-  private const long SCRATCH_BYTES = SCRATCH_WORDS * 8 + SOURCE_PROOF_NAMES;
+
+  /// Six buffers hold the module range, claims, subjects and copied names.
+  public const long PROOF_BINDING_BYTES = (2 + STAGED_ROWS + MAX_CALLABLES * 3) * 8
+    + SOURCE_PROOF_NAMES;
+  private const long SCRATCH_BYTES = MAX_COMPILER_TOKENS * 3 * 8 + PROOF_BINDING_BYTES;
 
   /// Reports copied names and bound claims. Only the verifier checks the final code.
   public record SourceClassicalProofPlan(long proofCount, long nameBytes, boolean valid) {}
@@ -91,6 +94,20 @@ classical class SourceClassicalProofs {
     assert(1 < bufferLength(moduleRange));
 
     long count = scanSemanticTokens(source, kinds, starts, lengths);
+    boolean absent = scannedClaimsAbsent(source, count, kinds, starts, lengths, moduleRange);
+    clearProofScratch(kinds, starts, lengths, moduleRange);
+    return absent;
+  }
+
+  /// Check member fronts without consuming the tokens a claim binder may need.
+  public boolean scannedClaimsAbsent(
+    borrow utf8 source,
+    long count,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words moduleRange
+  ) {
     long cursor = firstMember(source, kinds, starts, lengths, moduleRange, count);
     boolean absent = false;
     while (-1 < cursor) limit MAX_COMPILER_TOKENS {
@@ -122,7 +139,16 @@ classical class SourceClassicalProofs {
       cursor = front.nextToken;
     }
 
-    // The body pass reuses all three columns as zero-filled work tables.
+    return absent;
+  }
+
+  /// Restore the empty columns that the structured target pass lends us.
+  public void clearProofScratch(
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    borrow mut words moduleRange
+  ) {
     long clear = 0;
     while (clear < MAX_COMPILER_TOKENS) limit MAX_COMPILER_TOKENS {
       set(kinds, clear, 0);
@@ -133,7 +159,6 @@ classical class SourceClassicalProofs {
 
     set(moduleRange, 0, 0);
     set(moduleRange, 1, 0);
-    return absent;
   }
 
   private boolean matches(
@@ -465,6 +490,7 @@ classical class SourceClassicalProofs {
     borrow mut words localStarts,
     borrow mut words localLengths,
     borrow mut words declared,
+    borrow mut words steps,
     borrow byteview constantNames,
     borrow mut words constants,
     borrow mut words staged,
@@ -525,12 +551,12 @@ classical class SourceClassicalProofs {
           return rejected();
         }
 
-        // Member scans never revisit the first header token. Lend its
-        // kind to the expression evaluator for the duration of this claim.
+        // Subject indexing has finished with the module range. Count
+        // expression steps there so the body pass sees every token intact.
         if (
           bindClaim(
             source,
-            kinds,
+            steps,
             starts,
             lengths,
             cursor,
@@ -636,6 +662,65 @@ classical class SourceClassicalProofs {
     borrow mut words proofRows,
     borrow mut words proofOrigins
   ) {
+    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 9);
+    words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
+    words starts = allocate(scratch, MAX_COMPILER_TOKENS);
+    words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
+    long count = scanSemanticTokens(source, kinds, starts, lengths);
+    SourceClassicalProofPlan result = bindScannedClassicalProofs(
+      scratch,
+      source,
+      count,
+      kinds,
+      starts,
+      lengths,
+      callableCount,
+      callableEffects,
+      strings,
+      stringBytes,
+      stringCount,
+      stringStarts,
+      stringLengths,
+      functionNameIds,
+      constantNames,
+      constantRows,
+      proofNames,
+      proofRows,
+      proofOrigins
+    );
+
+    drop(lengths);
+    drop(starts);
+    drop(kinds);
+    drop(scratch);
+    return result;
+  }
+
+  /// Bind claims from a complete semantic scan. Keep the token columns
+  /// intact for the caller that indexes the original bodies next.
+  /// Effects: borrow six buffers from the caller's region until publication.
+  public SourceClassicalProofPlan bindScannedClassicalProofs(
+    borrow mut region scratch,
+    borrow utf8 source,
+    long count,
+    borrow mut words kinds,
+    borrow mut words starts,
+    borrow mut words lengths,
+    long callableCount,
+    borrow mut words callableEffects,
+    borrow byteview strings,
+    long stringBytes,
+    long stringCount,
+    borrow mut words stringStarts,
+    borrow mut words stringLengths,
+    borrow mut words functionNameIds,
+    borrow byteview constantNames,
+    borrow mut words constantRows,
+    borrow mut bytes proofNames,
+    borrow mut words proofRows,
+    borrow mut words proofOrigins
+  ) {
+    assert(count < MAX_COMPILER_TOKENS + 1);
     assert(-1 < callableCount);
     assert(callableCount < MAX_CALLABLES + 1);
     assert(bufferLength(callableEffects) == MAX_CALLABLES);
@@ -650,10 +735,6 @@ classical class SourceClassicalProofs {
     assert(bufferLength(proofRows) == SOURCE_PROOF_ROWS);
     assert(bufferLength(proofOrigins) == SOURCE_PROOF_ORIGIN_ROWS);
 
-    region scratch = new region(/* bytes= */ SCRATCH_BYTES, /* allocations= */ 9);
-    words kinds = allocate(scratch, MAX_COMPILER_TOKENS);
-    words starts = allocate(scratch, MAX_COMPILER_TOKENS);
-    words lengths = allocate(scratch, MAX_COMPILER_TOKENS);
     words moduleRange = allocate(scratch, 2);
     words staged = allocate(scratch, STAGED_ROWS);
     words declared = allocate(scratch, MAX_CALLABLES);
@@ -661,7 +742,6 @@ classical class SourceClassicalProofs {
     words localLengths = allocate(scratch, MAX_CALLABLES);
     bytes names = allocateBytes(scratch, SOURCE_PROOF_NAMES);
 
-    long count = scanSemanticTokens(source, kinds, starts, lengths);
     long first = firstMember(source, kinds, starts, lengths, moduleRange, count);
     SourceClassicalProofPlan result = rejected();
     if (-1 < first) {
@@ -694,6 +774,7 @@ classical class SourceClassicalProofs {
           localStarts,
           localLengths,
           declared,
+          moduleRange,
           constantNames,
           constantRows,
           staged,
@@ -712,10 +793,6 @@ classical class SourceClassicalProofs {
     drop(declared);
     drop(staged);
     drop(moduleRange);
-    drop(lengths);
-    drop(starts);
-    drop(kinds);
-    drop(scratch);
     return result;
   }
 

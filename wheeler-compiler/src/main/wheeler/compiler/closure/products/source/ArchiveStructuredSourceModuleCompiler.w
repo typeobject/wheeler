@@ -7,7 +7,6 @@ module wheeler.compiler.closure.archive_structured_source_module_compiler;
 import wheeler.compiler.closure.imported_source_call_targets;
 import wheeler.compiler.closure.scoped_constant_products;
 import wheeler.compiler.closure.source_call_argument_layouts;
-import wheeler.compiler.closure.source_classical_proofs;
 import wheeler.compiler.closure.source_entry_products;
 import wheeler.compiler.closure.source_global_schema;
 import wheeler.compiler.closure.source_module_name_products;
@@ -419,7 +418,9 @@ classical class ArchiveStructuredSourceModuleCompiler {
       functionNameIds,
       nameProducts
     );
-    assert(sourceClassicalClaimsAbsent(source, kinds, starts, lengths, functionNameIds));
+
+    // A claim needs a local subject. The state pass visited every member.
+    assert(names.hasClaims == false);
     SourceProductArtifactPlan result = publishClassicalSourceModuleArtifact(
       /* entryCallable= */ -1,
       names.classNameId,

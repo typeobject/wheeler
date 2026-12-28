@@ -315,6 +315,14 @@ paths in the test runner.
 
 ### Source classical claims
 
+- [x] `appendTypedModule` scans the original owner once for state, claims
+  and bodies. The state pass records theorem fronts. After indexing subjects,
+  the proof binder reuses the module range for expression steps. This keeps
+  the token columns intact.
+  `NativeCompilerSourceFrameExampleTest` counts scanner calls for three
+  linked owners, compares every output byte and rejects a false imported
+  step claim before publication.
+
 `SourceClassicalProofs.w` binds `inverse` and `steps` declarations through shared
 member fronts. A value binding or method named `theorem` is not a declaration
 marker. Every supplied ordinary or `rev` callable must match its source name and
